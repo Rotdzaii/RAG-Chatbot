@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from rag.embeddings import embed_query
+from rag.embeddings import embed_query, uses_ollama_embeddings
 from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, current_embedding_profile
 from rag.models import Chunk, Document
 from rag.qa_diagnostics import current_search
@@ -12,6 +12,14 @@ from rag.source_metadata import RetrievalFilters
 
 
 MAX_COSINE_DISTANCE = 0.30
+
+
+def configured_max_cosine_distance() -> float:
+    if uses_ollama_embeddings():
+        from config import settings
+
+        return getattr(settings, "ollama_max_cosine_distance", MAX_COSINE_DISTANCE)
+    return MAX_COSINE_DISTANCE
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +42,7 @@ def retrieve_chunks(
     session: Session, query: str, top_k: int = 5, *, filters: RetrievalFilters | None = None,
     subject_headers: tuple[UUID, ...] | None = None,
 ) -> list[RetrievedChunk]:
-    return _retrieve(session, query, top_k=top_k, max_distance=MAX_COSINE_DISTANCE,
+    return _retrieve(session, query, top_k=top_k, max_distance=configured_max_cosine_distance(),
                      filters=filters, subject_headers=subject_headers)
 
 

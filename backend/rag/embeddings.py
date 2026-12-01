@@ -1,10 +1,43 @@
 import math
+from time import perf_counter
 
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from ollama import Client
+
+from rag.ollama_models import DEFAULT_OLLAMA_TIMEOUT, DEFAULT_OLLAMA_URL
+from rag.provider_errors import OLLAMA_CALL_ERRORS, log_provider_failure, wrap_provider_error
 
 
 MODEL = "gemini-embedding-001"
+OLLAMA_EMBEDDING_MODEL = "embeddinggemma:latest"
 OUTPUT_DIMENSIONALITY = 768
+_DOCUMENT_PREFIX = "title: none | text: "
+_QUERY_PREFIX = "task: search result | query: "
+
+
+def uses_ollama_embeddings() -> bool:
+    from config import settings
+
+    return getattr(settings, "rag_embedding_provider", "gemini") == "ollama"
+
+
+def _ollama_embed(texts: list[str], prefix: str) -> list[list[float]]:
+    from config import settings
+
+    started = perf_counter()
+    try:
+        response = Client(
+            host=getattr(settings, "ollama_base_url", DEFAULT_OLLAMA_URL),
+            timeout=getattr(settings, "ollama_timeout_seconds", DEFAULT_OLLAMA_TIMEOUT),
+            trust_env=False,
+            follow_redirects=False,
+        ).embed(model=OLLAMA_EMBEDDING_MODEL, input=[prefix + text for text in texts], truncate=False)
+    except OLLAMA_CALL_ERRORS as error:
+        log_provider_failure("embedding", error)
+        raise wrap_provider_error(
+            error, error_stage="embedding", elapsed_ms=(perf_counter() - started) * 1000,
+        ) from None
+    return response.embeddings
 
 
 def _get_embeddings() -> GoogleGenerativeAIEmbeddings:
@@ -41,6 +74,8 @@ def _normalize_vectors(
         norm = math.sqrt(sum(value * value for value in vector))
         if norm == 0:
             raise ValueError("Embedding vector must not be zero")
+        if not math.isfinite(norm):
+            raise ValueError("Embedding vector must be finite")
 
         normalized_vectors.append([value / norm for value in vector])
 
@@ -51,7 +86,10 @@ def embed_documents(texts: list[str]) -> list[list[float]]:
     if not texts or any(not text.strip() for text in texts):
         raise ValueError("Document texts must not be blank")
 
-    embeddings = _get_embeddings().embed_documents(texts)
+    embeddings = (
+        _ollama_embed(texts, _DOCUMENT_PREFIX)
+        if uses_ollama_embeddings() else _get_embeddings().embed_documents(texts)
+    )
     return _normalize_vectors(embeddings, len(texts))
 
 
@@ -59,5 +97,8 @@ def embed_query(text: str) -> list[float]:
     if not text.strip():
         raise ValueError("Query text must not be blank")
 
-    embedding = _get_embeddings().embed_query(text)
-    return _normalize_vectors([embedding], 1)[0]
+    embeddings = (
+        _ollama_embed([text], _QUERY_PREFIX)
+        if uses_ollama_embeddings() else [_get_embeddings().embed_query(text)]
+    )
+    return _normalize_vectors(embeddings, 1)[0]

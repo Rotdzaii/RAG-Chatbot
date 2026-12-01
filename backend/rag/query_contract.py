@@ -6,8 +6,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from rag.ollama_models import DEFAULT_LLM_MODEL, DEFAULT_OLLAMA_TIMEOUT
 
-QUERY_PROCESSING_MODEL = "gemini-3.8-flash"
+
+QUERY_PROCESSING_MODEL = DEFAULT_LLM_MODEL
 HISTORY_MAX_TURNS = 6
 HISTORY_MAX_MESSAGES = HISTORY_MAX_TURNS * 2
 HISTORY_MAX_CHARACTERS = 6000
@@ -19,6 +21,14 @@ ComparisonCriterion = Annotated[str, StringConstraints(
 
 QUERY_PROCESSING_SYSTEM_INSTRUCTION = """Resolve the user's current question for a university-program and
 academic-affairs RAG assistant. Return only the requested structured result.
+
+Decide routing first. A clear public question unrelated to VLU and the available
+documents is public even if earlier turns discussed VLU. For a public-only
+question, set action=search, include_internal=false, standalone_query=null,
+scope=answer and add its verbatim text to external_parts.
+For example, "Vì sao bầu trời có màu xanh?" is general and
+"Thời tiết hôm nay ở TP.HCM?" is web. A question about an identified course,
+handbook or university policy in the repository is internal.
 
 Choose action=search when the current question is already standalone or when the
 conversation history supplies enough information to make it standalone. Put the
@@ -87,7 +97,8 @@ weather location or other necessary detail, ask a short clarification in the
 user's language. If only that part is ambiguous in a mixed request, use a
 clarify part with the verbatim excerpt and clarification, and retain the other
 parts. Use the top-level clarify action when there is nothing else to answer.
-For fully internal requests leave external_parts empty."""
+For fully internal requests set include_internal=true and external_parts=[].
+Always return include_internal and external_parts explicitly."""
 
 
 class MajorQuery(BaseModel):
@@ -167,18 +178,19 @@ class QueryProcessingResult:
     answer_language: str | None = None
 
 
-def query_processing_config() -> dict[str, object]:
+def query_processing_config(
+    model: str = QUERY_PROCESSING_MODEL, timeout: float = DEFAULT_OLLAMA_TIMEOUT,
+) -> dict[str, object]:
     return {
         "enabled": True,
-        "provider": "gemini",
-        "model": QUERY_PROCESSING_MODEL,
+        "provider": "ollama",
+        "model": model,
         "actions": ["search", "clarify"],
         "structured_output": "QueryDecision",
         "structured_output_method": "json_schema",
         "structured_output_include_raw": False,
-        "request_timeout_seconds": None,
-        "provider_retry_attempts": 6,
-        "provider_runtime_defaults_from": "langchain-google-genai 4.4.0",
+        "request_timeout_seconds": timeout,
+        "provider_retry_attempts": 0,
         "system_instruction_sha256": hashlib.sha256(
             QUERY_PROCESSING_SYSTEM_INSTRUCTION.encode("utf-8")
         ).hexdigest(),

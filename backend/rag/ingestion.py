@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from rag.chunking import TextChunk, chunk_text_with_offsets
 from rag.embeddings import embed_documents
 from rag.extraction import PageSpan, extract_content
-from rag.index_provenance import CHUNKING_PROFILE, current_embedding_profile
+from rag.index_provenance import OLLAMA_PDF_CHUNKING_PROFILE, current_chunking_profile, current_embedding_profile
 from rag.models import Chunk, Document, SourceFileVersion
 from rag.source_files import cleanup_version, store_version
 from rag.source_metadata import normalize_metadata
@@ -49,7 +49,14 @@ def _prepare_chunks(
     content: bytes, mime_type: str, *, is_url: bool
 ) -> tuple[list[TextChunk], tuple[PageSpan, ...], list[list[float]]]:
     extracted = extract_content(content, mime_type)
-    chunks = chunk_text_with_offsets(extracted.text)
+    if extracted.page_spans and current_chunking_profile(mime_type) == OLLAMA_PDF_CHUNKING_PROFILE:
+        chunks = [
+            TextChunk(chunk.content, span.start_offset + chunk.start_offset, span.start_offset + chunk.end_offset)
+            for span in extracted.page_spans
+            for chunk in chunk_text_with_offsets(extracted.text[span.start_offset:span.end_offset])
+        ]
+    else:
+        chunks = chunk_text_with_offsets(extracted.text)
     if is_url and len(chunks) > MAX_URL_CHUNKS:
         raise ValueError("URL source exceeds 50 chunks")
     embeddings = embed_documents([chunk.content for chunk in chunks])
@@ -93,7 +100,7 @@ def ingest_document(
         category=category,
         audience=audience,
         embedding_profile=current_embedding_profile(),
-        chunking_profile=CHUNKING_PROFILE,
+        chunking_profile=current_chunking_profile(mime_type),
         file_versions=[file_version] if file_version is not None else [],
         chunks=[
             _build_chunk(

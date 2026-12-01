@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from rag.index_provenance import CHUNKING_PROFILE, current_embedding_profile
+from rag.index_provenance import current_chunking_profile, current_embedding_profile
 from rag.ingestion import _build_chunk, _prepare_chunks
 from rag.models import Chunk, Document, SourceFileVersion
 from rag.source_files import cleanup_version, store_version
@@ -46,7 +46,7 @@ def _is_current(document: Document, *, digest: str, mime_type: str, profile: str
         document.content_hash == digest
         and document.mime_type == mime_type
         and document.embedding_profile == profile
-        and document.chunking_profile == CHUNKING_PROFILE
+        and document.chunking_profile == current_chunking_profile(document.mime_type)
     )
 
 
@@ -181,7 +181,7 @@ def replace_source(
         document.mime_type = mime_type
         document.content_hash = digest
         document.embedding_profile = profile
-        document.chunking_profile = CHUNKING_PROFILE
+        document.chunking_profile = current_chunking_profile(mime_type)
         document.updated_at = datetime.now(timezone.utc)
         if source_type == "url":
             document.last_checked_at = datetime.now(timezone.utc)

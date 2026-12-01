@@ -7,6 +7,7 @@ from langchain_core.documents import Document
 from sqlalchemy.orm import Session
 
 from rag.citations import cited_source_indices
+from rag.embeddings import uses_ollama_embeddings
 from rag.external_answers import WEB_UNAVAILABLE, GroundedResult, general_answer, web_answer
 from rag.langchain_pipeline import build_rag_pipeline, no_context_message
 from rag.major_answers import answer_by_major
@@ -25,6 +26,8 @@ _INTERNAL_REFERENCE = re.compile(
     r"(?:kho|tài liệu) (?:nội bộ|đã tải lên|của tôi)|(?:tài liệu|ngành) (?:này|đó|ấy|trên))\b", re.I,
 )
 _EXTERNAL_CLARIFICATION = "Bạn có thể nêu riêng câu hỏi ngoài kho và cho biết rõ đối tượng cần tra cứu không?"
+_COURSE_CODE = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+-\d{2,}\b")
+_COURSE_FOLLOWUP = re.compile(r"\bhọc phần (?:này|đó|ấy)\b", re.I)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +77,36 @@ def _resolve_major_followup(
     return planned
 
 
+def _keep_local_course_context(
+    plan: QueryProcessingResult, question: str, history: Sequence[HistoryMessage],
+) -> QueryProcessingResult:
+    """Keep a course ID and an unambiguous reference to it within local evidence."""
+    code = _COURSE_CODE.search(question)
+    followup = _COURSE_FOLLOWUP.search(question)
+    grounded_question = question if code else None
+    if followup and code is None:
+        previous = next((message.content for message in reversed(history) if message.role == "user"), "")
+        course_codes = set(_COURSE_CODE.findall(previous))
+        if len(course_codes) == 1:
+            grounded_question = _COURSE_FOLLOWUP.sub(f"học phần {course_codes.pop()}", question)
+
+    internal_text = " ".join((plan.standalone_query or "").casefold().split())
+    external = tuple(
+        part for part in plan.external_parts
+        if not (plan.include_internal and " ".join(part.question.casefold().split()).rstrip("?.!") in internal_text)
+        and not (grounded_question is not None and (
+            part.question == question or _COURSE_CODE.search(part.question) or _COURSE_FOLLOWUP.search(part.question)
+        ))
+    )
+    if grounded_question is not None and not external and (
+        grounded_question != question or not plan.include_internal or plan.action == "clarify"
+    ):
+        return replace(plan, action="search", standalone_query=grounded_question, search_query=None,
+                       clarification=None, include_internal=True, scope="answer", major_queries=(),
+                       comparison_criteria=(), external_parts=())
+    return replace(plan, external_parts=external)
+
+
 def answer_question(
     session: Session,
     question: str,
@@ -85,6 +118,8 @@ def answer_question(
 ) -> QuestionAnswer:
     notify("query")
     query_result = process_query(question, history)
+    if uses_ollama_embeddings():
+        query_result = _keep_local_course_context(query_result, question, history)
     execution = current_execution.get()
     if execution is not None and query_result.action == "search":
         if query_result.include_internal:
@@ -237,6 +272,12 @@ def _answer_internal(
     citations = cited_source_indices(answer, len(sources))
     if not citations and query_result.scope == "answer" and not parts:
         answer = no_context_message(query_result.answer_language)
+        if (
+            resolution and resolution.outcome == Outcome.INSUFFICIENT
+            and query_result.answer_language in (None, "vi") and uses_ollama_embeddings()
+        ):
+            asked = " ".join(standalone.split()).translate(str.maketrans("[]", "［］"))
+            answer = f"Tài liệu hiện hành không có đủ thông tin để trả lời câu hỏi “{asked}”."
         if resolution and resolution.outcome in (Outcome.ANSWERED, Outcome.PARTIAL):
             # The generation claimed coverage but failed the evidence contract.
             resolution = Resolution(Outcome.ERROR, ("unverified_answer",))

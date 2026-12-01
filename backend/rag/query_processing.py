@@ -6,12 +6,12 @@ import time
 import unicodedata
 from typing import Sequence
 
-from google.genai.errors import APIError
+from langchain_core.exceptions import OutputParserException
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_google_genai._common import GoogleGenerativeAIError
-from pydantic import SecretStr, ValidationError
+from langchain_ollama import ChatOllama
+from pydantic import ValidationError
 
+from rag.ollama_models import ollama_model
 from rag.query_contract import (
     QUERY_PROCESSING_MODEL,
     QUERY_PROCESSING_SYSTEM_INSTRUCTION,
@@ -20,6 +20,7 @@ from rag.query_contract import (
     QueryProcessingResult,
 )
 from rag.provider_errors import (
+    OLLAMA_CALL_ERRORS,
     exception_chain,
     provider_error_kind,
     provider_status_code,
@@ -80,24 +81,19 @@ class QueryProcessingError(RuntimeError):
 
 def _error_category(error: BaseException) -> str:
     chain = exception_chain(error)
-    if any(isinstance(item, TimeoutError) for item in chain):
+    if provider_error_kind(error) == "timeout":
         return "timeout"
-    if any(isinstance(item, ValidationError) for item in chain):
+    if any(isinstance(item, (ValidationError, OutputParserException)) for item in chain):
         return "schema_validation"
-    if any(isinstance(item, (APIError, GoogleGenerativeAIError)) for item in chain):
+    if any(isinstance(item, OLLAMA_CALL_ERRORS) for item in chain):
         return "provider"
     return "unknown"
 
 
-def _get_query_model() -> ChatGoogleGenerativeAI:
+def _get_query_model() -> ChatOllama:
     from config import settings
 
-    api_key: SecretStr | None = settings.gemini_api_key
-    if api_key is None or not api_key.get_secret_value():
-        raise RuntimeError("GEMINI_API_KEY is required for query processing")
-    return ChatGoogleGenerativeAI(
-        model=getattr(settings, "rag_query_model", QUERY_PROCESSING_MODEL), api_key=api_key
-    )
+    return ollama_model(getattr(settings, "rag_query_model", QUERY_PROCESSING_MODEL))
 
 
 def _format_history(history: Sequence[HistoryMessage]) -> str:
@@ -119,7 +115,7 @@ def process_query(
         )
     history_used = bool(history)
     try:
-        structured_model = _get_query_model().with_structured_output(QueryDecision)
+        structured_model = _get_query_model().with_structured_output(QueryDecision, method="json_schema")
         prompt = QUERY_PROCESSING_PROMPT.invoke(
             {"history": _format_history(history), "question": question}
         )
@@ -129,7 +125,7 @@ def process_query(
             if isinstance(raw_decision, QueryDecision)
             else QueryDecision.model_validate(raw_decision)
         )
-    except (APIError, GoogleGenerativeAIError, RuntimeError, ValueError, TimeoutError) as error:
+    except (*OLLAMA_CALL_ERRORS, RuntimeError, ValueError) as error:
         elapsed_ms = (time.perf_counter() - started_at) * 1000
         category = _error_category(error)
         error_kind = provider_error_kind(error)
@@ -152,7 +148,7 @@ def process_query(
             provider_error_kind=error_kind,
             provider_status_code=status_code,
             elapsed_ms=elapsed_ms,
-        ) from error
+        ) from None
 
     elapsed_ms = (time.perf_counter() - started_at) * 1000
     LOGGER.info(

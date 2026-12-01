@@ -1,6 +1,8 @@
 """Offline Settings precedence and model selection through the real chat flow."""
 
+import json
 import os
+from functools import partial
 from pathlib import Path
 import runpy
 import sys
@@ -10,7 +12,9 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import httpx
 from langchain_core.messages import AIMessage
+from langchain_ollama import ChatOllama
 from answer_fixture import GroundedModelStub
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
@@ -22,7 +26,9 @@ fake_config.settings = SimpleNamespace(
 sys.modules.setdefault("config", fake_config)
 
 from rag.qa import answer_question  # noqa: E402
+from rag.langchain_pipeline import grounded_answer_chain, grounded_comparison_chain  # noqa: E402
 from rag.query_contract import QueryDecision  # noqa: E402
+from rag.query_processing import QueryProcessingError, process_query  # noqa: E402
 from rag.retrieval import RetrievedChunk  # noqa: E402
 
 
@@ -37,7 +43,6 @@ def load_settings(*, dotenv=None, environment=None):
         )
         with patch.dict(os.environ, {
             "DATABASE_URL": "postgresql+psycopg://offline:offline@localhost/offline",
-            "GEMINI_API_KEY": "offline-test-key",
             **(environment or {}),
         }, clear=True):
             try:
@@ -62,55 +67,105 @@ class ChatModelConfigTests(unittest.TestCase):
         )
         with (
             patch.dict(sys.modules, {"config": config}),
-            patch("rag.query_processing.ChatGoogleGenerativeAI", return_value=query_provider) as query,
-            patch("rag.langchain_pipeline.ChatGoogleGenerativeAI", return_value=generation_provider) as generation,
+            patch("rag.ollama_models.ChatOllama", side_effect=[query_provider, generation_provider]) as model,
             patch("rag.langchain_retriever.retrieve_chunks", return_value=[chunk]),
         ):
             result = answer_question(Mock(spec=Session), "Offline question")
 
         self.assertEqual(result.answer, "Offline answer [1]")
         self.assertEqual(result.sources[0].chunk_id, chunk.chunk_id)
-        query.assert_called_once_with(model=query_model, api_key=settings.gemini_api_key)
-        generation.assert_called_once_with(model=generation_model, api_key=settings.gemini_api_key)
+        self.assertEqual([call.kwargs["model"] for call in model.call_args_list], [query_model, generation_model])
+        for call in model.call_args_list:
+            self.assertEqual(call.kwargs["base_url"], settings.ollama_base_url)
+            self.assertFalse(call.kwargs["reasoning"])
+            self.assertFalse(call.kwargs["client_kwargs"]["trust_env"])
 
-    def test_no_override_uses_36_for_query_and_generation(self):
+    def test_default_uses_qwen_4b_for_query_and_generation(self):
         settings = load_settings()
-        self.assertEqual(settings.rag_query_model, "gemini-3.6-flash")
-        self.assertEqual(settings.rag_generation_model, "gemini-3.6-flash")
-        self.assert_chat_uses(settings, "gemini-3.6-flash", "gemini-3.6-flash")
+        self.assertEqual(settings.rag_query_model, "qwen3.5:4b")
+        self.assertEqual(settings.rag_generation_model, "qwen3.5:4b")
+        self.assert_chat_uses(settings, "qwen3.5:4b", "qwen3.5:4b")
 
-    def test_dotenv_override_uses_38_for_query_and_generation(self):
+    def test_dotenv_overrides_models_for_query_and_generation(self):
         settings = load_settings(dotenv={
-            "RAG_QUERY_MODEL": "gemini-3.8-flash",
-            "RAG_GENERATION_MODEL": "gemini-3.8-flash",
+            "RAG_QUERY_MODEL": "qwen3:4b",
+            "RAG_GENERATION_MODEL": "qwen3:4b",
         })
-        self.assert_chat_uses(settings, "gemini-3.8-flash", "gemini-3.8-flash")
+        self.assert_chat_uses(settings, "qwen3:4b", "qwen3:4b")
 
-    def test_environment_override_38_takes_precedence_over_dotenv_36(self):
+    def test_environment_override_takes_precedence_over_dotenv(self):
         settings = load_settings(
-            dotenv={"RAG_QUERY_MODEL": "gemini-3.6-flash", "RAG_GENERATION_MODEL": "gemini-3.6-flash"},
-            environment={"RAG_QUERY_MODEL": "gemini-3.8-flash", "RAG_GENERATION_MODEL": "gemini-3.8-flash"},
+            dotenv={"RAG_QUERY_MODEL": "qwen3.5:4b", "RAG_GENERATION_MODEL": "qwen3.5:4b"},
+            environment={"RAG_QUERY_MODEL": "qwen3:4b", "RAG_GENERATION_MODEL": "qwen3:4b"},
         )
-        self.assert_chat_uses(settings, "gemini-3.8-flash", "gemini-3.8-flash")
+        self.assert_chat_uses(settings, "qwen3:4b", "qwen3:4b")
 
     def test_query_override_does_not_change_generation_default(self):
-        settings = load_settings(environment={"RAG_QUERY_MODEL": "gemini-3.8-flash"})
-        self.assert_chat_uses(settings, "gemini-3.8-flash", "gemini-3.6-flash")
+        settings = load_settings(environment={"RAG_QUERY_MODEL": "qwen3:4b"})
+        self.assert_chat_uses(settings, "qwen3:4b", "qwen3.5:4b")
 
     def test_invalid_model_is_rejected_for_either_step(self):
         for variable in ("RAG_QUERY_MODEL", "RAG_GENERATION_MODEL"):
             with self.subTest(variable=variable), self.assertRaises(ValidationError):
-                load_settings(environment={variable: "invalid-model"})
+                load_settings(environment={variable: "qwen3.5:cloud"})
 
-    def test_embedding_and_legacy_benchmark_model_constants_are_unchanged(self):
+    def test_experiment_rejects_remote_database_storage_and_model_endpoint(self):
+        for variable, value in (
+            ("DATABASE_URL", "postgresql+psycopg://test@shared.example/test"),
+            ("DATABASE_URL", "postgresql+psycopg://test@127.0.0.1/test?host=shared.example"),
+            ("RAG_SOURCE_FILE_STORAGE", "supabase"),
+            ("OLLAMA_BASE_URL", "https://ollama.example"),
+        ):
+            with self.subTest(variable=variable, value=value), self.assertRaises(ValidationError):
+                load_settings(environment={variable: value})
+
+    def test_ollama_wire_sends_schema_and_validates_structured_output(self):
+        config = ModuleType("config")
+        config.settings = load_settings()
+        replies = iter([
+            ("QueryDecision", {"action": "search", "standalone_query": "Offline question"}),
+            ("GroundedAnswer", {"outcome": "partial", "answer": "Offline answer [1]"}),
+            ("ComparisonColumn", {"cells": [{"outcome": "insufficient_evidence", "answer": ""}]}),
+            ("QueryDecision", {"action": "search", "standalone_query": None}),
+        ])
+
+        def respond(request):
+            self.assertEqual((request.url.host, request.url.path), ("127.0.0.1", "/api/chat"))
+            body = json.loads(request.content)
+            title, payload = next(replies)
+            self.assertEqual(body["model"], "qwen3.5:4b")
+            self.assertIs(body["think"], False)
+            self.assertEqual(body["format"]["title"], title)
+            self.assertEqual(body["format"]["type"], "object")
+            return httpx.Response(200, json={
+                "model": body["model"], "done": True, "done_reason": "stop",
+                "message": {"role": "assistant", "content": json.dumps(payload)},
+            })
+
+        factory = partial(ChatOllama, sync_client_kwargs={"transport": httpx.MockTransport(respond)})
+        with (
+            patch.dict(sys.modules, {"config": config}),
+            patch("rag.ollama_models.ChatOllama", new=factory),
+        ):
+            self.assertEqual(process_query("Offline question").standalone_query, "Offline question")
+            state = {"context": "[1] Context", "question": "Offline question"}
+            self.assertEqual(grounded_answer_chain().invoke(state).outcome, "partial")
+            self.assertEqual(grounded_comparison_chain().invoke(state).cells[0].outcome,
+                             "insufficient_evidence")
+            with self.assertRaises(QueryProcessingError) as captured:
+                process_query("Offline question")
+        self.assertEqual(captured.exception.category, "schema_validation")
+
+    def test_embedding_is_unchanged_and_llm_metadata_defaults_to_ollama(self):
         from rag.embeddings import MODEL as embedding_model, OUTPUT_DIMENSIONALITY
         from rag.langchain_pipeline import MODEL as benchmark_generation_model
         from rag.query_contract import QUERY_PROCESSING_MODEL, query_processing_config
 
         self.assertEqual((embedding_model, OUTPUT_DIMENSIONALITY), ("gemini-embedding-001", 768))
-        self.assertEqual(benchmark_generation_model, "gemini-3.8-flash")
-        self.assertEqual(QUERY_PROCESSING_MODEL, "gemini-3.8-flash")
-        self.assertEqual(query_processing_config()["model"], "gemini-3.8-flash")
+        self.assertEqual(benchmark_generation_model, "qwen3.5:4b")
+        self.assertEqual(QUERY_PROCESSING_MODEL, "qwen3.5:4b")
+        self.assertEqual(query_processing_config()["model"], "qwen3.5:4b")
+        self.assertEqual(query_processing_config()["provider"], "ollama")
 
 
 if __name__ == "__main__":

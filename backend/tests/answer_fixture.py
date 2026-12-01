@@ -16,10 +16,10 @@ def comparison_column(cells):
 
 
 class GroundedModelStub(RunnableLambda):
-    def with_structured_output(self, schema):
+    def with_structured_output(self, schema, *, method):
         from rag.langchain_pipeline import GroundedAnswer
 
-        if schema is not GroundedAnswer:
+        if schema is not GroundedAnswer or method != "json_schema":
             raise AssertionError("Unexpected test model schema")
 
         def respond(prompt):
