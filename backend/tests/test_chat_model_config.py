@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
+from ollama import Client, ResponseError
 from langchain_core.messages import AIMessage
 from langchain_ollama import ChatOllama
 from answer_fixture import GroundedModelStub
@@ -25,11 +26,26 @@ fake_config.settings = SimpleNamespace(
 )
 sys.modules.setdefault("config", fake_config)
 
+from rag.embeddings import embed_documents, embed_query  # noqa: E402
 from rag.qa import answer_question  # noqa: E402
 from rag.langchain_pipeline import grounded_answer_chain, grounded_comparison_chain  # noqa: E402
 from rag.query_contract import QueryDecision  # noqa: E402
 from rag.query_processing import QueryProcessingError, process_query  # noqa: E402
 from rag.retrieval import RetrievedChunk  # noqa: E402
+
+
+STAGING = {
+    "RAG_RUNTIME": "staging",
+    "RAG_STAGING_DATABASE_URL": "postgresql://offline:offline@db.example.test/rag_staging?sslmode=require",
+    "RAG_EMBEDDING_PROVIDER": "ollama",
+    "OLLAMA_BASE_URL": "https://gpu.example.test",
+    "OLLAMA_ACCESS_CLIENT_ID": "fixture-id",
+    "OLLAMA_ACCESS_CLIENT_SECRET": "fixture-secret",
+    "RAG_SOURCE_FILE_STORAGE": "supabase",
+    "RAG_SOURCE_FILE_BUCKET": "rag-staging-test",
+    "SUPABASE_URL": "https://staging.supabase.co",
+    "SUPABASE_STORAGE_SECRET_KEY": "sb_secret_fixture",
+}
 
 
 def load_settings(*, dotenv=None, environment=None):
@@ -118,6 +134,78 @@ class ChatModelConfigTests(unittest.TestCase):
         ):
             with self.subTest(variable=variable, value=value), self.assertRaises(ValidationError):
                 load_settings(environment={variable: value})
+
+    def test_staging_selects_its_database_and_requires_https_access_and_its_bucket(self):
+        settings = load_settings(environment=STAGING)
+        self.assertEqual(settings.database_url,
+                         "postgresql+psycopg://offline:offline@db.example.test/rag_staging?sslmode=require")
+        self.assertFalse(settings.rag_staging_storage_write_enabled)
+        self.assertNotIn("offline:offline@", repr(settings))
+        for key, value in (
+            ("RAG_STAGING_DATABASE_URL", ""),
+            ("RAG_STAGING_DATABASE_URL", "postgresql://user:secret@db.example.test/rag_staging"),
+            ("RAG_STAGING_DATABASE_URL", STAGING["RAG_STAGING_DATABASE_URL"] + "&hostaddr=127.0.0.1"),
+            ("DATABASE_URL", STAGING["RAG_STAGING_DATABASE_URL"]),
+            ("OLLAMA_BASE_URL", "http://gpu.example.test"),
+            ("OLLAMA_BASE_URL", "https://user:secret@gpu.example.test"),
+            ("OLLAMA_BASE_URL", "https://gpu.example.test/api"),
+            ("OLLAMA_BASE_URL", "https://127.0.0.1"),
+            ("OLLAMA_ACCESS_CLIENT_ID", ""),
+            ("OLLAMA_ACCESS_CLIENT_SECRET", "do-not-log\n"),
+            ("RAG_EMBEDDING_PROVIDER", "gemini"),
+            ("RAG_SOURCE_FILE_STORAGE", "local"),
+            ("SUPABASE_URL", "http://staging.supabase.co"),
+            ("SUPABASE_STORAGE_SECRET_KEY", "missing-prefix"),
+        ):
+            with self.subTest(key=key):
+                with self.assertRaises(ValidationError) as raised:
+                    load_settings(environment={**STAGING, key: value})
+                self.assertNotIn("do-not-log", str(raised.exception))
+                self.assertNotIn("user:secret@", str(raised.exception))
+        with self.assertRaisesRegex(ValidationError, "explicit bucket"):
+            load_settings(environment={key: value for key, value in STAGING.items() if key != "RAG_SOURCE_FILE_BUCKET"})
+
+    def test_staging_access_headers_reach_chat_and_both_embedding_calls(self):
+        config = ModuleType("config")
+        config.settings = load_settings(environment=STAGING)
+        accepted_paths = []
+
+        def respond(request):
+            self.assertEqual((request.url.scheme, request.url.host), ("https", "gpu.example.test"))
+            if (request.headers.get("CF-Access-Client-Id"), request.headers.get("CF-Access-Client-Secret")) != (
+                STAGING["OLLAMA_ACCESS_CLIENT_ID"], STAGING["OLLAMA_ACCESS_CLIENT_SECRET"],
+            ):
+                return httpx.Response(403, text="Forbidden")
+            accepted_paths.append(request.url.path)
+            self.assertNotIn("Authorization", request.headers)
+            body = json.loads(request.content)
+            if request.url.path == "/api/embed":
+                self.assertEqual(body["model"], "embeddinggemma:latest")
+                return httpx.Response(200, json={"embeddings": [[1.0] + [0.0] * 767] * len(body["input"])})
+            self.assertEqual(request.url.path, "/api/chat")
+            self.assertEqual(body["model"], "qwen3.5:4b")
+            decision = {"action": "search", "standalone_query": "Offline question"}
+            return httpx.Response(200, json={
+                "model": body["model"], "done": True, "done_reason": "stop",
+                "message": {"role": "assistant", "content": json.dumps(decision)},
+            })
+
+        transport = httpx.MockTransport(respond)
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.dict(sys.modules, {"config": config}),
+            patch("rag.ollama_models.ChatOllama", new=partial(ChatOllama, sync_client_kwargs={"transport": transport})),
+            patch("rag.embeddings.Client", new=partial(Client, transport=transport)),
+        ):
+            self.assertEqual(process_query("Offline question").standalone_query, "Offline question")
+            self.assertEqual(len(embed_query("Offline question")), 768)
+            self.assertEqual(len(embed_documents(["Offline evidence"])[0]), 768)
+            with self.assertRaises(ResponseError) as rejected:
+                Client(host=STAGING["OLLAMA_BASE_URL"], transport=transport, trust_env=False).embed(
+                    model="embeddinggemma:latest", input="offline",
+                )
+            self.assertEqual(rejected.exception.status_code, 403)
+        self.assertEqual(accepted_paths, ["/api/chat", "/api/embed", "/api/embed"])
 
     def test_ollama_wire_sends_schema_and_validates_structured_output(self):
         config = ModuleType("config")

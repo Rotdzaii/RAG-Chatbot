@@ -208,6 +208,21 @@ class SourceFileVersionsIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.delete(f"/admin/knowledge-sources/{document_id}").status_code, 204)
         self.assertEqual(objects, {})
 
+    def test_staging_supabase_defaults_to_read_only(self):
+        objects, requests = self.mock_supabase()
+        self.enterContext(patch.multiple(sys.modules["config"].settings, create=True, rag_runtime="staging",
+                                         rag_staging_storage_write_enabled=False))
+        store = get_supabase_source_storage()
+        key = "fixture.pdf"
+        content = b"approved PDF bytes"
+        objects[key] = content
+        self.assertEqual(store.read(key, len(content)), content)
+        for method in (lambda: store.store(key, "application/pdf", content), lambda: store.remove(key)):
+            with self.assertRaises(PermissionError):
+                method()
+        self.assertEqual(objects, {key: content})
+        self.assertTrue(all(method == "GET" for method, _ in requests))
+
     def test_supabase_migration_verifies_local_and_remote_bytes_without_overwriting(self):
         objects, _ = self.mock_supabase()
         script = Path(__file__).resolve().parents[2] / "scripts/migrate_source_files.py"

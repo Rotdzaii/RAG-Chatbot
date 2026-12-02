@@ -25,6 +25,7 @@ from rag.provider_errors import (
     provider_error_kind,
     provider_status_code,
 )
+from rag.tracing import LangChainTraceHandler
 
 
 LOGGER = logging.getLogger("uvicorn.error")
@@ -106,6 +107,8 @@ def process_query(
     question: str,
     history: Sequence[HistoryMessage] = (),
 ) -> QueryProcessingResult:
+    from config import settings
+
     started_at = time.perf_counter()
     normalized = unicodedata.normalize("NFC", " ".join(question.split()))
     if _VLU_INVENTORY.fullmatch(normalized) or _ASSISTANT_INVENTORY.fullmatch(normalized):
@@ -119,7 +122,8 @@ def process_query(
         prompt = QUERY_PROCESSING_PROMPT.invoke(
             {"history": _format_history(history), "question": question}
         )
-        raw_decision = structured_model.invoke(prompt)
+        config = {"callbacks": [LangChainTraceHandler("query")]} if getattr(settings, "rag_trace_enabled", False) else None
+        raw_decision = structured_model.invoke(prompt, **({"config": config} if config else {}))
         decision = (
             raw_decision
             if isinstance(raw_decision, QueryDecision)

@@ -6,7 +6,8 @@ giữ số trang và dùng chung một bộ chunk/vector. Xem [cài đặt OCR](
 
 Nhánh `experiment/local-llm` đọc cấu hình từ môi trường hoặc `backend/.env`.
 Tạo cấu hình riêng từ `backend/.env.example` và dùng PostgreSQL thử nghiệm
-có pgvector trên loopback. Nhánh này chỉ nhận cấu hình lưu bản gốc trên đĩa local.
+có pgvector trên loopback. Chế độ local lưu bản gốc trên đĩa.
+Với Render, xem [cấu hình Ollama staging](docs/render-ollama-staging.md).
 
 | Biến | Công đoạn | Mặc định khi không override |
 |---|---|---|

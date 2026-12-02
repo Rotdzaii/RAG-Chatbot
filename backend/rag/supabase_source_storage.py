@@ -21,9 +21,10 @@ def _error_status(response: Response) -> int:
 
 
 class SupabaseSourceStorage:
-    def __init__(self, client: Client, bucket: str) -> None:
+    def __init__(self, client: Client, bucket: str, *, allow_writes: bool = True) -> None:
         self._client = client
         self._bucket = bucket
+        self._allow_writes = allow_writes
 
     @contextmanager
     def _request(self, method: str, path: str, **kwargs) -> Iterator[Response]:
@@ -51,6 +52,8 @@ class SupabaseSourceStorage:
         raise OSError("Supabase source file bucket must be private")
 
     def store(self, key: str, mime_type: str, content: bytes) -> None:
+        if not self._allow_writes:
+            raise PermissionError("PDF storage is read-only on this staging backend")
         with self._request(
             "POST", f"object/{self._bucket}/{key}", content=content,
             headers={"Content-Type": mime_type, "x-upsert": "false"},
@@ -67,6 +70,8 @@ class SupabaseSourceStorage:
         return bytes(content)
 
     def remove(self, key: str) -> None:
+        if not self._allow_writes:
+            raise PermissionError("PDF storage is read-only on this staging backend")
         with self._request("DELETE", f"object/{self._bucket}", json={"prefixes": [key]}) as response:
             response.read()
 
@@ -88,8 +93,14 @@ def get_supabase_source_storage() -> SupabaseSourceStorage:
         base_url=url.copy_with(path=f"{url.path.rstrip('/')}/storage/v1/"),
         headers={"apikey": key, "Accept-Encoding": "identity"},
         timeout=20.0,
+        follow_redirects=False,
+        trust_env=False,
     )
-    storage = SupabaseSourceStorage(client, settings.rag_source_file_bucket)
+    storage = SupabaseSourceStorage(
+        client, settings.rag_source_file_bucket,
+        allow_writes=getattr(settings, "rag_runtime", "local") != "staging"
+        or getattr(settings, "rag_staging_storage_write_enabled", False),
+    )
     try:
         storage.verify_private_bucket()
     except OSError:

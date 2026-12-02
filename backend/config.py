@@ -1,9 +1,10 @@
+import os
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 from uuid import UUID
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -16,7 +17,9 @@ from rag.ollama_models import (
 
 
 class Settings(BaseSettings):
-    database_url: str
+    rag_runtime: Literal["local", "staging"] = "local"
+    database_url: str = Field(default="", repr=False)
+    rag_staging_database_url: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
     rag_embedding_provider: Literal["gemini", "ollama"] = "gemini"
     ollama_max_cosine_distance: float = Field(default=DEFAULT_OLLAMA_MAX_COSINE_DISTANCE, ge=0, le=2)
@@ -24,6 +27,8 @@ class Settings(BaseSettings):
     rag_query_model: str = DEFAULT_LLM_MODEL
     rag_generation_model: str = DEFAULT_LLM_MODEL
     ollama_base_url: str = DEFAULT_OLLAMA_URL
+    ollama_access_client_id: SecretStr | None = None
+    ollama_access_client_secret: SecretStr | None = None
     ollama_timeout_seconds: float = Field(default=DEFAULT_OLLAMA_TIMEOUT, gt=0)
     ollama_context_tokens: int = Field(default=DEFAULT_OLLAMA_CONTEXT, ge=2048)
     ollama_think: bool = False
@@ -31,7 +36,8 @@ class Settings(BaseSettings):
     supabase_publishable_key: SecretStr | None = None
     supabase_storage_secret_key: SecretStr | None = None
     admin_user_id: UUID | None = None
-    rag_source_file_storage: Literal["local"] = "local"
+    rag_source_file_storage: Literal["local", "supabase"] = "local"
+    rag_staging_storage_write_enabled: bool = False
     rag_source_file_bucket: str = Field(
         default="rag-source-files", pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
     )
@@ -41,31 +47,57 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", hide_input_in_errors=True)
 
-    @field_validator("database_url")
-    @classmethod
-    def local_database(cls, value: str) -> str:
+    @model_validator(mode="after")
+    def configure_runtime(self) -> "Settings":
+        staging = self.rag_runtime == "staging"
+        staging_database = self.rag_staging_database_url
+        if staging and not staging_database:
+            raise ValueError("Staging requires RAG_STAGING_DATABASE_URL for its separate test database")
+        value = staging_database.get_secret_value() if staging and staging_database else self.database_url
         try:
             url = make_url(value)
-        except ArgumentError:
-            raise ValueError("Use a PostgreSQL test database on loopback") from None
+        except (ArgumentError, ValueError):
+            raise ValueError("Use a PostgreSQL connection URL") from None
         if (
-            url.drivername not in {"postgresql", "postgresql+psycopg"}
-            or url.host not in LOOPBACK_HOSTS
+            url.drivername not in {"postgres", "postgresql", "postgresql+psycopg"}
+            or not url.host or not url.database
             or {"host", "hostaddr", "service", "servicefile"} & url.query.keys()
         ):
-            raise ValueError("Use a PostgreSQL test database on loopback")
-        return value
+            raise ValueError("Use a single explicit PostgreSQL host and database")
+        if staging and url.host not in LOOPBACK_HOSTS:
+            if url.query.get("sslmode") not in ("require", "verify-ca", "verify-full"):
+                raise ValueError("Remote staging PostgreSQL requires TLS")
+        elif not staging and url.host not in LOOPBACK_HOSTS:
+            raise ValueError("Local runtime requires PostgreSQL on loopback")
+        if staging and self.database_url:
+            existing = _database_identity(self.database_url)
+            if existing == _database_identity(value):
+                raise ValueError("Staging requires a database separate from DATABASE_URL")
+        self.database_url = url.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
 
-    @field_validator("ollama_base_url")
-    @classmethod
-    def local_ollama(cls, value: str) -> str:
-        url = urlsplit(value)
-        if (
-            url.scheme not in {"http", "https"} or url.hostname not in LOOPBACK_HOSTS
-            or url.username is not None or url.path not in {"", "/"} or url.query or url.fragment
-        ):
-            raise ValueError("Use an Ollama server on loopback")
-        return value.rstrip("/")
+        self.ollama_base_url = _validate_ollama_url(self.ollama_base_url, staging=staging)
+        if staging:
+            if self.rag_embedding_provider != "ollama":
+                raise ValueError("Staging requires the Ollama embedding profile")
+            if not all(_valid_header_value(secret) for secret in (
+                self.ollama_access_client_id, self.ollama_access_client_secret,
+            )):
+                raise ValueError("Staging requires both Cloudflare Access service credentials")
+            if os.getenv("OLLAMA_API_KEY"):
+                raise ValueError("Unset OLLAMA_API_KEY when using the staging Access service token")
+            if self.rag_source_file_storage != "supabase" or "rag_source_file_bucket" not in self.model_fields_set:
+                raise ValueError("Staging requires Supabase Storage and an explicit bucket")
+            try:
+                supabase = urlsplit(self.supabase_url or "")
+                valid_supabase = _is_https_origin(supabase)
+            except ValueError:
+                valid_supabase = False
+            key = self.supabase_storage_secret_key
+            if not valid_supabase or not key or not key.get_secret_value().strip().startswith("sb_secret_"):
+                raise ValueError("Staging requires an HTTPS Supabase project and a backend Storage secret")
+        elif self.rag_source_file_storage != "local":
+            raise ValueError("Local runtime requires local source file storage")
+        return self
 
     @field_validator("rag_query_model", "rag_generation_model")
     @classmethod
@@ -74,6 +106,49 @@ class Settings(BaseSettings):
         if not value or value.casefold().endswith(("-cloud", ":cloud")):
             raise ValueError("Use a locally installed Ollama model")
         return value
+
+
+def _database_identity(value: str) -> tuple[str | None, int, str | None] | None:
+    try:
+        url = make_url(value)
+    except (ArgumentError, ValueError):
+        return None
+    return (url.host, url.port or 5432, url.database)
+
+
+def _valid_header_value(secret: SecretStr | None) -> bool:
+    if not secret:
+        return False
+    value = secret.get_secret_value()
+    return bool(value and all(33 <= ord(char) <= 126 for char in value))
+
+
+def _is_https_origin(url: SplitResult) -> bool:
+    return (
+        url.scheme == "https" and bool(url.hostname) and not url.username
+        and url.password is None and url.path in {"", "/"} and not url.query and not url.fragment
+    )
+
+
+def _validate_ollama_url(value: str, *, staging: bool) -> str:
+    try:
+        url = urlsplit(value)
+        # Force port validation before the URL reaches either Ollama client.
+        port = url.port
+        if (
+            port == 0 or "\\" in value or any(char.isspace() for char in value)
+            or "@" in url.netloc or "?" in value or "#" in value
+        ):
+            raise ValueError
+        if staging and _is_https_origin(url) and url.hostname not in LOOPBACK_HOSTS:
+            return value.rstrip("/")
+        if not staging and (
+            url.scheme in {"http", "https"} and url.hostname in LOOPBACK_HOSTS and url.path in {"", "/"}
+        ):
+            return value.rstrip("/")
+    except ValueError:
+        pass
+    raise ValueError("Use an HTTPS Ollama Access origin in staging or a loopback Ollama origin locally")
 
 
 settings = Settings()

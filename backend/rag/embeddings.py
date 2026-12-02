@@ -4,8 +4,9 @@ from time import perf_counter
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from ollama import Client
 
-from rag.ollama_models import DEFAULT_OLLAMA_TIMEOUT, DEFAULT_OLLAMA_URL
+from rag.ollama_models import DEFAULT_OLLAMA_URL, ollama_client_kwargs
 from rag.provider_errors import OLLAMA_CALL_ERRORS, log_provider_failure, wrap_provider_error
+from rag.tracing import OLLAMA_DURATION_FIELDS, log_ollama_timing
 
 
 MODEL = "gemini-embedding-001"
@@ -28,15 +29,17 @@ def _ollama_embed(texts: list[str], prefix: str) -> list[list[float]]:
     try:
         response = Client(
             host=getattr(settings, "ollama_base_url", DEFAULT_OLLAMA_URL),
-            timeout=getattr(settings, "ollama_timeout_seconds", DEFAULT_OLLAMA_TIMEOUT),
-            trust_env=False,
-            follow_redirects=False,
+            **ollama_client_kwargs(settings),
         ).embed(model=OLLAMA_EMBEDDING_MODEL, input=[prefix + text for text in texts], truncate=False)
     except OLLAMA_CALL_ERRORS as error:
         log_provider_failure("embedding", error)
         raise wrap_provider_error(
             error, error_stage="embedding", elapsed_ms=(perf_counter() - started) * 1000,
         ) from None
+    if getattr(settings, "rag_trace_enabled", False):
+        log_ollama_timing("embedding_query" if prefix == _QUERY_PREFIX else "embedding_documents",
+                          (perf_counter() - started) * 1000,
+                          response.model_dump(include=set(OLLAMA_DURATION_FIELDS)))
     return response.embeddings
 
 
