@@ -27,7 +27,16 @@ _INTERNAL_REFERENCE = re.compile(
 )
 _EXTERNAL_CLARIFICATION = "Bạn có thể nêu riêng câu hỏi ngoài kho và cho biết rõ đối tượng cần tra cứu không?"
 _COURSE_CODE = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+-\d{2,}\b")
-_COURSE_FOLLOWUP = re.compile(r"\bhọc phần (?:này|đó|ấy)\b", re.I)
+_SHORT_COURSE_CODE = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]*-\d{2,}(?![\w-])")
+_COURSE_CONTEXT = re.compile(
+    r"\b(?:môn|học phần|học kỳ|lộ trình|tiên quyết|đăng ký|lab|thực hành|lịch phòng|"
+    r"giảng dạy|cuối kỳ|chung nhóm|course|semester|prerequisite)\b", re.I,
+)
+_COURSE_FOLLOWUP = re.compile(r"\b(?:học phần|môn) (?:vừa hỏi|này|đó|ấy|kia)\b", re.I)
+_LAB_CONTEXT = re.compile(r"\b(?:lab|thực hành|lịch phòng)\b", re.I)
+_LAB_EQUIPMENT_FOLLOWUP = re.compile(
+    r"^(?:nếu|khi) (?:dụng cụ|thiết bị)(?: thực hành)? (?:bị lỗi|gặp (?:sự cố|trục trặc))\b", re.I,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,29 +86,46 @@ def _resolve_major_followup(
     return planned
 
 
+def _course_codes(text: str) -> tuple[str, ...]:
+    matches = _COURSE_CODE.findall(text.upper())
+    if _COURSE_CONTEXT.search(text):
+        matches.extend(_SHORT_COURSE_CODE.findall(text.upper()))
+    return tuple(dict.fromkeys(matches))
+
+
 def _keep_local_course_context(
     plan: QueryProcessingResult, question: str, history: Sequence[HistoryMessage],
 ) -> QueryProcessingResult:
     """Keep a course ID and an unambiguous reference to it within local evidence."""
-    code = _COURSE_CODE.search(question)
+    codes = _course_codes(question)
     followup = _COURSE_FOLLOWUP.search(question)
-    grounded_question = question if code else None
-    if followup and code is None:
+    grounded_question = question if codes else None
+    prior_codes = ()
+    if not codes and (followup or _LAB_EQUIPMENT_FOLLOWUP.search(question)):
         previous = next((message.content for message in reversed(history) if message.role == "user"), "")
-        course_codes = set(_COURSE_CODE.findall(previous))
-        if len(course_codes) == 1:
-            grounded_question = _COURSE_FOLLOWUP.sub(f"học phần {course_codes.pop()}", question)
+        prior_codes = _course_codes(previous) if followup or _LAB_CONTEXT.search(previous) else ()
+        if len(prior_codes) == 1:
+            code = prior_codes[0]
+            if followup:
+                grounded_question = _COURSE_FOLLOWUP.sub(f"học phần {code}", question)
+            else:
+                grounded_question = f"Trong buổi thực hành của {code}, {question[0].lower()}{question[1:]}"
 
     internal_text = " ".join((plan.standalone_query or "").casefold().split())
     external = tuple(
         part for part in plan.external_parts
         if not (plan.include_internal and " ".join(part.question.casefold().split()).rstrip("?.!") in internal_text)
-        and not (grounded_question is not None and (
-            part.question == question or _COURSE_CODE.search(part.question) or _COURSE_FOLLOWUP.search(part.question)
+        and not ((grounded_question is not None or prior_codes) and (
+            part.question == question or _course_codes(part.question) or _COURSE_FOLLOWUP.search(part.question)
         ))
     )
+    if len(prior_codes) > 1 and not external:
+        return replace(plan, action="clarify", standalone_query=None, search_query=None, scope="answer",
+                       clarification=f"Bạn đang hỏi về học phần nào ({', '.join(prior_codes)})?",
+                       include_internal=True, major_queries=(), comparison_criteria=(), external_parts=())
     if grounded_question is not None and not external and (
         grounded_question != question or not plan.include_internal or plan.action == "clarify"
+        or not set(codes).issubset(_course_codes(plan.standalone_query or ""))
     ):
         return replace(plan, action="search", standalone_query=grounded_question, search_query=None,
                        clarification=None, include_internal=True, scope="answer", major_queries=(),
@@ -176,9 +202,12 @@ def _answer_routed(
                                       query_processing_elapsed_ms=plan.elapsed_ms, cited_source_indices=())
     grounding = None
     for part in plan.external_parts:
-        valid_excerpt = part.question in question and not _INTERNAL_REFERENCE.search(part.question)
-        if not valid_excerpt or part.route == "clarify":
-            answer = (part.clarification if valid_excerpt else None) or _EXTERNAL_CLARIFICATION
+        match = re.search(re.escape(part.question), question, re.I)
+        excerpt = match.group() if match else None
+        if excerpt is not None and _INTERNAL_REFERENCE.search(excerpt):
+            excerpt = None
+        if excerpt is None or part.route == "clarify":
+            answer = (part.clarification if excerpt is not None else None) or _EXTERNAL_CLARIFICATION
             try:
                 cited_source_indices(answer, 0)
             except ValueError:
@@ -189,9 +218,9 @@ def _answer_routed(
             resolution = Resolution(Outcome.CLARIFY, ("missing_input",))
         elif part.route == "general":
             label = "Kiến thức chung"
-            answer, resolution = general_answer(part.question)
+            answer, resolution = general_answer(excerpt)
         else:
-            grounding, resolution = web_answer(part.question)
+            grounding, resolution = web_answer(excerpt)
             if grounding is not None:
                 outcomes.append(resolution)
                 continue

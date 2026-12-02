@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from rag.embeddings import embed_query, uses_ollama_embeddings
 from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, current_embedding_profile
 from rag.models import Chunk, Document
+from rag.ollama_models import DEFAULT_OLLAMA_MAX_COSINE_DISTANCE
 from rag.qa_diagnostics import current_search
 from rag.source_metadata import RetrievalFilters
 
@@ -18,7 +19,7 @@ def configured_max_cosine_distance() -> float:
     if uses_ollama_embeddings():
         from config import settings
 
-        return getattr(settings, "ollama_max_cosine_distance", MAX_COSINE_DISTANCE)
+        return getattr(settings, "ollama_max_cosine_distance", DEFAULT_OLLAMA_MAX_COSINE_DISTANCE)
     return MAX_COSINE_DISTANCE
 
 

@@ -9,7 +9,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 from rag.ollama_models import (
-    DEFAULT_LLM_MODEL, DEFAULT_OLLAMA_CONTEXT, DEFAULT_OLLAMA_TIMEOUT, DEFAULT_OLLAMA_URL,
+    DEFAULT_LLM_MODEL, DEFAULT_OLLAMA_CONTEXT, DEFAULT_OLLAMA_MAX_COSINE_DISTANCE,
+    DEFAULT_OLLAMA_TIMEOUT, DEFAULT_OLLAMA_URL,
     LOOPBACK_HOSTS,
 )
 
@@ -18,7 +19,7 @@ class Settings(BaseSettings):
     database_url: str
     gemini_api_key: SecretStr | None = None
     rag_embedding_provider: Literal["gemini", "ollama"] = "gemini"
-    ollama_max_cosine_distance: float = Field(default=0.30, ge=0, le=2)
+    ollama_max_cosine_distance: float = Field(default=DEFAULT_OLLAMA_MAX_COSINE_DISTANCE, ge=0, le=2)
     rag_trace_enabled: bool = False
     rag_query_model: str = DEFAULT_LLM_MODEL
     rag_generation_model: str = DEFAULT_LLM_MODEL

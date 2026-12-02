@@ -25,8 +25,9 @@ Chạy server Ollama với `OLLAMA_NO_CLOUD=1`, rồi tải model mặc định 
 Để nghiệm thu hoàn toàn local, chạy `ollama pull embeddinggemma` và đặt
 `RAG_EMBEDDING_PROVIDER=ollama` trong `backend/.env` của worktree. Ingest và
 truy vấn dùng vector 768 chiều với profile riêng. PDF được chia theo từng
-trang để trích dẫn mở đúng bằng chứng. Ngưỡng `OLLAMA_MAX_COSINE_DISTANCE=0.38`
-được đo trên tài liệu WEB-RAG-01 V2. Mặc định embedding khi không bật cấu hình
+trang để trích dẫn mở đúng bằng chứng. Với EmbeddingGemma, ngưỡng cosine
+distance mặc định là `0.48` và truy xuất mặc định tối đa 5 đoạn. Có thể đổi
+ngưỡng qua `OLLAMA_MAX_COSINE_DISTANCE`. Mặc định embedding khi không bật cấu hình
 thử nghiệm vẫn là `gemini-embedding-001`.
 [EmbeddingGemma trên Ollama](https://ollama.com/library/embeddinggemma)
 Với PostgreSQL thuần, DB thử nghiệm cần schema `extensions` và `auth`, role

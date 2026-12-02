@@ -242,3 +242,115 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertEqual(first["answer"], "Học kỳ 5 [1].")
         self.assertEqual(result["answer"], "Học kỳ 5 [1].")
         self.model_factory.assert_not_called()
+
+    def test_short_course_code_keeps_the_lab_question_in_its_pdf(self):
+        question = "NET-214 chạy lab buổi nào, phòng mấy ạ?"
+        rewritten = "NET-214 chạy lab buổi nào, phòng mấy?"
+        self.seed("Buổi thực hành NET-214 diễn ra tại phòng K320 vào chiều thứ Năm.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Chiều thứ Năm tại K320 [1].")
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            for internal in (rewritten, None):
+                with self.subTest(internal=internal):
+                    self.choose(internal=internal, routes=[("general", question)])
+                    result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+                    self.assertEqual(result["answer"], "Chiều thứ Năm tại K320 [1].")
+                    self.assertEqual(len(result["sources"]), 1)
+        self.model_factory.assert_not_called()
+
+    def test_short_public_identifier_does_not_turn_into_a_course(self):
+        question = "ISO-9001 là tiêu chuẩn gì?"
+        self.choose(routes=[("general", question)])
+        self.sdk.return_value = general_reply("Đây là tiêu chuẩn về hệ thống quản lý chất lượng.")
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            result = self.ask(question)
+        self.assertIn("Kiến thức chung", result["answer"])
+        self.assertEqual(result["sources"], [])
+        self.sdk.assert_called_once()
+
+    def test_mixed_course_preserves_the_public_excerpt_from_the_user(self):
+        internal = "NET-214 thực hành ở phòng nào?"
+        public = "tại sao bầu trời có màu xanh?"
+        question = f"{internal} Ngoài ra, {public}"
+        self.seed("Buổi thực hành NET-214 diễn ra tại phòng K320.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Phòng K320 [1].")
+        self.choose(internal=internal, routes=[("general", public.capitalize())])
+        self.sdk.return_value = general_reply("Do tán xạ ánh sáng.")
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            result = self.ask(question)
+        self.assertIn("Phòng K320 [1].", result["answer"])
+        self.assertIn("Do tán xạ ánh sáng.", result["answer"])
+        self.assertEqual(len(result["sources"]), 1)
+        self.assertEqual(self.sdk.call_args.args[0][-1], ("human", public))
+
+    def test_course_followup_uses_latest_user_subject_instead_of_requesting_it_again(self):
+        previous = "Thế môn NET-241 thì sao?"
+        followup = "Còn phòng lab của môn vừa hỏi?"
+        self.seed("Buổi thực hành NET-241 diễn ra tại phòng K302 vào sáng thứ Ba.")
+        prompts = []
+
+        def answer(prompt):
+            prompts.append(prompt.to_string())
+            return "Phòng K302 [1]."
+
+        self.db.model.return_value = GroundedModelStub(answer)
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            self.choose(internal="Điều kiện học NET-214 là gì?")
+            first = self.ask("Môn NET-214 học gì trước?")
+            self.choose(internal="Điều kiện học NET-241 là gì?")
+            self.ask(previous, conversation_id=first["conversation_id"])
+            self.plan.return_value = {"action": "clarify", "clarification": "Bạn hỏi môn nào?"}
+            result = self.ask(followup, conversation_id=first["conversation_id"])
+        self.assertIn("Còn phòng lab của học phần NET-241?", prompts[-1])
+        self.assertEqual(result["answer"], "Phòng K302 [1].")
+        self.model_factory.assert_not_called()
+
+    def test_lab_equipment_followup_keeps_the_prior_course_and_clarifies_two_candidates(self):
+        self.seed("Dụng cụ NET-214 hỏng thì ghi vào sổ Trạm đo.")
+        prompts = []
+
+        def answer(prompt):
+            prompts.append(prompt.to_string())
+            return "Ghi vào sổ Trạm đo [1]."
+
+        self.db.model.return_value = GroundedModelStub(answer)
+        first_question = "Cho mình biết lịch phòng NET-214."
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            self.plan.return_value = {"action": "clarify", "clarification": "Bạn muốn biết lịch nào?"}
+            first = self.ask(first_question)
+            self.plan.return_value = {"action": "clarify", "clarification": "Dụng cụ nào?"}
+            result = self.ask("Nếu dụng cụ bị lỗi thì báo bằng cách nào?", conversation_id=first["conversation_id"])
+            self.assertIn("Trong buổi thực hành của NET-214", prompts[-1])
+            self.assertEqual(result["answer"], "Ghi vào sổ Trạm đo [1].")
+
+            both = "So sánh phòng thực hành của NET-241 và NET-214."
+            self.choose(internal=both)
+            compared = self.ask(both)
+            self.choose(internal="Môn NET-214 cần học gì trước?")
+            ambiguous = self.ask("Môn đó cần học gì trước?", conversation_id=compared["conversation_id"])
+        self.assertIn("NET-241, NET-214", ambiguous["answer"])
+        self.assertEqual(ambiguous["sources"], [])
+        self.model_factory.assert_not_called()
+
+    def test_missing_citation_retries_once_on_the_same_numbered_evidence(self):
+        question = "NET-214 cho tối đa mấy bạn chung nhóm?"
+        self.seed("Mỗi nhóm NET-214 có tối đa 18 sinh viên.")
+        self.choose(internal=question)
+        for recovered in (True, False):
+            with self.subTest(recovered=recovered):
+                prompts = []
+
+                def answer(prompt):
+                    prompts.append(prompt.to_string())
+                    return "Tối đa 18 sinh viên [1]." if recovered and len(prompts) == 2 else "Tối đa 18 sinh viên."
+
+                self.db.model.return_value = GroundedModelStub(answer)
+                result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+                self.assertEqual(len(prompts), 2)
+                self.assertIn("previous answer omitted citation numbers", prompts[1])
+                self.assertTrue(all("[1]\nFilename: guide.txt" in prompt for prompt in prompts))
+                if recovered:
+                    self.assertEqual(result["answer"], "Tối đa 18 sinh viên [1].")
+                    self.assertEqual([row["citation"] for row in result["sources"]], [1])
+                else:
+                    self.assertEqual(result["sources"], [])
+                    self.assertNotIn("18 sinh viên", result["answer"])
