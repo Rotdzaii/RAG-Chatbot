@@ -30,8 +30,9 @@ _COURSE_CODE = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+-\d{2,}\b")
 _SHORT_COURSE_CODE = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]*-\d{2,}(?![\w-])")
 _COURSE_CONTEXT = re.compile(
     r"\b(?:môn|học phần|học kỳ|lộ trình|tiên quyết|đăng ký|lab|thực hành|lịch phòng|"
-    r"giảng dạy|cuối kỳ|chung nhóm|course|semester|prerequisite)\b", re.I,
+    r"giảng dạy|cuối kỳ|chung nhóm|học phí|nhật ký đo|nộp (?:bài|sản phẩm)|course|semester|prerequisite)\b", re.I,
 )
+_PROGRAM_CONTEXT = re.compile(r"\b(?:ngành|major|degree program)\b", re.I)
 _QUESTION_CONNECTOR = re.compile(r"^(?:và|còn|ngoài ra|thêm nữa|and|also)\b", re.I)
 _COURSE_FOLLOWUP = re.compile(r"\b(?:học phần|môn) (?:vừa hỏi|này|đó|ấy|kia)\b", re.I)
 _LAB_CONTEXT = re.compile(r"\b(?:lab|thực hành|lịch phòng)\b", re.I)
@@ -139,6 +140,14 @@ def _keep_local_course_context(
         return replace(plan, action="clarify", standalone_query=None, search_query=None, scope="answer",
                        clarification=f"Bạn đang hỏi về học phần nào ({', '.join(prior_codes)})?",
                        include_internal=True, major_queries=(), comparison_criteria=(), external_parts=())
+    if external and (plan.action == "clarify" or not plan.include_internal):
+        direct, delimiter, remaining = question.partition("?")
+        if delimiter and codes and codes == _course_codes(direct) and all(
+            part.question.casefold() in remaining.casefold() for part in external
+        ):
+            return replace(plan, action="search", standalone_query=direct + delimiter, search_query=None,
+                           clarification=None, include_internal=True, scope="answer", major_queries=(),
+                           comparison_criteria=(), external_parts=external)
     if grounded_question is not None and not external and (
         grounded_question != question or not plan.include_internal or plan.action == "clarify"
         or not set(codes).issubset(_course_codes(plan.standalone_query or ""))
@@ -146,6 +155,8 @@ def _keep_local_course_context(
         return replace(plan, action="search", standalone_query=grounded_question, search_query=None,
                        clarification=None, include_internal=True, scope="answer", major_queries=(),
                        comparison_criteria=(), external_parts=())
+    if codes and plan.major_queries and not _PROGRAM_CONTEXT.search(question):
+        return replace(plan, scope="answer", major_queries=(), comparison_criteria=(), external_parts=external)
     return replace(plan, external_parts=external)
 
 

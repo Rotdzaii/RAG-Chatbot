@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     rag_embedding_provider: Literal["gemini", "ollama", "openrouter"] = "gemini"
     openrouter_api_key: SecretStr | None = None
     openrouter_timeout_seconds: float = Field(default=60, gt=0)
-    openrouter_max_cosine_distance: float = Field(default=0.48, ge=0, le=2)
+    openrouter_max_cosine_distance: float = Field(default=0.56, ge=0, le=2)
     ollama_max_cosine_distance: float = Field(default=DEFAULT_OLLAMA_MAX_COSINE_DISTANCE, ge=0, le=2)
     rag_trace_enabled: bool = False
     rag_query_model: str = DEFAULT_LLM_MODEL

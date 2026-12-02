@@ -18,6 +18,7 @@ RAG_CHAT_PROVIDER=openrouter
 RAG_EMBEDDING_PROVIDER=openrouter
 RAG_QUERY_MODEL=openai/gpt-4.1-mini
 RAG_GENERATION_MODEL=openai/gpt-4.1-mini
+OPENROUTER_MAX_COSINE_DISTANCE=0.56
 OPENROUTER_API_KEY=<key vừa tạo>
 DATABASE_URL=<DSN PostgreSQL thử riêng trên loopback>
 RAG_SOURCE_FILE_STORAGE=local
@@ -40,7 +41,7 @@ Nếu cần giao diện, mở PowerShell khác tại worktree, chạy `cd fronte
 
 Kiểm `/health/db`. Nạp PDF giả lập V2 trước, hỏi một câu có dẫn chứng và kiểm cả câu thiếu dữ kiện. Đối chiếu token và chi phí thực tế trong [Activity](https://openrouter.ai/activity). Khi thử thay PDF, nạp hai bản qua admin để kiểm câu trả lời, số trang, phiên bản và SHA-256 bản tải.
 
-OpenRouter có profile embedding riêng `openrouter:openai/text-embedding-3-small:768:l2:v1`. Tạo chỉ mục từ PDF trên DB thử. Ngưỡng `OPENROUTER_MAX_COSINE_DISTANCE=0.48` là giá trị bắt đầu để đo. Chạy lại 20 ca chính, 7 ca mới và V2. Nếu chỉnh ngưỡng, chấm lại bằng câu mới và kiểm ca bot phải báo thiếu dữ kiện.
+OpenRouter có profile embedding riêng `openrouter:openai/text-embedding-3-small:768:l2:v1`. Tạo chỉ mục từ PDF trên DB thử. Mặc định `OPENROUTER_MAX_COSINE_DISTANCE=0.56` và tối đa 5 đoạn mỗi lượt truy xuất. Trong bộ PDF giả lập, đoạn ghi định dạng nộp bài ở VL-08 có khoảng cách 0,518 và bị loại ở ngưỡng 0,48. Chạy lại 20 ca chính, 7 ca mới và V2 nếu chỉnh ngưỡng. Kiểm cả các ca chatbot phải báo thiếu dữ kiện.
 
 Lần thử đầu dùng tài liệu giả lập. Khi chạy với tài liệu thật, thao tác embedding gửi văn bản đã tách từ tài liệu, còn phần sinh câu trả lời gửi câu hỏi, ngữ cảnh hội thoại phù hợp và các đoạn đã truy xuất. Dùng dữ liệu được phép gửi tới dịch vụ cloud.
 
@@ -54,6 +55,7 @@ Giữ PR có base `develop` ở draft trong giai đoạn kiểm local. Ghi SHA v
 | `RAG_CHAT_PROVIDER`, `RAG_EMBEDDING_PROVIDER` | `openrouter` cho cả hai |
 | `OPENROUTER_API_KEY` | Key riêng cho backend staging |
 | `RAG_QUERY_MODEL`, `RAG_GENERATION_MODEL` | `openai/gpt-4.1-mini` |
+| `OPENROUTER_MAX_COSINE_DISTANCE` | `0.56` mặc định |
 | `RAG_STAGING_DATABASE_URL` | PostgreSQL thử riêng, pgvector, TLS nếu kết nối từ xa |
 | `RAG_SOURCE_FILE_STORAGE`, `RAG_SOURCE_FILE_BUCKET` | `supabase` và bucket private thử đã được phép |
 | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_STORAGE_SECRET_KEY`, `ADMIN_USER_ID` | Project và tài khoản thử, secret Storage dành cho backend |

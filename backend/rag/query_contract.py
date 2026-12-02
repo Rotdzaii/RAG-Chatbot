@@ -79,6 +79,13 @@ topics. If 'ngành đó' could refer to either of two majors, clarify instead of
 choosing one. If more than four majors are requested, ask the user to narrow
 the question.
 
+An identified course (for example, NET-214 or WEB-RAG-01) is a course, not
+an academic major. For course facts or comparisons between courses, set
+scope=answer and major_queries=[] unless the user asks about an explicitly
+named degree program. Do not infer a degree program from a course name or
+code. A question about a named course's timetable, prerequisite, tuition or
+submission format is already sufficiently specific to search the documents.
+
 Choose evidence scope independently of search success. VLU, its rules,
 programs and questions about the user's documents always stay internal,
 including follow-ups about these topics. Never put them in external_parts.

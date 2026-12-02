@@ -13,7 +13,8 @@ from sqlalchemy import select
 import test_source_activation as fixture
 from rag.external_answers import GENERAL_UNAVAILABLE, WEB_UNAVAILABLE, GeneralAnswer
 from rag.conversations import GROUNDING_EXPIRED
-from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE
+from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE
+from rag.langchain_pipeline import GroundedAnswer
 from rag.models import Chunk, Document, Message, QuestionTurn
 from rag.query_processing import process_query
 
@@ -259,6 +260,20 @@ class QuestionRoutingTests(unittest.TestCase):
                     self.assertEqual(len(result["sources"]), 1)
         self.model_factory.assert_not_called()
 
+    def test_openrouter_course_misclassified_as_major_searches_course_documents(self):
+        question = "Học phí của WEB-RAG-01 là bao nhiêu?"
+        self.seed("WEB-RAG-01 học vào học kỳ 5, sau học phần Cơ sở dữ liệu.")
+        self.choose(internal=question, majors=("WEB-RAG-01",))
+        self.db.model.return_value = GroundedModelStub(
+            lambda _: GroundedAnswer(outcome="insufficient_evidence", answer="")
+        )
+        with patch("rag.qa.uses_openrouter_embeddings", return_value=True):
+            result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+        self.assertIn(question, result["answer"])
+        self.assertIn("không có đủ thông tin", result["answer"])
+        self.assertEqual(result["sources"], [])
+        self.model_factory.assert_not_called()
+
     def test_short_public_identifier_does_not_turn_into_a_course(self):
         question = "ISO-9001 là tiêu chuẩn gì?"
         self.choose(routes=[("general", question)])
@@ -315,6 +330,22 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertIn("Tùy trường.", result["answer"])
         self.sdk.assert_called_once()
 
+    def test_openrouter_recovers_a_clear_mixed_question_from_clarify(self):
+        internal = "NET-214 thực hành ở phòng nào?"
+        public = "Ngoài ra, tại sao bầu trời có màu xanh?"
+        self.seed("Buổi thực hành NET-214 diễn ra tại phòng K320.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Phòng K320 [1].")
+        self.plan.return_value = {
+            "action": "clarify", "clarification": "Bạn muốn hỏi về phần nào?",
+            "external_parts": [{"route": "general", "question": public}],
+        }
+        self.sdk.return_value = general_reply("Do tán xạ ánh sáng.")
+        with patch("rag.qa.uses_openrouter_embeddings", return_value=True):
+            result = self.stream({"question": f"{internal} {public}", "request_id": str(uuid4())})[-1]["response"]
+        self.assertIn("Phòng K320 [1].", result["answer"])
+        self.assertIn("Do tán xạ ánh sáng.", result["answer"])
+        self.assertEqual(len(result["sources"]), 1)
+
     def seed_ranked_pdf(
         self, filename, text, distance, *, active=True, profile=OLLAMA_EMBEDDING_PROFILE, category="planning",
     ):
@@ -360,7 +391,7 @@ class QuestionRoutingTests(unittest.TestCase):
 
     def test_room_lookup_uses_the_exact_code_above_the_vector_cutoff(self):
         self.seed_ranked_pdf("correct.pdf", "NET-241 thực hành tại phòng K302.", 0.55)
-        self.seed_ranked_pdf("different-room.pdf", "NET-214 thực hành tại phòng K3020.", 0.56)
+        self.seed_ranked_pdf("different-room.pdf", "NET-214 thực hành tại phòng K3020.", 0.20)
         question = "Phòng K302 thuộc học phần nào?"
         self.choose(internal=question)
         self.db.model.return_value = GroundedModelStub(lambda _: "NET-241 [1].")
@@ -377,6 +408,27 @@ class QuestionRoutingTests(unittest.TestCase):
             result = self.stream({"question": missing, "request_id": str(uuid4())})[-1]["response"]
             self.assertEqual(result["sources"], [])
             self.assertNotIn("NET-241", result["answer"])
+
+    def test_openrouter_single_course_semester_survives_the_retrieval_cutoff(self):
+        profile = OPENROUTER_EMBEDDING_PROFILE
+        self.seed_ranked_pdf("current.pdf", "NET-241 học vào học kỳ 6.", 0.59, profile=profile)
+        self.seed_ranked_pdf("retired.pdf", "NET-241 học vào học kỳ 4.", 0.01, profile=profile, active=False)
+        self.seed_ranked_pdf("other.pdf", "NET-214 học vào học kỳ 3.", 0.10, profile=profile)
+        for index in range(5):
+            self.seed_ranked_pdf(f"near-{index}.pdf", "NET-241 có lịch lab.", 0.20, profile=profile)
+
+        question = "NET-241 học kỳ mấy, nhóm thực hành giới hạn bao nhiêu người?"
+        self.choose(internal=question)
+        self.db.model.return_value = GroundedModelStub(lambda _: GroundedAnswer(
+            outcome="partial", answer="Học kỳ 6 [1]. Không có đủ thông tin về giới hạn nhóm.",
+        ))
+        with (
+            patch("rag.retrieval.current_embedding_profile", return_value=profile),
+            patch("rag.retrieval.configured_max_cosine_distance", return_value=0.48),
+        ):
+            result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+        self.assertEqual([(row["filename"], row["page_start"]) for row in result["sources"]], [("current.pdf", 1)])
+        self.assertIn("giới hạn nhóm", result["answer"])
 
     def test_course_followup_uses_latest_user_subject_instead_of_requesting_it_again(self):
         previous = "Thế môn NET-241 thì sao?"

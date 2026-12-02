@@ -83,12 +83,17 @@ def _exact_identifier_pattern(code: str) -> str:
     return rf"(?:^|[^\w-]){re.escape(code.lower())}(?=$|[^\w-])"
 
 
-def _identifier_patterns(query: str, top_k: int) -> tuple[str, ...]:
+def _room_identifier_pattern(query: str) -> str | None:
     room = _ROOM_ID.search(query)
     if room and _ROOM_COURSE_QUESTION.search(query):
-        return (_exact_identifier_pattern(room[1]),)
+        return _exact_identifier_pattern(room[1])
+    return None
+
+
+def _semester_identifier_patterns(query: str, top_k: int, *, include_single_course: bool) -> tuple[str, ...]:
     codes = tuple(dict.fromkeys(match.upper() for match in _COURSE_ID.findall(query)))
-    if not 2 <= len(codes) <= top_k or not _SEMESTER_QUESTION.search(query):
+    minimum_courses = 1 if include_single_course else 2
+    if not minimum_courses <= len(codes) <= top_k or not _SEMESTER_QUESTION.search(query):
         return ()
     # A mention of the course without a semester value is not evidence for this lookup.
     return tuple(f"{_exact_identifier_pattern(code)}[^.!?;]{{0,100}}{_SEMESTER_FACT}" for code in codes)
@@ -106,10 +111,7 @@ def _rank_with_identifiers(scoped, patterns: tuple[str, ...], max_distance: floa
         partition_by=columns.match_group, order_by=(columns.cosine_distance, columns.chunk_id),
     ).label("match_rank")).subquery()
     columns = ranked.c
-    reserved = columns.match_group < vector_only
-    if len(matches) > 1:
-        # Reserve one place per course. Room lookups keep competing exact matches for the answer.
-        reserved = and_(reserved, columns.match_rank == 1)
+    reserved = and_(columns.match_group < vector_only, columns.match_rank == 1)
     return select(ranked).where(or_(reserved, columns.cosine_distance <= max_distance)).order_by(
         case((reserved, columns.match_group), else_=vector_only), columns.cosine_distance, columns.chunk_id,
     ).limit(top_k)
@@ -160,10 +162,18 @@ def _retrieve(
         subject_docs = select(Chunk.document_id).where(Chunk.id.in_(subject_headers))
         statement = statement.where(Document.id.in_(subject_docs))
     scoped = statement
+    room_pattern = None
     patterns = ()
     if profile in (OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE) and max_distance is not None and subject_headers is None:
-        patterns = _identifier_patterns(query, top_k)
-    if patterns and max_distance is not None:
+        room_pattern = _room_identifier_pattern(query)
+        if room_pattern is None:
+            patterns = _semester_identifier_patterns(
+                query, top_k, include_single_course=profile == OPENROUTER_EMBEDDING_PROFILE,
+            )
+    if room_pattern is not None:
+        statement = scoped.where(func.lower(Chunk.content).regexp_match(room_pattern))
+        statement = statement.order_by(cosine_distance, Chunk.id).limit(top_k)
+    elif patterns and max_distance is not None:
         statement = _rank_with_identifiers(scoped, patterns, max_distance, top_k)
     else:
         if max_distance is not None:
