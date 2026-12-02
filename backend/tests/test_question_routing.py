@@ -1,6 +1,7 @@
 """Question routing through HTTP/SSE with SQLite and mocked Ollama model calls."""
 
 import json
+import math
 import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
@@ -12,6 +13,7 @@ from sqlalchemy import select
 import test_source_activation as fixture
 from rag.external_answers import GENERAL_UNAVAILABLE, WEB_UNAVAILABLE, GeneralAnswer
 from rag.conversations import GROUNDING_EXPIRED
+from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE
 from rag.models import Chunk, Document, Message, QuestionTurn
 from rag.query_processing import process_query
 
@@ -312,6 +314,69 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertIn("Phòng K320 [1].", result["answer"])
         self.assertIn("Tùy trường.", result["answer"])
         self.sdk.assert_called_once()
+
+    def seed_ranked_pdf(
+        self, filename, text, distance, *, active=True, profile=OLLAMA_EMBEDDING_PROFILE, category="planning",
+    ):
+        similarity = 1 - distance
+        with self.db.sessions() as session:
+            session.add(Document(
+                filename=filename, mime_type="application/pdf", is_active=active,
+                embedding_profile=profile, category=category,
+                chunks=[Chunk(
+                    chunk_index=0, content=text, page_start=1, page_end=1,
+                    embedding=[similarity, math.sqrt(1 - similarity**2)] + [0.] * 766,
+                )],
+            ))
+            session.commit()
+
+    def test_multi_course_semester_lookup_keeps_one_match_per_course(self):
+        self.seed_ranked_pdf("a-v2.pdf", "Sinh viên học NET-241 vào học kỳ 6.", 0.54)
+        self.seed_ranked_pdf("c-v1.pdf", "NET-214 được bố trí vào học kỳ 3.", 0.53306)
+        self.seed_ranked_pdf("a-v1.pdf", "NET-241 học kỳ 4.", 0.01, active=False)
+        self.seed_ranked_pdf("legacy.pdf", "NET-214 học kỳ 7.", 0.01, profile=BASELINE_EMBEDDING_PROFILE)
+        self.seed_ranked_pdf("other.pdf", "NET-214 học kỳ 9.", 0.01, category="other")
+        for index in range(5):
+            self.seed_ranked_pdf(f"near-{index}.pdf", "NET-214 và NET-241 có phòng lab.", 0.1 + 0.01 * index)
+
+        question = "Sau đợt cập nhật đề cương, NET-241 và NET-214 lần lượt học vào kỳ mấy?"
+        self.choose(internal=question)
+        prompts = []
+        self.db.model.return_value = GroundedModelStub(
+            lambda prompt: prompts.append(prompt.to_string()) or "NET-241 học kỳ 6 [1]. NET-214 học kỳ 3 [2]."
+        )
+        with (
+            patch("rag.retrieval.current_embedding_profile", return_value=OLLAMA_EMBEDDING_PROFILE),
+            patch("rag.retrieval.configured_max_cosine_distance", return_value=0.48),
+        ):
+            result = self.stream({
+                "question": question, "request_id": str(uuid4()), "filters": {"category": "planning"},
+            })[-1]["response"]
+        self.assertEqual([(row["filename"], row["page_start"]) for row in result["sources"]],
+                         [("a-v2.pdf", 1), ("c-v1.pdf", 1)])
+        self.assertEqual(prompts[0].count("Filename:"), 5)
+        for filename in ("a-v1.pdf", "legacy.pdf", "other.pdf"):
+            self.assertNotIn(filename, prompts[0])
+
+    def test_room_lookup_uses_the_exact_code_above_the_vector_cutoff(self):
+        self.seed_ranked_pdf("correct.pdf", "NET-241 thực hành tại phòng K302.", 0.55)
+        self.seed_ranked_pdf("different-room.pdf", "NET-214 thực hành tại phòng K3020.", 0.56)
+        question = "Phòng K302 thuộc học phần nào?"
+        self.choose(internal=question)
+        self.db.model.return_value = GroundedModelStub(lambda _: "NET-241 [1].")
+        with (
+            patch("rag.retrieval.current_embedding_profile", return_value=OLLAMA_EMBEDDING_PROFILE),
+            patch("rag.retrieval.configured_max_cosine_distance", return_value=0.48),
+        ):
+            result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+            self.assertEqual(result["answer"], "NET-241 [1].")
+            self.assertEqual([(row["filename"], row["page_start"]) for row in result["sources"]],
+                             [("correct.pdf", 1)])
+            missing = "Phòng K30 thuộc học phần nào?"
+            self.choose(internal=missing)
+            result = self.stream({"question": missing, "request_id": str(uuid4())})[-1]["response"]
+            self.assertEqual(result["sources"], [])
+            self.assertNotIn("NET-241", result["answer"])
 
     def test_course_followup_uses_latest_user_subject_instead_of_requesting_it_again(self):
         previous = "Thế môn NET-241 thì sao?"

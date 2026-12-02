@@ -1,11 +1,12 @@
 from dataclasses import dataclass
+import re
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from rag.embeddings import embed_query, uses_ollama_embeddings
-from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, current_embedding_profile
+from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE, current_embedding_profile
 from rag.models import Chunk, Document
 from rag.ollama_models import DEFAULT_OLLAMA_MAX_COSINE_DISTANCE
 from rag.qa_diagnostics import current_search
@@ -13,6 +14,11 @@ from rag.source_metadata import RetrievalFilters
 
 
 MAX_COSINE_DISTANCE = 0.30
+_COURSE_ID = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{2,}(?![\w-])", re.I)
+_ROOM_ID = re.compile(r"\b(?:phòng(?:\s+(?:học|lab|thực hành))?|room)\s+([A-Z]{1,4}\d{2,5}[A-Z]?)(?![\w-])", re.I)
+_ROOM_COURSE_QUESTION = re.compile(r"\b(?:(?:học phần|môn(?: học)?)\s+(?:nào|gì)|(?:which|what) course)\b", re.I)
+_SEMESTER_QUESTION = re.compile(r"\b(?:học k[ỳì]|k[ỳì]\s+(?:mấy|nào)|semester)\b", re.I)
+_SEMESTER_FACT = r"(?:học\s+k[ỳì]|semester)\s+[0-9]{1,2}(?=$|[^\w-])"
 
 
 def configured_max_cosine_distance() -> float:
@@ -67,6 +73,42 @@ def active_document_scope(filters: RetrievalFilters | None):
     return predicates
 
 
+def _exact_identifier_pattern(code: str) -> str:
+    return rf"(?:^|[^\w-]){re.escape(code.lower())}(?=$|[^\w-])"
+
+
+def _identifier_patterns(query: str, top_k: int) -> tuple[str, ...]:
+    room = _ROOM_ID.search(query)
+    if room and _ROOM_COURSE_QUESTION.search(query):
+        return (_exact_identifier_pattern(room[1]),)
+    codes = tuple(dict.fromkeys(match.upper() for match in _COURSE_ID.findall(query)))
+    if not 2 <= len(codes) <= top_k or not _SEMESTER_QUESTION.search(query):
+        return ()
+    # A mention of the course without a semester value is not evidence for this lookup.
+    return tuple(f"{_exact_identifier_pattern(code)}[^.!?;]{{0,100}}{_SEMESTER_FACT}" for code in codes)
+
+
+def _rank_with_identifiers(scoped, patterns: tuple[str, ...], max_distance: float, top_k: int):
+    matches = [func.lower(Chunk.content).regexp_match(pattern) for pattern in patterns]
+    vector_only = len(matches)
+    distance = scoped.selected_columns.cosine_distance
+    eligible = scoped.add_columns(
+        case(*[(match, index) for index, match in enumerate(matches)], else_=vector_only).label("match_group")
+    ).where(or_(distance <= max_distance, *matches)).subquery()
+    columns = eligible.c
+    ranked = select(eligible, func.row_number().over(
+        partition_by=columns.match_group, order_by=(columns.cosine_distance, columns.chunk_id),
+    ).label("match_rank")).subquery()
+    columns = ranked.c
+    reserved = columns.match_group < vector_only
+    if len(matches) > 1:
+        # Reserve one place per course. Room lookups keep competing exact matches for the answer.
+        reserved = and_(reserved, columns.match_rank == 1)
+    return select(ranked).where(or_(reserved, columns.cosine_distance <= max_distance)).order_by(
+        case((reserved, columns.match_group), else_=vector_only), columns.cosine_distance, columns.chunk_id,
+    ).limit(top_k)
+
+
 def _retrieve(
     session: Session, query: str, *, top_k: int, max_distance: float | None,
     filters: RetrievalFilters | None = None,
@@ -112,9 +154,15 @@ def _retrieve(
         subject_docs = select(Chunk.document_id).where(Chunk.id.in_(subject_headers))
         statement = statement.where(Document.id.in_(subject_docs))
     scoped = statement
-    if max_distance is not None:
-        statement = statement.where(cosine_distance <= max_distance)
-    statement = statement.order_by(cosine_distance).limit(top_k)
+    patterns = ()
+    if profile == OLLAMA_EMBEDDING_PROFILE and max_distance is not None and subject_headers is None:
+        patterns = _identifier_patterns(query, top_k)
+    if patterns and max_distance is not None:
+        statement = _rank_with_identifiers(scoped, patterns, max_distance, top_k)
+    else:
+        if max_distance is not None:
+            statement = statement.where(cosine_distance <= max_distance)
+        statement = statement.order_by(cosine_distance).limit(top_k)
 
     rows = session.execute(statement).mappings()
     chunks = [
