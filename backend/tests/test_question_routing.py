@@ -267,6 +267,24 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertEqual(result["sources"], [])
         self.sdk.assert_called_once()
 
+    def test_course_lab_clause_does_not_become_general_after_rewriting(self):
+        question = "NET-214 chạy lab buổi nào, phòng mấy ạ?"
+        self.seed("Buổi thực hành NET-214 diễn ra tại phòng K320 vào chiều thứ Năm.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Chiều thứ Năm tại K320 [1].")
+        self.sdk.return_value = general_reply("Không có lịch cố định.")
+        for rewritten, excerpt in (
+            ("NET-214 chạy lab buổi nào, phòng mấy?", "chạy lab buổi nào, phòng mấy ạ?"),
+            ("Lịch thực hành và phòng học của NET-214?", "chạy lab buổi nào, phòng mấy ạ?"),
+            ("NET-214 chạy lab buổi nào, phòng mấy?", "phòng mấy ạ?"),
+        ):
+            with self.subTest(rewritten=rewritten, excerpt=excerpt):
+                self.choose(internal=rewritten, routes=[("general", excerpt)])
+                with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+                    result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+                self.assertEqual(result["answer"], "Chiều thứ Năm tại K320 [1].")
+                self.assertEqual([row["citation"] for row in result["sources"]], [1])
+        self.model_factory.assert_not_called()
+
     def test_mixed_course_preserves_the_public_excerpt_from_the_user(self):
         internal = "NET-214 thực hành ở phòng nào?"
         public = "tại sao bầu trời có màu xanh?"
@@ -276,11 +294,24 @@ class QuestionRoutingTests(unittest.TestCase):
         self.choose(internal=internal, routes=[("general", public.capitalize())])
         self.sdk.return_value = general_reply("Do tán xạ ánh sáng.")
         with patch("rag.qa.uses_ollama_embeddings", return_value=True):
-            result = self.ask(question)
+            result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
         self.assertIn("Phòng K320 [1].", result["answer"])
         self.assertIn("Do tán xạ ánh sáng.", result["answer"])
         self.assertEqual(len(result["sources"]), 1)
         self.assertEqual(self.sdk.call_args.args[0][-1], ("human", public))
+
+    def test_mixed_course_keeps_an_independent_academic_question(self):
+        internal = "Cho mình biết lịch thực hành NET-214"
+        public = "và một học kỳ ở Mỹ thường dài bao lâu?"
+        self.seed("Buổi thực hành NET-214 diễn ra tại phòng K320.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Phòng K320 [1].")
+        self.choose(internal=internal, routes=[("general", public)])
+        self.sdk.return_value = general_reply("Tùy trường.")
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            result = self.stream({"question": f"{internal} {public}", "request_id": str(uuid4())})[-1]["response"]
+        self.assertIn("Phòng K320 [1].", result["answer"])
+        self.assertIn("Tùy trường.", result["answer"])
+        self.sdk.assert_called_once()
 
     def test_course_followup_uses_latest_user_subject_instead_of_requesting_it_again(self):
         previous = "Thế môn NET-241 thì sao?"

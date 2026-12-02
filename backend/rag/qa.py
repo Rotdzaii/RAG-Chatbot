@@ -32,6 +32,7 @@ _COURSE_CONTEXT = re.compile(
     r"\b(?:môn|học phần|học kỳ|lộ trình|tiên quyết|đăng ký|lab|thực hành|lịch phòng|"
     r"giảng dạy|cuối kỳ|chung nhóm|course|semester|prerequisite)\b", re.I,
 )
+_QUESTION_CONNECTOR = re.compile(r"^(?:và|còn|ngoài ra|thêm nữa|and|also)\b", re.I)
 _COURSE_FOLLOWUP = re.compile(r"\b(?:học phần|môn) (?:vừa hỏi|này|đó|ấy|kia)\b", re.I)
 _LAB_CONTEXT = re.compile(r"\b(?:lab|thực hành|lịch phòng)\b", re.I)
 _LAB_EQUIPMENT_FOLLOWUP = re.compile(
@@ -93,6 +94,20 @@ def _course_codes(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(matches))
 
 
+def _normalize_question_fragment(text: str) -> str:
+    return " ".join(text.casefold().split()).rstrip(" ?.!").removesuffix(" ạ")
+
+
+def _qualifies_course_code(question: str, fragment: str, codes: tuple[str, ...]) -> bool:
+    # The original wording still attaches the clause to its course when the plan paraphrases it.
+    if not _COURSE_CONTEXT.search(fragment) or _QUESTION_CONNECTOR.match(fragment):
+        return False
+    return any(
+        re.search(rf"(?<![\w-]){re.escape(code)}\s+{re.escape(fragment)}(?!\w)", question, re.I)
+        for code in codes
+    )
+
+
 def _keep_local_course_context(
     plan: QueryProcessingResult, question: str, history: Sequence[HistoryMessage],
 ) -> QueryProcessingResult:
@@ -111,12 +126,13 @@ def _keep_local_course_context(
             else:
                 grounded_question = f"Trong buổi thực hành của {code}, {question[0].lower()}{question[1:]}"
 
-    internal_text = " ".join((plan.standalone_query or "").casefold().split())
+    internal_text = _normalize_question_fragment(plan.standalone_query or "")
     external = tuple(
         part for part in plan.external_parts
-        if not (plan.include_internal and " ".join(part.question.casefold().split()).rstrip("?.!") in internal_text)
+        if not (plan.include_internal and _normalize_question_fragment(part.question) in internal_text)
         and not ((grounded_question is not None or prior_codes) and (
             part.question == question or _course_codes(part.question) or _COURSE_FOLLOWUP.search(part.question)
+            or _qualifies_course_code(question, part.question, codes)
         ))
     )
     if len(prior_codes) > 1 and not external:
