@@ -5,8 +5,10 @@ from uuid import UUID
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
-from rag.embeddings import embed_query, uses_ollama_embeddings
-from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE, current_embedding_profile
+from rag.embeddings import embed_query, uses_ollama_embeddings, uses_openrouter_embeddings
+from rag.index_provenance import (
+    BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE, current_embedding_profile,
+)
 from rag.models import Chunk, Document
 from rag.ollama_models import DEFAULT_OLLAMA_MAX_COSINE_DISTANCE
 from rag.qa_diagnostics import current_search
@@ -22,6 +24,10 @@ _SEMESTER_FACT = r"(?:học\s+k[ỳì]|semester)\s+[0-9]{1,2}(?=$|[^\w-])"
 
 
 def configured_max_cosine_distance() -> float:
+    if uses_openrouter_embeddings():
+        from config import settings
+
+        return settings.openrouter_max_cosine_distance
     if uses_ollama_embeddings():
         from config import settings
 
@@ -155,7 +161,7 @@ def _retrieve(
         statement = statement.where(Document.id.in_(subject_docs))
     scoped = statement
     patterns = ()
-    if profile == OLLAMA_EMBEDDING_PROFILE and max_distance is not None and subject_headers is None:
+    if profile in (OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE) and max_distance is not None and subject_headers is None:
         patterns = _identifier_patterns(query, top_k)
     if patterns and max_distance is not None:
         statement = _rank_with_identifiers(scoped, patterns, max_distance, top_k)

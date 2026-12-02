@@ -44,7 +44,7 @@ class QuestionRoutingTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-        p = patch("rag.external_answers.ollama_model")
+        p = patch("rag.external_answers.chat_model")
         self.model_factory = p.start()
         self.model_factory.return_value.with_structured_output.return_value.invoke = self.sdk
         self.addCleanup(p.stop)

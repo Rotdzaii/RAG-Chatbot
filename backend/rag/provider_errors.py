@@ -5,9 +5,11 @@ import logging
 import httpx
 from langchain_google_genai.chat_models import GoogleRateLimitError
 from ollama import ResponseError
+from openai import APIError, APITimeoutError
 
 
 OLLAMA_CALL_ERRORS = (ResponseError, httpx.HTTPError, ConnectionError, TimeoutError)
+MODEL_CALL_ERRORS = (*OLLAMA_CALL_ERRORS, APIError)
 LOGGER = logging.getLogger("uvicorn.error")
 
 
@@ -28,7 +30,7 @@ def provider_error_kind(error: BaseException) -> str | None:
     chain = exception_chain(error)
     if provider_status_code(error) == 429 or any(isinstance(item, GoogleRateLimitError) for item in chain):
         return "rate_limit"
-    if any(isinstance(item, (httpx.TimeoutException, TimeoutError)) for item in chain):
+    if any(isinstance(item, (httpx.TimeoutException, TimeoutError, APITimeoutError)) for item in chain):
         return "timeout"
     return None
 

@@ -5,9 +5,10 @@ from typing import Literal
 from pydantic import BaseModel
 
 from rag.citations import cited_source_indices
-from rag.ollama_models import DEFAULT_LLM_MODEL, ollama_model
+from rag.chat_models import chat_model
+from rag.ollama_models import DEFAULT_LLM_MODEL
 from rag.progress import notify
-from rag.provider_errors import OLLAMA_CALL_ERRORS, log_provider_failure
+from rag.provider_errors import MODEL_CALL_ERRORS, log_provider_failure
 from rag.question_outcomes import Outcome, Resolution, mark_executed
 
 
@@ -44,7 +45,7 @@ def general_answer(question: str) -> tuple[str, Resolution]:
 
     notify("generation")
     try:
-        model = ollama_model(getattr(settings, "rag_generation_model", DEFAULT_LLM_MODEL))
+        model = chat_model(getattr(settings, "rag_generation_model", DEFAULT_LLM_MODEL))
         structured = model.with_structured_output(GeneralAnswer, method="json_schema")
         mark_executed("general")
         result = structured.invoke([("system", _GENERAL_INSTRUCTION), ("human", question)])
@@ -56,7 +57,7 @@ def general_answer(question: str) -> tuple[str, Resolution]:
         cited_source_indices(answer, 0)
         reason = {"partial": ("unanswered_items",), "clarification": ("missing_input",)}
         return answer, Resolution(Outcome(result.outcome), reason.get(result.outcome, ()))
-    except (*OLLAMA_CALL_ERRORS, RuntimeError) as error:
+    except (*MODEL_CALL_ERRORS, RuntimeError) as error:
         log_provider_failure("general", error)
         return GENERAL_UNAVAILABLE, Resolution(Outcome.ERROR, ("provider_error",))
     except ValueError as error:

@@ -2,10 +2,16 @@ Backend giữ `PyPDFLoader`/pypdf để lấy text có sẵn; chỉ trang không
 được render và OCR bằng Tesseract `vie+eng`. Hỗ trợ PDF scan và PDF hỗn hợp,
 giữ số trang và dùng chung một bộ chunk/vector. Xem [cài đặt OCR](docs/pdf-ocr.md).
 
+## Chạy VLU với OpenRouter
+
+OpenRouter phục vụ xử lý câu hỏi, sinh đáp án và embedding. Xem [đăng ký, lấy key và chạy thử](docs/openrouter-setup.md).
+Render vẫn chạy ứng dụng, còn Supabase lưu dữ liệu thử và PDF.
+
 ## Thử nghiệm Ollama cục bộ
 
-Nhánh `experiment/local-llm` đọc cấu hình từ môi trường hoặc `backend/.env`.
-Tạo cấu hình riêng từ `backend/.env.example` và dùng PostgreSQL thử nghiệm
+Worktree Ollama đọc cấu hình từ môi trường hoặc `backend/.env`.
+Khi dùng OpenRouter làm cấu hình chính, giữ một `.env` riêng cho lần thử Ollama.
+Dùng PostgreSQL thử nghiệm
 có pgvector trên loopback. Chế độ local lưu bản gốc trên đĩa.
 Với Render, xem [cấu hình Ollama staging](docs/render-ollama-staging.md).
 
@@ -24,7 +30,7 @@ Chạy server Ollama với `OLLAMA_NO_CLOUD=1`, rồi tải model mặc định 
 [Hướng dẫn Ollama trên Windows](https://docs.ollama.com/windows)
 
 Để nghiệm thu hoàn toàn local, chạy `ollama pull embeddinggemma` và đặt
-`RAG_EMBEDDING_PROVIDER=ollama` trong `backend/.env` của worktree. Ingest và
+`RAG_CHAT_PROVIDER=ollama` cùng `RAG_EMBEDDING_PROVIDER=ollama` trong `backend/.env` của worktree. Ingest và
 truy vấn dùng vector 768 chiều với profile riêng. PDF được chia theo từng
 trang để trích dẫn mở đúng bằng chứng. Với EmbeddingGemma, ngưỡng cosine
 distance mặc định là `0.48` và truy xuất mặc định tối đa 5 đoạn. Có thể đổi

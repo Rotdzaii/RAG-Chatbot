@@ -14,14 +14,19 @@ from rag.ollama_models import (
     DEFAULT_OLLAMA_TIMEOUT, DEFAULT_OLLAMA_URL,
     LOOPBACK_HOSTS,
 )
+from rag.openrouter_models import DEFAULT_OPENROUTER_CHAT_MODEL
 
 
 class Settings(BaseSettings):
     rag_runtime: Literal["local", "staging"] = "local"
+    rag_chat_provider: Literal["ollama", "openrouter"] = "ollama"
     database_url: str = Field(default="", repr=False)
     rag_staging_database_url: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
-    rag_embedding_provider: Literal["gemini", "ollama"] = "gemini"
+    rag_embedding_provider: Literal["gemini", "ollama", "openrouter"] = "gemini"
+    openrouter_api_key: SecretStr | None = None
+    openrouter_timeout_seconds: float = Field(default=60, gt=0)
+    openrouter_max_cosine_distance: float = Field(default=0.48, ge=0, le=2)
     ollama_max_cosine_distance: float = Field(default=DEFAULT_OLLAMA_MAX_COSINE_DISTANCE, ge=0, le=2)
     rag_trace_enabled: bool = False
     rag_query_model: str = DEFAULT_LLM_MODEL
@@ -75,16 +80,8 @@ class Settings(BaseSettings):
                 raise ValueError("Staging requires a database separate from DATABASE_URL")
         self.database_url = url.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
 
-        self.ollama_base_url = _validate_ollama_url(self.ollama_base_url, staging=staging)
+        self._configure_models(staging)
         if staging:
-            if self.rag_embedding_provider != "ollama":
-                raise ValueError("Staging requires the Ollama embedding profile")
-            if not all(_valid_header_value(secret) for secret in (
-                self.ollama_access_client_id, self.ollama_access_client_secret,
-            )):
-                raise ValueError("Staging requires both Cloudflare Access service credentials")
-            if os.getenv("OLLAMA_API_KEY"):
-                raise ValueError("Unset OLLAMA_API_KEY when using the staging Access service token")
             if self.rag_source_file_storage != "supabase" or "rag_source_file_bucket" not in self.model_fields_set:
                 raise ValueError("Staging requires Supabase Storage and an explicit bucket")
             try:
@@ -98,6 +95,31 @@ class Settings(BaseSettings):
         elif self.rag_source_file_storage != "local":
             raise ValueError("Local runtime requires local source file storage")
         return self
+
+    def _configure_models(self, staging: bool) -> None:
+        if self.rag_chat_provider == "openrouter" or self.rag_embedding_provider == "openrouter":
+            if self.rag_chat_provider != "openrouter" or self.rag_embedding_provider != "openrouter":
+                raise ValueError("The OpenRouter runtime requires OpenRouter chat and embeddings")
+            if not _valid_header_value(self.openrouter_api_key):
+                raise ValueError("OpenRouter requires OPENROUTER_API_KEY")
+            for field in ("rag_query_model", "rag_generation_model"):
+                if field not in self.model_fields_set:
+                    setattr(self, field, DEFAULT_OPENROUTER_CHAT_MODEL)
+                if "/" not in getattr(self, field):
+                    raise ValueError("OpenRouter model IDs must use the provider/model format")
+            return
+
+        self.ollama_base_url = _validate_ollama_url(self.ollama_base_url, staging=staging)
+        if not staging:
+            return
+        if self.rag_embedding_provider != "ollama":
+            raise ValueError("Staging requires the Ollama embedding profile")
+        if not all(_valid_header_value(secret) for secret in (
+            self.ollama_access_client_id, self.ollama_access_client_secret,
+        )):
+            raise ValueError("Staging requires both Cloudflare Access service credentials")
+        if os.getenv("OLLAMA_API_KEY"):
+            raise ValueError("Unset OLLAMA_API_KEY when using the staging Access service token")
 
     @field_validator("rag_query_model", "rag_generation_model")
     @classmethod

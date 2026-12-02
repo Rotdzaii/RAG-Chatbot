@@ -16,6 +16,7 @@ import httpx
 from ollama import Client, ResponseError
 from langchain_core.messages import AIMessage
 from langchain_ollama import ChatOllama
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from answer_fixture import GroundedModelStub
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
@@ -69,6 +70,83 @@ def load_settings(*, dotenv=None, environment=None):
 
 
 class ChatModelConfigTests(unittest.TestCase):
+    def test_openrouter_staging_does_not_need_the_gpu_gateway(self):
+        environment = {
+            key: value for key, value in STAGING.items() if not key.startswith("OLLAMA_")
+        }
+        environment.update(
+            RAG_CHAT_PROVIDER="openrouter", RAG_EMBEDDING_PROVIDER="openrouter", OPENROUTER_API_KEY="test-token",
+        )
+        settings = load_settings(environment=environment)
+        self.assertIn("/rag_staging", settings.database_url)
+        self.assertEqual(settings.rag_query_model, "openai/gpt-4.1-mini")
+        self.assertEqual(settings.rag_generation_model, "openai/gpt-4.1-mini")
+        self.assertNotIn("test-token", repr(settings))
+        for override, message in (
+            ({"OPENROUTER_API_KEY": ""}, "OPENROUTER_API_KEY"),
+            ({"RAG_EMBEDDING_PROVIDER": "ollama"}, "OpenRouter chat and embeddings"),
+        ):
+            with self.assertRaisesRegex(ValidationError, message):
+                load_settings(environment={**environment, **override})
+
+    def test_openrouter_uses_both_endpoints_and_its_own_index(self):
+        from rag.index_provenance import OPENROUTER_EMBEDDING_PROFILE, current_embedding_profile
+
+        settings = load_settings(environment={
+            "RAG_CHAT_PROVIDER": "openrouter",
+            "RAG_EMBEDDING_PROVIDER": "openrouter",
+            "OPENROUTER_API_KEY": "test-token",
+        })
+        calls = []
+
+        def respond(request):
+            self.assertEqual(request.url.host, "openrouter.ai")
+            self.assertEqual(request.headers["Authorization"], "Bearer test-token")
+            self.assertNotIn("CF-Access-Client-Secret", request.headers)
+            body = json.loads(request.content)
+            calls.append((request.url.path, body))
+            if request.url.path == "/api/v1/embeddings":
+                self.assertEqual(body["dimensions"], 768)
+                return httpx.Response(200, json={
+                    "object": "list", "model": body["model"],
+                    "data": [{"object": "embedding", "index": index, "embedding": [2.0] + [0.0] * 767}
+                             for index, _ in enumerate(body["input"])],
+                })
+            schema = body["response_format"]["json_schema"]["name"]
+            self.assertEqual(body["provider"], {"require_parameters": True})
+            self.assertEqual(body["max_tokens"], 1024)
+            answer = (
+                {"action": "search", "standalone_query": "Học kỳ nào?"} if schema == "QueryDecision"
+                else {"answer": "Học kỳ 6 [1].", "outcome": "answered"}
+            )
+            return httpx.Response(200, json={
+                "id": "chatcmpl-fixture", "object": "chat.completion", "created": 1, "model": body["model"],
+                "choices": [{"index": 0, "finish_reason": "stop",
+                             "message": {"role": "assistant", "content": json.dumps(answer)}}],
+            })
+
+        chunk = RetrievedChunk(
+            chunk_id=uuid4(), document_id=uuid4(), filename="fixture.pdf",
+            chunk_index=0, content="Học kỳ 6", cosine_distance=0.2, page_start=1,
+        )
+        with (
+            httpx.Client(transport=httpx.MockTransport(respond)) as client,
+            patch.dict(sys.modules, {"config": SimpleNamespace(settings=settings)}),
+            patch("rag.openrouter_models.ChatOpenAI", new=partial(ChatOpenAI, http_client=client)),
+            patch("rag.openrouter_models.OpenAIEmbeddings", new=partial(OpenAIEmbeddings, http_client=client)),
+            patch("rag.langchain_retriever.retrieve_chunks", return_value=[chunk]),
+        ):
+            self.assertEqual(current_embedding_profile(), OPENROUTER_EMBEDDING_PROFILE)
+            self.assertEqual(embed_documents(["PDF text"])[0], [1.0] + [0.0] * 767)
+            self.assertEqual(embed_query("Query text"), [1.0] + [0.0] * 767)
+            result = answer_question(Mock(spec=Session), "Học kỳ nào?")
+        self.assertEqual(result.answer, "Học kỳ 6 [1].")
+        self.assertEqual(result.sources[0].chunk_id, chunk.chunk_id)
+        self.assertEqual([path for path, _ in calls],
+                         ["/api/v1/embeddings"]*2 + ["/api/v1/chat/completions"]*2)
+        self.assertEqual([body["model"] for _, body in calls],
+                         ["openai/text-embedding-3-small"]*2 + ["openai/gpt-4.1-mini"]*2)
+
     def assert_chat_uses(self, settings, query_model, generation_model):
         config = ModuleType("config")
         config.settings = settings

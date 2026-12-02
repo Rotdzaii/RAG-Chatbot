@@ -38,7 +38,7 @@ def current_pipeline_config() -> dict[str, object]:
     from config import settings
     from rag.chunking import chunk_text
     from rag.embeddings import MODEL as embedding_model
-    from rag.embeddings import OLLAMA_EMBEDDING_MODEL, OUTPUT_DIMENSIONALITY, uses_ollama_embeddings
+    from rag.embeddings import OLLAMA_EMBEDDING_MODEL, OUTPUT_DIMENSIONALITY
     from rag.index_provenance import (
         BASELINE_EMBEDDING_PROFILE,
         CHUNKING_PROFILE,
@@ -47,6 +47,7 @@ def current_pipeline_config() -> dict[str, object]:
     )
     from rag.ingestion import MAX_URL_CHUNKS
     from rag.langchain_pipeline import SYSTEM_INSTRUCTION
+    from rag.openrouter_models import OPENROUTER_EMBEDDING_MODEL
     from rag.qa import answer_question
     from rag.query_contract import query_processing_config
     from rag.retrieval import configured_max_cosine_distance
@@ -54,7 +55,13 @@ def current_pipeline_config() -> dict[str, object]:
 
     chunk_signature = inspect.signature(chunk_text)
     answer_signature = inspect.signature(answer_question)
-    ollama_embedding = uses_ollama_embeddings()
+    embedding_provider = settings.rag_embedding_provider
+    chat_provider = settings.rag_chat_provider
+    chat_timeout = (
+        settings.openrouter_timeout_seconds if chat_provider == "openrouter" else settings.ollama_timeout_seconds
+    )
+    embedding_models = {"gemini": embedding_model, "ollama": OLLAMA_EMBEDDING_MODEL,
+                        "openrouter": OPENROUTER_EMBEDDING_MODEL}
     return {
         "extraction": {
             "pdf_loader": "langchain_community.document_loaders.PyPDFLoader",
@@ -71,7 +78,8 @@ def current_pipeline_config() -> dict[str, object]:
             "chunk_size": chunk_signature.parameters["chunk_size"].default,
             "overlap": chunk_signature.parameters["overlap"].default,
             "new_document_profile": CHUNKING_PROFILE,
-            **({"pdf_document_profile": current_chunking_profile("application/pdf")} if ollama_embedding else {}),
+            **({"pdf_document_profile": current_chunking_profile("application/pdf")}
+               if embedding_provider != "gemini" else {}),
             "configured_from": "backend/rag/chunking.py",
         },
         "url_source": {
@@ -83,8 +91,8 @@ def current_pipeline_config() -> dict[str, object]:
         },
         "embedding": {
             "configured": {
-                "provider": "ollama" if ollama_embedding else "gemini",
-                "model": OLLAMA_EMBEDDING_MODEL if ollama_embedding else embedding_model,
+                "provider": embedding_provider,
+                "model": embedding_models[embedding_provider],
                 "output_dimension": OUTPUT_DIMENSIONALITY,
                 "l2_normalized": True,
             },
@@ -94,7 +102,7 @@ def current_pipeline_config() -> dict[str, object]:
                 "reason": "snapshot schema 1.0 does not export per-document profiles; legacy rows are null",
             },
         },
-        "query_processing": query_processing_config(settings.rag_query_model, settings.ollama_timeout_seconds),
+        "query_processing": query_processing_config(settings.rag_query_model, chat_timeout, provider=chat_provider),
         "retrieval": {
             "distance": "cosine",
             "max_cosine_distance": configured_max_cosine_distance(),
@@ -107,7 +115,7 @@ def current_pipeline_config() -> dict[str, object]:
         },
         "generation": {
             "configured": {
-                "provider": "ollama",
+                "provider": chat_provider,
                 "model": settings.rag_generation_model,
                 "temperature": 0,
                 "system_instruction_sha256": hashlib.sha256(

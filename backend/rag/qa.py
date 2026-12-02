@@ -7,7 +7,7 @@ from langchain_core.documents import Document
 from sqlalchemy.orm import Session
 
 from rag.citations import cited_source_indices
-from rag.embeddings import uses_ollama_embeddings
+from rag.embeddings import uses_ollama_embeddings, uses_openrouter_embeddings
 from rag.external_answers import WEB_UNAVAILABLE, GroundedResult, general_answer, web_answer
 from rag.langchain_pipeline import build_rag_pipeline, no_context_message
 from rag.major_answers import answer_by_major
@@ -160,7 +160,7 @@ def answer_question(
 ) -> QuestionAnswer:
     notify("query")
     query_result = process_query(question, history)
-    if uses_ollama_embeddings():
+    if uses_ollama_embeddings() or uses_openrouter_embeddings():
         query_result = _keep_local_course_context(query_result, question, history)
     execution = current_execution.get()
     if execution is not None and query_result.action == "search":
@@ -319,7 +319,8 @@ def _answer_internal(
         answer = no_context_message(query_result.answer_language)
         if (
             resolution and resolution.outcome == Outcome.INSUFFICIENT
-            and query_result.answer_language in (None, "vi") and uses_ollama_embeddings()
+            and query_result.answer_language in (None, "vi")
+            and (uses_ollama_embeddings() or uses_openrouter_embeddings())
         ):
             asked = " ".join(standalone.split()).translate(str.maketrans("[]", "［］"))
             answer = f"Tài liệu hiện hành không có đủ thông tin để trả lời câu hỏi “{asked}”."

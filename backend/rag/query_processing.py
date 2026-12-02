@@ -8,10 +8,10 @@ from typing import Sequence
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_ollama import ChatOllama
+from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import ValidationError
 
-from rag.ollama_models import ollama_model
+from rag.chat_models import chat_model
 from rag.query_contract import (
     QUERY_PROCESSING_MODEL,
     QUERY_PROCESSING_SYSTEM_INSTRUCTION,
@@ -20,7 +20,7 @@ from rag.query_contract import (
     QueryProcessingResult,
 )
 from rag.provider_errors import (
-    OLLAMA_CALL_ERRORS,
+    MODEL_CALL_ERRORS,
     exception_chain,
     provider_error_kind,
     provider_status_code,
@@ -86,15 +86,15 @@ def _error_category(error: BaseException) -> str:
         return "timeout"
     if any(isinstance(item, (ValidationError, OutputParserException)) for item in chain):
         return "schema_validation"
-    if any(isinstance(item, OLLAMA_CALL_ERRORS) for item in chain):
+    if any(isinstance(item, MODEL_CALL_ERRORS) for item in chain):
         return "provider"
     return "unknown"
 
 
-def _get_query_model() -> ChatOllama:
+def _get_query_model() -> BaseChatModel:
     from config import settings
 
-    return ollama_model(getattr(settings, "rag_query_model", QUERY_PROCESSING_MODEL))
+    return chat_model(getattr(settings, "rag_query_model", QUERY_PROCESSING_MODEL))
 
 
 def _format_history(history: Sequence[HistoryMessage]) -> str:
@@ -129,7 +129,7 @@ def process_query(
             if isinstance(raw_decision, QueryDecision)
             else QueryDecision.model_validate(raw_decision)
         )
-    except (*OLLAMA_CALL_ERRORS, RuntimeError, ValueError) as error:
+    except (*MODEL_CALL_ERRORS, RuntimeError, ValueError) as error:
         elapsed_ms = (time.perf_counter() - started_at) * 1000
         category = _error_category(error)
         error_kind = provider_error_kind(error)

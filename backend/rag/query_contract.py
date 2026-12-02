@@ -179,11 +179,11 @@ class QueryProcessingResult:
 
 
 def query_processing_config(
-    model: str = QUERY_PROCESSING_MODEL, timeout: float = DEFAULT_OLLAMA_TIMEOUT,
+    model: str = QUERY_PROCESSING_MODEL, timeout: float = DEFAULT_OLLAMA_TIMEOUT, *, provider: str = "ollama",
 ) -> dict[str, object]:
     return {
         "enabled": True,
-        "provider": "ollama",
+        "provider": provider,
         "model": model,
         "actions": ["search", "clarify"],
         "structured_output": "QueryDecision",

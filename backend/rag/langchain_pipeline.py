@@ -10,14 +10,15 @@ from langchain_core.runnables import (
     RunnablePassthrough,
 )
 from langchain_core.runnables.config import RunnableConfig
-from langchain_ollama import ChatOllama
+from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from rag.citations import cited_source_indices
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
-from rag.ollama_models import DEFAULT_LLM_MODEL, ollama_model
-from rag.provider_errors import OLLAMA_CALL_ERRORS, log_provider_failure, wrap_provider_error
+from rag.chat_models import chat_model
+from rag.ollama_models import DEFAULT_LLM_MODEL
+from rag.provider_errors import MODEL_CALL_ERRORS, log_provider_failure, wrap_provider_error
 from rag.progress import notify
 from rag.question_outcomes import Outcome, Resolution
 from rag.source_metadata import RetrievalFilters
@@ -59,10 +60,10 @@ def no_context_message(language: str | None) -> str:
     }.get(language, NO_CONTEXT_MESSAGE)
 
 
-def _get_chat_model() -> ChatOllama:
+def _get_chat_model() -> BaseChatModel:
     from config import settings
 
-    return ollama_model(getattr(settings, "rag_generation_model", MODEL))
+    return chat_model(getattr(settings, "rag_generation_model", MODEL))
 
 
 def format_documents(
@@ -91,7 +92,7 @@ def _invoke_generation_model(
     started_at = time.perf_counter()
     try:
         return model.invoke(prompt, config=config)
-    except OLLAMA_CALL_ERRORS as error:
+    except MODEL_CALL_ERRORS as error:
         log_provider_failure("generation", error)
         elapsed_ms = (time.perf_counter() - started_at) * 1000
         raise wrap_provider_error(
@@ -126,7 +127,7 @@ class ComparisonColumn(BaseModel):
 
 def _prompt_and_generate(model: Runnable, prompt: ChatPromptTemplate = ANSWER_PROMPT) -> Runnable:
     model = model.with_config(
-        run_name="ollama_answer_generation",
+        run_name="model_answer_generation",
         tags=["rag", "generation"],
     )
     return (
