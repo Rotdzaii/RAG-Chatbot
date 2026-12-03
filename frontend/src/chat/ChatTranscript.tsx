@@ -58,6 +58,19 @@ export function ChatTranscript({ turns, isRequestPending, accessToken, container
                   </div>}
                   <AnswerSources answer={turn.response.answer} sources={turn.response.sources} onOpenFile={openFile} />
                   {turn.response.grounding && <GoogleGrounding result={turn.response.grounding} />}
+                  {turn.response.web_answer && (
+                    <section className="web-answer" aria-label="Thông tin cập nhật từ web">
+                      <strong>Thông tin cập nhật từ web</strong>
+                      <p>{turn.response.web_answer.text}</p>
+                      <ul aria-label="Nguồn web">
+                        {turn.response.web_answer.sources.map(source => (
+                          <li key={source.url}>
+                            <a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
                 </div>
               )}
               {turn.status === 'error' && (

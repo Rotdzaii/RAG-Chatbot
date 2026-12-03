@@ -100,7 +100,10 @@ def _get_query_model() -> BaseChatModel:
 def _format_history(history: Sequence[HistoryMessage]) -> str:
     if not history:
         return "(empty)"
-    return "\n".join(f"{message.role}: {message.content}" for message in history)
+    formatted = "\n".join(f"{message.role}: {message.content}" for message in history)
+    if history[-1].role == "assistant" and history[-1].pending_web_question:
+        formatted += f"\nImmediately preceding pending public web question: {history[-1].pending_web_question}"
+    return formatted
 
 
 def process_query(

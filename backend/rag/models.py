@@ -194,6 +194,9 @@ class Conversation(Base):
     diverse_answers: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False
     )
+    web_search_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )
@@ -237,6 +240,8 @@ class Message(Base):
     citations: Mapped[list[dict[str, object]] | None] = mapped_column(
         JSONB, nullable=True
     )
+    web_answer: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
+    pending_web_question: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )

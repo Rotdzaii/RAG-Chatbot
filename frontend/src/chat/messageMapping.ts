@@ -33,6 +33,7 @@ export function mapMessagesToTurns(messages: ConversationMessageApiItem[]): Chat
         answer: assistantMessage.content,
         sources: (assistantMessage.citations ?? []).filter(isQuestionSource),
         conversation_id: userMessage.conversation_id,
+        web_answer: assistantMessage.web_answer,
       },
     })
     index += 1

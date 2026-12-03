@@ -21,7 +21,7 @@ from rag.conversations import (
     list_recent_owned_messages,
     update_owned_conversation,
 )
-from rag.external_answers import GroundedResult
+from rag.external_answers import GroundedResult, WebAnswer
 from rag.ingestion import ingest_document, ingestion_error_detail
 from rag.ocr import OCRFailed, OCRUnavailable
 from rag.models import Conversation, Message
@@ -52,6 +52,7 @@ class QuestionRequest(BaseModel):
     filters: RetrievalFilters | None = None
     request_id: UUID | None = None
     diverse_answers: StrictBool | None = None
+    web_search_enabled: StrictBool | None = None
 
     @field_validator("question")
     @classmethod
@@ -82,6 +83,7 @@ class QuestionResponse(BaseModel):
     sources: list[QuestionSource]
     conversation_id: UUID
     grounding: GroundedResult | None = Field(default=None, exclude_if=lambda value: value is None)
+    web_answer: WebAnswer | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def question_fingerprint(request: QuestionRequest) -> str:
@@ -91,6 +93,8 @@ def question_fingerprint(request: QuestionRequest) -> str:
         excluded.add("filters")
     if request.diverse_answers is None:
         excluded.add("diverse_answers")
+    if request.web_search_enabled is None:
+        excluded.add("web_search_enabled")
     return sha256(request.model_dump_json(exclude=excluded).encode()).hexdigest()
 
 
@@ -136,6 +140,7 @@ def _answer_question_request(
                     answer=saved.content,
                     sources=saved.citations or [],
                     conversation_id=saved.conversation_id,
+                    web_answer=getattr(saved, "web_answer", None),
                 )
                 if cleaned:
                     check_connected()
@@ -162,6 +167,12 @@ def _answer_question_request(
         diverse_answers = request.diverse_answers
         if diverse_answers is None and conversation is not None:
             diverse_answers = getattr(conversation, "diverse_answers", False)
+        # Only PATCH changes permission on an existing conversation. The question
+        # may supply an initial choice when it creates a conversation.
+        web_search_enabled = (
+            getattr(conversation, "web_search_enabled", False)
+            if conversation is not None else bool(request.web_search_enabled)
+        )
         result = answer_question(
             session,
             request.question,
@@ -170,6 +181,7 @@ def _answer_question_request(
                if conversation is not None else {}),
             **({"filters": request.filters} if request.filters is not None else {}),
             **({"diverse_answers": True} if diverse_answers else {}),
+            **({"web_search_enabled": True} if web_search_enabled else {}),
         )
         notify("validation")
         sources = [
@@ -202,6 +214,7 @@ def _answer_question_request(
                 title=create_title_from_question(request.question),
                 is_pinned=False,
                 diverse_answers=bool(diverse_answers),
+                web_search_enabled=web_search_enabled,
                 created_at=user_message_time,
                 updated_at=assistant_message_time,
             )
@@ -236,6 +249,8 @@ def _answer_question_request(
                     role="assistant",
                     content=expire_grounded_text(result.answer) if result.grounding else result.answer,
                     citations=[source.model_dump(mode="json") for source in sources],
+                    web_answer=result.web_answer.model_dump(mode="json") if result.web_answer else None,
+                    pending_web_question=result.pending_web_question,
                     created_at=assistant_message_time,
                 ),
             ]
@@ -245,6 +260,7 @@ def _answer_question_request(
             sources=sources,
             conversation_id=conversation.id,
             grounding=result.grounding,
+            web_answer=result.web_answer,
         )
         if http_response is not None and result.grounding:
             http_response.headers["Cache-Control"] = "no-store"

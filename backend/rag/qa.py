@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from rag.citations import cited_source_indices
 from rag.embeddings import uses_ollama_embeddings, uses_openrouter_embeddings
-from rag.external_answers import WEB_UNAVAILABLE, GroundedResult, general_answer, web_answer
+from rag.external_answers import WEB_INSUFFICIENT, WEB_UNAVAILABLE, GroundedResult, WebAnswer, general_answer, web_answer
 from rag.langchain_pipeline import build_rag_pipeline, no_context_message
 from rag.major_answers import answer_by_major
 from rag.major_catalog import MajorCatalog, major_key, read_major_catalog
@@ -22,8 +22,9 @@ from rag.question_outcomes import Outcome, Resolution, combine_resolutions, curr
 from rag.source_metadata import RetrievalFilters
 
 _INTERNAL_REFERENCE = re.compile(
-    r"\b(?:vlu|(?:đại học )?văn lang|trường (?:mình|ta|em|tôi)|"
-    r"(?:kho|tài liệu) (?:nội bộ|đã tải lên|của tôi)|(?:tài liệu|ngành) (?:này|đó|ấy|trên))\b", re.I,
+    r"\b(?:vlu|(?:đại học )?văn lang|van lang university|trường (?:mình|ta|em|tôi)|"
+    r"(?:kho|tài liệu) (?:nội bộ|đã tải lên|của tôi)|(?:tài liệu|ngành) (?:này|đó|ấy|trên)|"
+    r"(?:internal|uploaded) (?:documents?|files?))\b", re.I,
 )
 _EXTERNAL_CLARIFICATION = "Bạn có thể nêu riêng câu hỏi ngoài kho và cho biết rõ đối tượng cần tra cứu không?"
 _COURSE_CODE = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+-\d{2,}\b")
@@ -54,14 +55,19 @@ class QuestionAnswer:
     cited_source_indices: tuple[int, ...] | None = None
     grounding: GroundedResult | None = None
     resolution: Resolution | None = None
+    web_answer: WebAnswer | None = None
+    pending_web_question: str | None = None
 
 
-def _clarification(result: QueryProcessingResult, text: str) -> QuestionAnswer:
+def _clarification(
+    result: QueryProcessingResult, text: str, *, pending_web_question: str | None = None,
+) -> QuestionAnswer:
     return QuestionAnswer(
         answer=text, sources=[], history_used=result.history_used,
         query_processing_action="clarify", query_processing_elapsed_ms=result.elapsed_ms,
         cited_source_indices=(),
         resolution=Resolution(Outcome.CLARIFY, ("missing_input",)),
+        pending_web_question=pending_web_question,
     )
 
 
@@ -169,6 +175,7 @@ def answer_question(
     filters: RetrievalFilters | None = None,
     diagnostics: QuestionDiagnostics | None = None,
     diverse_answers: bool = False,
+    web_search_enabled: bool = False,
 ) -> QuestionAnswer:
     notify("query")
     query_result = process_query(question, history)
@@ -198,7 +205,10 @@ def answer_question(
             raise ValueError("Clarification result is missing clarification text")
         result = _clarification(query_result, query_result.clarification)
     elif query_result.external_parts:
-        result = _answer_routed(session, question, query_result, top_k, history, filters, diagnostics, diverse_answers)
+        result = _answer_routed(
+            session, question, query_result, top_k, history, filters, diagnostics, diverse_answers,
+            web_search_enabled=web_search_enabled,
+        )
     else:
         result = _answer_internal(session, question, query_result, top_k, history, filters, diagnostics, diverse_answers)
     notify("validation")
@@ -209,7 +219,7 @@ def _answer_routed(
     session: Session, question: str, plan: QueryProcessingResult, top_k: int,
     history: Sequence[HistoryMessage], filters: RetrievalFilters | None,
     diagnostics: QuestionDiagnostics | None,
-    diverse_answers: bool,
+    diverse_answers: bool, *, web_search_enabled: bool,
 ) -> QuestionAnswer:
     # Public routing is only allowed for verbatim excerpts of the current turn.
     # An internal reference in a purportedly public-only turn stays inside RAG.
@@ -229,7 +239,8 @@ def _answer_routed(
             outcomes.append(internal.resolution)
     base = internal or QuestionAnswer("", [], history_used=plan.history_used,
                                       query_processing_elapsed_ms=plan.elapsed_ms, cited_source_indices=())
-    grounding = None
+    public_answer = None
+    pending_web_question = None
     for part in plan.external_parts:
         match = re.search(re.escape(part.question), question, re.I)
         excerpt = match.group() if match else None
@@ -249,16 +260,43 @@ def _answer_routed(
             label = "Kiến thức chung"
             answer, resolution = general_answer(excerpt, diverse_answers=diverse_answers)
         else:
-            grounding, resolution = web_answer(excerpt)
-            if grounding is not None:
-                outcomes.append(resolution)
-                continue
             label = WEB_ANSWER_LABEL
-            answer = WEB_UNAVAILABLE
+            search_question = excerpt
+            if part.use_web_context:
+                last = history[-1] if history else None
+                pending = last.pending_web_question if last and last.role == "assistant" else None
+                search_question = f"{pending}\nChi tiết người dùng vừa xác nhận: {excerpt}" if pending else None
+            if search_question is not None and (
+                _INTERNAL_REFERENCE.search(search_question) or _course_codes(search_question) or len(search_question) > 2000
+            ):
+                search_question = None
+            if not web_search_enabled:
+                answer = WEB_UNAVAILABLE
+                resolution = Resolution(Outcome.UNAVAILABLE, ("search_disabled",))
+            elif part.clarification or search_question is None:
+                answer = part.clarification if search_question is not None else _EXTERNAL_CLARIFICATION
+                try:
+                    cited_source_indices(answer, 0)
+                except ValueError:
+                    answer = _EXTERNAL_CLARIFICATION
+                if len(plan.external_parts) == 1 and internal is None:
+                    return _clarification(plan, answer, pending_web_question=search_question)
+                pending_web_question = search_question
+                label = "Cần làm rõ"
+                resolution = Resolution(Outcome.CLARIFY, ("missing_input",))
+            else:
+                public_answer, resolution = web_answer(search_question, diverse_answers=diverse_answers)
+                if public_answer is not None:
+                    outcomes.append(resolution)
+                    continue
+                answer = WEB_INSUFFICIENT if resolution.outcome == Outcome.INSUFFICIENT else WEB_UNAVAILABLE
         sections.append(f"**{label}**\n\n{answer}")
         outcomes.append(resolution)
     merged = combine_resolutions(outcomes) if internal is None or internal.resolution is not None else None
-    return replace(base, answer="\n\n".join(sections), grounding=grounding, resolution=merged)
+    return replace(
+        base, answer="\n\n".join(sections), resolution=merged,
+        web_answer=public_answer, pending_web_question=pending_web_question,
+    )
 
 
 def _answer_internal(

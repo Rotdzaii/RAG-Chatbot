@@ -122,7 +122,10 @@ def list_recent_owned_messages(
             content = content.removesuffix(GROUNDING_EXPIRED).rstrip()
         if content.strip():
             chunk_ids = _cited_chunk_ids(message) if message.role == "assistant" else set()
-            history_with_sources.append((HistoryMessage(role=message.role, content=content), chunk_ids))
+            history_with_sources.append((HistoryMessage(
+                role=message.role, content=content,
+                pending_web_question=getattr(message, "pending_web_question", None) if message.role == "assistant" else None,
+            ), chunk_ids))
 
     # Replacing a source gives it new chunk IDs. Keep archived turns for
     # display, but omit outdated assistant claims from query resolution.
@@ -152,7 +155,7 @@ def list_recent_owned_messages(
             if allowance <= 0:
                 break
             content = message.content[:allowance]
-            bounded.append(HistoryMessage(role=message.role, content=content))
+            bounded.append(HistoryMessage(role=message.role, content=content, pending_web_question=message.pending_web_question))
             remaining -= len(content)
         messages = bounded
 
@@ -167,6 +170,7 @@ def update_owned_conversation(
     title: str | None = None,
     is_pinned: bool | None = None,
     diverse_answers: bool | None = None,
+    web_search_enabled: bool | None = None,
     updated_at: datetime,
 ) -> Conversation | None:
     values: dict[str, object] = {"updated_at": updated_at}
@@ -176,6 +180,8 @@ def update_owned_conversation(
         values["is_pinned"] = is_pinned
     if diverse_answers is not None:
         values["diverse_answers"] = diverse_answers
+    if web_search_enabled is not None:
+        values["web_search_enabled"] = web_search_enabled
 
     statement = (
         update(Conversation)

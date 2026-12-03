@@ -2,38 +2,38 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { gsap } from 'gsap'
 
 export type ChatSettingsProps = {
-  diverseAnswers: boolean
+  webSearchEnabled: boolean
   disabled: boolean
-  onDiverseAnswersChange: (enabled: boolean) => void
+  onWebSearchChange: (enabled: boolean) => void
 }
 
-export function ChatSettings({ diverseAnswers, disabled, onDiverseAnswersChange }: ChatSettingsProps) {
+export function ChatSettings({ webSearchEnabled, disabled, onWebSearchChange }: ChatSettingsProps) {
   const labelId = useId()
   const helpId = useId()
   const [helpOpen, setHelpOpen] = useState(false)
   const row = useRef<HTMLDivElement>(null)
   const helpButton = useRef<HTMLButtonElement>(null)
   const thumb = useRef<HTMLSpanElement>(null)
-  const previous = useRef(diverseAnswers)
+  const previous = useRef(webSearchEnabled)
 
   useLayoutEffect(() => {
     helpButton.current?.focus({ preventScroll: true })
   }, [])
 
   useLayoutEffect(() => {
-    const changed = previous.current !== diverseAnswers
-    previous.current = diverseAnswers
+    const changed = previous.current !== webSearchEnabled
+    previous.current = webSearchEnabled
     const knob = thumb.current
     if (!changed || !knob || !row.current) return
 
     const motion = gsap.matchMedia(row.current)
     motion.add('(prefers-reduced-motion: no-preference)', () => {
-      gsap.fromTo(knob, { x: diverseAnswers ? -16 : 16 }, {
+      gsap.fromTo(knob, { x: webSearchEnabled ? -16 : 16 }, {
         x: 0, duration: 0.18, ease: 'power2.out', clearProps: 'transform',
       })
     })
     return () => motion.revert()
-  }, [diverseAnswers])
+  }, [webSearchEnabled])
 
   return (
     <div onKeyDown={event => {
@@ -61,9 +61,9 @@ export function ChatSettings({ diverseAnswers, disabled, onDiverseAnswersChange 
           className="chat-settings__switch"
           role="switch"
           aria-labelledby={labelId}
-          aria-checked={diverseAnswers}
+          aria-checked={webSearchEnabled}
           disabled={disabled}
-          onClick={() => onDiverseAnswersChange(!diverseAnswers)}
+          onClick={() => onWebSearchChange(!webSearchEnabled)}
         >
           <span className="chat-settings__track" aria-hidden="true">
             <span className="chat-settings__thumb" ref={thumb} />
@@ -71,7 +71,7 @@ export function ChatSettings({ diverseAnswers, disabled, onDiverseAnswersChange 
         </button>
       </div>
       <p id={helpId} className="chat-settings__help" hidden={!helpOpen}>
-        Khi bật, chatbot có thể thay đổi cách diễn đạt trong các câu trả lời tiếp theo của cuộc trò chuyện này.
+        Cho phép chatbot tra nguồn web công khai khi câu hỏi cần thông tin bên ngoài tài liệu. Áp dụng cho cuộc trò chuyện này.
       </p>
     </div>
   )

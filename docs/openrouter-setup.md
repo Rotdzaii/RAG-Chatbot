@@ -39,6 +39,13 @@ Nếu cần giao diện, mở PowerShell khác tại worktree, chạy `cd fronte
 
 ## 3. Nghiệm thu trước Render
 
+Đặt `RAG_WEB_SEARCH_ENABLED=true` trong môi trường backend thử nếu cần nghiệm thu tra web.
+Người dùng bật **Tài khoản → Cài đặt → Mở rộng tìm kiếm** cho từng cuộc trò chuyện.
+Hỏi một câu cần nguồn công khai, thử lượt bổ sung địa điểm hoặc thời gian, rồi
+kiểm link nguồn sau khi tải lại. OpenRouter tính phí theo lượt dùng công cụ và
+token. Chỉ dùng câu hỏi công khai trong smoke test.
+[Tài liệu OpenRouter Web Search](https://openrouter.ai/docs/guides/features/server-tools/web-search)
+
 Kiểm `/health/db`. Nạp PDF giả lập V2 trước, hỏi một câu có dẫn chứng và kiểm cả câu thiếu dữ kiện. Đối chiếu token và chi phí thực tế trong [Activity](https://openrouter.ai/activity). Khi thử thay PDF, nạp hai bản qua admin để kiểm câu trả lời, số trang, phiên bản và SHA-256 bản tải.
 
 OpenRouter có profile embedding riêng `openrouter:openai/text-embedding-3-small:768:l2:v1`. Tạo chỉ mục từ PDF trên DB thử. Mặc định `OPENROUTER_MAX_COSINE_DISTANCE=0.56` và tối đa 5 đoạn mỗi lượt truy xuất. Trong bộ PDF giả lập, đoạn ghi định dạng nộp bài ở VL-08 có khoảng cách 0,518 và bị loại ở ngưỡng 0,48. Chạy lại 20 ca chính, 7 ca mới và V2 nếu chỉnh ngưỡng. Kiểm cả các ca chatbot phải báo thiếu dữ kiện.

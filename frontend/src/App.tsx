@@ -85,13 +85,13 @@ function App() {
   const [historyError, setHistoryError] = useState<string>()
   const [actionState, setActionState] = useState<ConversationActionState | null>(null)
   const [actionErrors, setActionErrors] = useState<Record<string, string>>({})
-  const [savingDiversity, setSavingDiversity] = useState<string | null>(null)
+  const [savingWebSearch, setSavingWebSearch] = useState<string | null>(null)
 
   const mountedRef = useRef(false)
   const conversationsRef = useRef(conversations)
   const activeIdRef = useRef(activeId)
   const requestRef = useRef<PendingRequest | null>(null)
-  const savingDiversityRef = useRef<string | null>(null)
+  const savingWebSearchRef = useRef<string | null>(null)
   const historyVersionRef = useRef(0)
   const messageVersionsRef = useRef(new Map<string, number>())
   const nextWorkspaceId = useRef(1)
@@ -297,7 +297,7 @@ function App() {
     retryTurnId?: string,
   ) => {
     const question = text.trim()
-    if (!question || requestRef.current || savingDiversityRef.current === conversationId) return
+    if (!question || requestRef.current || savingWebSearchRef.current === conversationId) return
     const origin = conversationsRef.current.find((item) => item.id === conversationId)
     if (!origin || origin.messagesStatus === 'loading') return
     preserveComposerFocus.current = !origin.turns.length && document.activeElement === composerInputRef.current
@@ -307,11 +307,13 @@ function App() {
     const requestId = previous?.requestId ?? crypto.randomUUID()
     const requestConversationId = previous?.requestId ? previous.requestConversationId : origin.serverId ?? undefined
     const diverseAnswers = previous?.diverseAnswers ?? origin.diverseAnswers
+    const webSearchEnabled = previous?.webSearchEnabled ?? origin.webSearchEnabled
     const request = { conversationId, turnId, controller: new AbortController() }
     requestRef.current = request
     setPendingRequest(request)
     const pendingTurn: ChatTurn = {
-      id: turnId, question, status: 'pending', stage: 'sending', requestId, requestConversationId, diverseAnswers,
+      id: turnId, question, status: 'pending', stage: 'sending', requestId, requestConversationId,
+      diverseAnswers, webSearchEnabled,
     }
     setConversations((current) => current.map((item) => {
       if (item.id !== conversationId) return item
@@ -341,6 +343,7 @@ function App() {
           }))
         },
         diverseAnswers,
+        webSearchEnabled,
       )
       if (!mountedRef.current) return
       if (activeIdRef.current === conversationId && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) setRevealingTurn({ conversationId, turnId })
@@ -391,20 +394,20 @@ function App() {
     })
   }, [])
 
-  const changeAnswerDiversity = useCallback(async (conversationId: string, enabled: boolean) => {
+  const changeWebSearch = useCallback(async (conversationId: string, enabled: boolean) => {
     const conversation = conversationsRef.current.find(item => item.id === conversationId)
-    if (!conversation || savingDiversityRef.current || requestRef.current?.conversationId === conversationId) return
+    if (!conversation || savingWebSearchRef.current || requestRef.current?.conversationId === conversationId) return
     clearActionError(conversationId)
     if (!conversation.serverId) {
       setConversations(current => current.map(item =>
-        item.id === conversationId ? { ...item, diverseAnswers: enabled } : item,
+        item.id === conversationId ? { ...item, webSearchEnabled: enabled } : item,
       ))
       return
     }
-    savingDiversityRef.current = conversationId
-    setSavingDiversity(conversationId)
+    savingWebSearchRef.current = conversationId
+    setSavingWebSearch(conversationId)
     try {
-      const updated = await updateConversation(accessToken, conversation.serverId, { diverse_answers: enabled })
+      const updated = await updateConversation(accessToken, conversation.serverId, { web_search_enabled: enabled })
       if (!mountedRef.current) return
       setConversations(current => current.map(item =>
         item.id === conversationId ? applyConversationMetadata(item, updated) : item,
@@ -413,11 +416,11 @@ function App() {
     } catch (error) {
       if (mountedRef.current) setActionErrors(current => ({
         ...current,
-        [conversationId]: friendlyError(error, 'Không thể lưu chế độ đa dạng. Vui lòng thử lại.'),
+        [conversationId]: friendlyError(error, 'Không thể lưu tùy chọn Mở rộng tìm kiếm. Vui lòng thử lại.'),
       }))
     } finally {
-      savingDiversityRef.current = null
-      if (mountedRef.current) setSavingDiversity(null)
+      savingWebSearchRef.current = null
+      if (mountedRef.current) setSavingWebSearch(null)
     }
   }, [accessToken, clearActionError, fetchHistory])
 
@@ -525,10 +528,10 @@ function App() {
   const requestPending = pendingRequest?.conversationId === activeConversation?.id
   const hasMessages = Boolean(activeConversation?.turns.length)
   const chatSettings = {
-    diverseAnswers: activeConversation?.diverseAnswers ?? false,
-    disabled: !activeConversation || requestPending || Boolean(savingDiversity || actionState),
-    onDiverseAnswersChange: (enabled: boolean) => {
-      if (activeConversation) void changeAnswerDiversity(activeConversation.id, enabled)
+    webSearchEnabled: activeConversation?.webSearchEnabled ?? false,
+    disabled: !activeConversation || requestPending || Boolean(savingWebSearch || actionState),
+    onWebSearchChange: (enabled: boolean) => {
+      if (activeConversation) void changeWebSearch(activeConversation.id, enabled)
     },
   }
 
@@ -543,7 +546,7 @@ function App() {
         onDraftChange={(draft) => updateDraft(activeConversation.id, draft)}
         onSubmit={() => submitActive(activeConversation.draft)}
         onSpeechTranscript={appendTranscript}
-        submitDisabled={savingDiversity === activeConversation.id}
+        submitDisabled={savingWebSearch === activeConversation.id}
         helperText={helperText}
         describedBy={describedBy}
       />
@@ -590,7 +593,7 @@ function App() {
             <CurrentConversationToolbar
               conversation={activeConversation}
               isRequestPending={requestPending}
-              isActionPending={Boolean(actionState || savingDiversity)}
+              isActionPending={Boolean(actionState || savingWebSearch)}
               actionError={actionErrors[activeConversation.id]}
               isReferencePanelOpen={referencePanelOpen}
               referencePanelTriggerRef={referencePanelTriggerRef}

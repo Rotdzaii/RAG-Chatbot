@@ -6,12 +6,14 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
+import httpx
 from ollama import ResponseError
+from pydantic import SecretStr
 from answer_fixture import GroundedModelStub
 from sqlalchemy import select
 
 import test_source_activation as fixture
-from rag.external_answers import GENERAL_UNAVAILABLE, WEB_UNAVAILABLE, GeneralAnswer
+from rag.external_answers import GENERAL_UNAVAILABLE, WEB_INSUFFICIENT, WEB_UNAVAILABLE, GeneralAnswer
 from rag.conversations import GROUNDING_EXPIRED
 from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE
 from rag.langchain_pipeline import GroundedAnswer
@@ -76,6 +78,118 @@ class QuestionRoutingTests(unittest.TestCase):
         response = self.db.client.post("/questions/stream", json=payload)
         self.assertEqual(response.status_code, 200, response.text)
         return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+    def web_transport(self, *, status=200, cite=True):
+        calls = []
+
+        def respond(request):
+            self.assertEqual(str(request.url), "https://openrouter.ai/api/v1/responses")
+            calls.append(json.loads(request.content))
+            if status != 200:
+                return httpx.Response(status, json={"error": "private detail"})
+            annotations = [{"type": "url_citation", "url": WEB_URL, "title": "Nguồn công khai"}] if cite else []
+            annotations.append({"type": "url_citation", "url": "http://127.0.0.1/private"})
+            return httpx.Response(200, json={"status": "completed", "output": [{
+                "type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": WEB_TEXT, "annotations": annotations}],
+            }]})
+
+        client = httpx.Client(transport=httpx.MockTransport(respond))
+        self.addCleanup(client.close)
+        self.enterContext(patch("rag.external_answers.httpx.post", client.post))
+        from config import settings
+
+        self.enterContext(patch.multiple(
+            settings, create=True,
+            rag_web_search_enabled=True, rag_chat_provider="openrouter",
+            rag_generation_model="openai/gpt-4.1-mini",
+            openrouter_api_key=SecretStr("offline-fixture"), openrouter_timeout_seconds=5,
+            rag_generation_temperature=0.15, rag_diverse_generation_temperature=0.8,
+        ))
+        return calls
+
+    def test_web_permission_is_owned_persisted_and_independent_of_temperature(self):
+        calls = self.web_transport()
+        question = "Tìm nguồn công khai giải thích cảm biến nhiệt độ hoạt động thế nào?"
+        self.choose(routes=[("web", question)])
+        first = self.ask(question)
+        conversation = first["conversation_id"]
+        self.assertIn(WEB_UNAVAILABLE, first["answer"])
+        self.assertEqual(calls, [])
+        self.assertIn(WEB_UNAVAILABLE, self.ask(
+            question, conversation_id=conversation, web_search_enabled=True,
+        )["answer"])
+        self.assertEqual(calls, [])
+        path = f"/conversations/{conversation}"
+        self.assertEqual(self.db.client.patch(path, json={"web_search_enabled": None}).status_code, 422)
+        patch_response = self.db.client.patch(path, json={"web_search_enabled": True})
+        self.assertEqual(patch_response.status_code, 200)
+        self.assertTrue(patch_response.json()["web_search_enabled"])
+        payload = {"question": question, "conversation_id": conversation, "request_id": str(uuid4())}
+        frames = self.stream(payload)
+        self.assertEqual([frame["stage"] for frame in frames if "stage" in frame], ["query", "web_search", "validation"])
+        result = frames[-1]["response"]
+        self.assertEqual(result["web_answer"], {"text": WEB_TEXT, "sources": [{"title": "Nguồn công khai", "url": WEB_URL}]})
+        self.assertEqual(calls[0]["input"][-1]["content"], question)
+        self.assertEqual(calls[0]["tools"][0]["type"], "openrouter:web_search")
+        self.assertEqual(calls[0]["temperature"], 0.15)
+        self.assertEqual(self.stream(payload)[-1]["response"], result)
+        self.assertEqual(len(calls), 1)
+        history = self.db.client.get(f"{path}/messages").json()
+        self.assertEqual(history[-1]["web_answer"], result["web_answer"])
+        switched = self.ask(question, diverse_answers=True)
+        self.assertIn(WEB_UNAVAILABLE, switched["answer"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.db.client.patch(path, json={"web_search_enabled": False}).status_code, 200)
+        self.assertIn(WEB_UNAVAILABLE, self.ask(question, conversation_id=conversation)["answer"])
+        self.assertEqual(len(calls), 1)
+
+    def test_web_clarification_uses_only_saved_public_question_and_new_detail(self):
+        calls = self.web_transport()
+        question = "Thời tiết hôm nay?"
+        self.choose(routes=[("web", question)])
+        self.plan.return_value["external_parts"][0]["clarification"] = "Bạn muốn xem thời tiết ở đâu?"
+        first = self.ask(question, web_search_enabled=True)
+        self.assertEqual(first["answer"], "Bạn muốn xem thời tiết ở đâu?")
+        self.assertEqual(calls, [])
+        detail = "TP.HCM"
+        self.choose(routes=[("web", detail)])
+        self.plan.return_value["external_parts"][0]["use_web_context"] = True
+        self.assertIn("nêu riêng", self.ask(detail, web_search_enabled=True)["answer"])
+        self.assertEqual(calls, [])
+        result = self.ask(detail, conversation_id=first["conversation_id"])
+        self.assertIn("web_answer", result)
+        self.assertEqual(calls[0]["input"][-1]["content"], "Thời tiết hôm nay?\nChi tiết người dùng vừa xác nhận: TP.HCM")
+
+    def test_web_provider_failure_does_not_replace_internal_evidence(self):
+        calls = self.web_transport(status=503)
+        internal = "Quy định nghỉ học VLU"
+        self.seed("Quy định nghỉ học VLU: xin phép trước buổi học.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Xin phép trước buổi học [1].")
+        self.choose(internal=internal, routes=[("web", PUBLIC)])
+        result = self.ask(f"{internal} và {PUBLIC}", web_search_enabled=True)
+        self.assertIn("Xin phép trước buổi học [1]", result["answer"])
+        self.assertIn(WEB_UNAVAILABLE, result["answer"])
+        self.assertNotIn("private detail", result["answer"])
+        self.assertEqual(calls[0]["input"][-1]["content"], PUBLIC)
+        self.choose(routes=[("web", internal)])
+        self.assertIn("[1]", self.ask(internal, web_search_enabled=True)["answer"])
+        self.assertEqual(len(calls), 1)
+
+    def test_web_answer_without_public_citations_reports_insufficient_evidence(self):
+        self.web_transport(cite=False)
+        self.choose(routes=[("web", PUBLIC)])
+        result = self.ask(PUBLIC, web_search_enabled=True)
+        self.assertIn(WEB_INSUFFICIENT, result["answer"])
+        self.assertNotIn("web_answer", result)
+
+    def test_deployment_can_disable_web_search_for_all_conversations(self):
+        calls = self.web_transport()
+        self.choose(routes=[("web", PUBLIC)])
+        with patch("config.settings.rag_web_search_enabled", False):
+            result = self.ask(PUBLIC, web_search_enabled=True)
+        self.assertIn(WEB_UNAVAILABLE, result["answer"])
+        self.assertEqual(calls, [])
 
     def test_internal_missing_stays_internal_even_with_freshness_request(self):
         question = "Quy định nghỉ học mới nhất của VLU?"

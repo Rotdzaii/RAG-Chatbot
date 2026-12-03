@@ -869,6 +869,11 @@ textarea:focus-visible,
 .answer-content ul, .answer-content ol { margin: 8px 0 12px; padding-left: 23px; }
 .answer-content li + li { margin-top: 5px; }
 .answer-content a { color: var(--vlu-red); text-decoration: underline; }
+
+.web-answer { margin: 8px 0 0; font-size: 14px; line-height: 1.55; }
+.web-answer p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.web-answer ul { margin: 4px 0 0; padding-inline-start: 20px; }
+.web-answer a { color: var(--vlu-red); overflow-wrap: anywhere; }
 .answer-content pre { overflow-x: auto; padding: 10px; background: #f5f5f7; border-radius: 7px; }
 .answer-content code { overflow-wrap: anywhere; }
 .answer-content table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }

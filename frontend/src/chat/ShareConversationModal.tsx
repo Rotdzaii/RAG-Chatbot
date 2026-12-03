@@ -22,6 +22,10 @@ function createPlainTextTranscript(conversation: Conversation) {
         ))
         lines.push(`Nguồn tham chiếu:\n${sources.join('\n')}`)
       }
+      if (turn.response.web_answer) {
+        const { text, sources } = turn.response.web_answer
+        lines.push(`Thông tin cập nhật từ web:\n${text}\n${sources.map(source => `${source.title} — ${source.url}`).join('\n')}`)
+      }
     } else if (turn.status === 'pending') {
       lines.push('Trợ lý:\nĐang chờ câu trả lời.')
     } else {

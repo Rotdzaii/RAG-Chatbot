@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     rag_generation_model: str = DEFAULT_LLM_MODEL
     rag_generation_temperature: float = Field(default=0, ge=0, lt=2)
     rag_diverse_generation_temperature: float = Field(default=0.5, gt=0, le=2)
+    rag_web_search_enabled: bool = False
     ollama_base_url: str = DEFAULT_OLLAMA_URL
     ollama_access_client_id: SecretStr | None = None
     ollama_access_client_secret: SecretStr | None = None

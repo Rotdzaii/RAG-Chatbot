@@ -3,7 +3,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, ConfigDict, StrictBool, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from auth import AuthenticatedUser, get_authenticated_user
@@ -16,6 +16,7 @@ from rag.conversations import (
     update_owned_conversation,
 )
 from rag.models import Conversation
+from rag.external_answers import WebAnswer
 
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
@@ -45,6 +46,7 @@ class ConversationUpdate(BaseModel):
     title: str | None = None
     is_pinned: bool | None = None
     diverse_answers: StrictBool | None = None
+    web_search_enabled: StrictBool | None = None
 
     @field_validator("title")
     @classmethod
@@ -53,7 +55,7 @@ class ConversationUpdate(BaseModel):
             raise ValueError("Title must not be null")
         return _validate_title(value)
 
-    @field_validator("is_pinned", "diverse_answers")
+    @field_validator("is_pinned", "diverse_answers", "web_search_enabled")
     @classmethod
     def validate_flag(cls, value: bool | None) -> bool:
         if value is None:
@@ -74,6 +76,7 @@ class ConversationItem(BaseModel):
     title: str
     is_pinned: bool
     diverse_answers: bool = False
+    web_search_enabled: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -86,6 +89,7 @@ class MessageItem(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     citations: list[dict[str, Any]] | None
+    web_answer: WebAnswer | None = Field(default=None, exclude_if=lambda value: value is None)
     created_at: datetime
 
 
@@ -127,6 +131,7 @@ def create_conversation(
         title=request.title,
         is_pinned=False,
         diverse_answers=False,
+        web_search_enabled=False,
         created_at=now,
         updated_at=now,
     )
@@ -156,6 +161,7 @@ def patch_conversation(
             title=request.title,
             is_pinned=request.is_pinned,
             diverse_answers=request.diverse_answers,
+            web_search_enabled=request.web_search_enabled,
             updated_at=datetime.now(timezone.utc),
         )
         if conversation is None:

@@ -12,6 +12,10 @@ const stamp = '2026-11-05T09:00:00Z'
 const reviewDir = process.env.CHAT_REVIEW_DIR ?? '../data/chat-progress-review'
 const source = { citation: 1, chunk_id: 'chunk-1', document_id: 'document-1', filename: 'fixture.txt', chunk_index: 0, cosine_distance: .1 }
 const answer = 'Câu trả lời đã được kiểm tra [1].'
+const webAnswer = {
+  text: 'Thông tin đã đối chiếu từ nguồn công khai.',
+  sources: [{ title: 'Nguồn kiểm thử web', url: 'https://example.test/public' }],
+}
 
 async function streamingFixture(page: Page, history = false) {
   await fixture(page)
@@ -20,9 +24,14 @@ async function streamingFixture(page: Page, history = false) {
       if (event.animationName === 'answer-appear') document.documentElement.dataset.reveals = String(Number(document.documentElement.dataset.reveals ?? 0) + 1)
     })
   })
-  const requests: { body: { request_id: string; question: string; conversation_id?: string; diverse_answers: boolean }; response: ServerResponse; closed: boolean }[] = []
+  const requests: {
+    body: { request_id: string; question: string; conversation_id?: string; diverse_answers: boolean; web_search_enabled: boolean }
+    response: ServerResponse
+    closed: boolean
+  }[] = []
   let saved = false
-  let diverseAnswers = false
+  let webSearchEnabled = false
+  let savedWebAnswer: typeof webAnswer | undefined
   const server = createServer(async (request, response) => {
     response.setHeader('Access-Control-Allow-Origin', '*')
     response.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept')
@@ -43,14 +52,14 @@ async function streamingFixture(page: Page, history = false) {
   await page.route('**/questions/stream', route => route.continue({ url: `http://127.0.0.1:${address.port}/questions/stream` }))
   const conversation = (id: string, title: string) => ({ id, title, is_pinned: false, created_at: stamp, updated_at: stamp })
   await page.route('**/conversations', route => route.fulfill({ json: [
-    ...(saved ? [{ ...conversation(conversationId, 'Hội thoại tiến trình'), diverse_answers: diverseAnswers }] : []),
+    ...(saved ? [{ ...conversation(conversationId, 'Hội thoại tiến trình'), web_search_enabled: webSearchEnabled }] : []),
     ...(history ? [conversation(historyId, 'Lịch sử dài')] : []),
   ] }))
   await page.route(`**/conversations/${conversationId}`, route => {
     expect(route.request().method()).toBe('PATCH')
-    diverseAnswers = route.request().postDataJSON().diverse_answers
+    webSearchEnabled = route.request().postDataJSON().web_search_enabled
     return route.fulfill({ json: {
-      ...conversation(conversationId, 'Hội thoại tiến trình'), diverse_answers: diverseAnswers,
+      ...conversation(conversationId, 'Hội thoại tiến trình'), web_search_enabled: webSearchEnabled,
     } })
   })
   await page.route('**/conversations/*/messages', route => {
@@ -58,17 +67,18 @@ async function streamingFixture(page: Page, history = false) {
     const count = id === historyId ? 35 : 1
     return route.fulfill({ json: Array.from({ length: count }, (_, index) => [
       { id: `user-${index}`, conversation_id: id, role: 'user', content: id === historyId ? `Câu hỏi cũ ${index}` : 'Câu hỏi kiểm thử', citations: null, created_at: stamp },
-      { id: `assistant-${index}`, conversation_id: id, role: 'assistant', content: id === historyId ? `Nội dung lịch sử ${index}. `.repeat(12) : answer, citations: id === historyId ? [] : [source], created_at: stamp },
+      { id: `assistant-${index}`, conversation_id: id, role: 'assistant', content: id === historyId ? `Nội dung lịch sử ${index}. `.repeat(12) : answer, citations: id === historyId ? [] : [source], created_at: stamp, web_answer: id === conversationId ? savedWebAnswer : undefined },
     ]).flat() })
   })
   return {
     requests,
     async received(index = 0) { await expect.poll(() => requests.length).toBeGreaterThan(index); return requests[index] },
     stage(index: number, stage: string) { requests[index].response.write(`event: progress\ndata: ${JSON.stringify({ request_id: requests[index].body.request_id, stage })}\n\n`) },
-    success(index = 0) {
-      if (!requests[index].body.conversation_id) diverseAnswers = requests[index].body.diverse_answers
+    success(index = 0, publicAnswer?: typeof webAnswer) {
+      if (!requests[index].body.conversation_id) webSearchEnabled = requests[index].body.web_search_enabled
+      if (publicAnswer) savedWebAnswer = publicAnswer
       saved = true
-      const response = { answer, sources: [source], conversation_id: requests[index].body.conversation_id ?? conversationId }
+      const response = { answer, sources: [source], conversation_id: requests[index].body.conversation_id ?? conversationId, web_answer: publicAnswer }
       const frame = Buffer.from(`event: result\r\ndata: ${JSON.stringify({ request_id: requests[index].body.request_id, response })}\r\n\r\n`)
       // Deliberately split UTF-8 and SSE delimiters across network writes.
       const split = frame.indexOf(Buffer.from('được')) + 1
@@ -91,14 +101,15 @@ for (const device of ['desktop', 'mobile'] as const) {
     const mobile = device === 'mobile'
     test.use({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, hasTouch: mobile })
 
-    test('explains answer diversity and preserves the switch per conversation', async ({ page }) => {
+    test('explains web search and preserves the switch per conversation', async ({ page }) => {
       const mock = await streamingFixture(page, true)
       const drawer = page.getByRole('dialog', { name: 'Lịch sử trò chuyện', exact: true })
       const account = page.getByRole('button', { name: 'Tài khoản', exact: true })
       const settings = page.getByRole('region', { name: 'Cài đặt', exact: true })
       const diversity = settings.getByRole('switch', { name: 'Mở rộng tìm kiếm' })
       const help = settings.getByRole('button', { name: 'Chú thích Mở rộng tìm kiếm' })
-      const helpText = settings.getByText('Khi bật, chatbot có thể thay đổi cách diễn đạt trong các câu trả lời tiếp theo của cuộc trò chuyện này.', { exact: true })
+      const helpText = settings.getByText('Cho phép chatbot tra nguồn web công khai khi câu hỏi cần thông tin bên ngoài tài liệu. Áp dụng cho cuộc trò chuyện này.', { exact: true })
+      const webLink = page.getByRole('link', { name: 'Nguồn kiểm thử web' })
 
       async function activate(control: Locator) {
         if (mobile) await control.tap()
@@ -170,15 +181,17 @@ for (const device of ['desktop', 'mobile'] as const) {
           await page.getByRole('button', { name: 'Mở sidebar', exact: true }).click()
         }
         await send(page)
-        expect((await mock.received()).body.diverse_answers).toBe(true)
-        mock.success()
+        expect((await mock.received()).body).toMatchObject({ web_search_enabled: true, diverse_answers: false })
+        mock.success(0, webAnswer)
         await expect(page.locator('.answer-content')).toContainText(answer)
+        await expect(webLink).toHaveAttribute('href', webAnswer.sources[0].url)
 
         await page.reload()
         await selectChat('Lịch sử dài')
         await openSettings()
         await expect(diversity).not.toBeChecked()
         await selectChat('Hội thoại tiến trình')
+        await expect(webLink).toBeVisible()
         await openSettings()
         await expect(diversity).toBeChecked()
         await activate(diversity)
@@ -187,7 +200,7 @@ for (const device of ['desktop', 'mobile'] as const) {
         await closeSettings()
         await send(page)
         expect((await mock.received(1)).body).toMatchObject({
-          conversation_id: conversationId, diverse_answers: false,
+          conversation_id: conversationId, web_search_enabled: false, diverse_answers: false,
         })
         mock.success(1)
         await expect(page.locator('.answer-content')).toHaveCount(2)

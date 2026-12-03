@@ -30,11 +30,17 @@ export type GroundedResult = {
   search_suggestions_html: string
 }
 
+export type WebAnswer = {
+  text: string
+  sources: { title: string; url: string }[]
+}
+
 export type QuestionResponse = {
   answer: string
   sources: QuestionSource[]
   conversation_id: string
   grounding?: GroundedResult
+  web_answer?: WebAnswer
 }
 
 export type ConversationApiItem = {
@@ -42,6 +48,7 @@ export type ConversationApiItem = {
   title: string
   is_pinned: boolean
   diverse_answers?: boolean
+  web_search_enabled?: boolean
   created_at: string
   updated_at: string
 }
@@ -52,6 +59,7 @@ export type ConversationMessageApiItem = {
   role: 'user' | 'assistant'
   content: string
   citations: unknown[] | null
+  web_answer?: WebAnswer
   created_at: string
 }
 
@@ -59,6 +67,7 @@ export type ConversationPatch = {
   title?: string
   is_pinned?: boolean
   diverse_answers?: boolean
+  web_search_enabled?: boolean
 }
 
 export type ApiErrorKind = 'validation' | 'not-found' | 'server' | 'request'
@@ -243,11 +252,13 @@ export async function askQuestionWithProgress(
   conversationId: string | undefined, signal: AbortSignal,
   onProgress: (stage: QuestionStage) => void,
   diverseAnswers: boolean,
+  webSearchEnabled: boolean,
 ): Promise<QuestionResponse> {
   const response = await authorizedRequest('/questions/stream', accessToken, {
     method: 'POST', signal, headers: { Accept: 'text/event-stream' },
     body: JSON.stringify({
       question, top_k: 5, request_id: requestId, diverse_answers: diverseAnswers,
+      web_search_enabled: webSearchEnabled,
       ...(conversationId ? { conversation_id: conversationId } : {}),
     }),
   })
