@@ -217,6 +217,7 @@ class ConversationApiTests(unittest.TestCase):
         self.assertEqual(created.user_id, self.user_id)
         self.assertEqual(created.title, "New conversation")
         self.assertFalse(created.is_pinned)
+        self.assertFalse(response.json()["diverse_answers"])
         session.commit.assert_called_once_with()
 
         with patch("rag.conversation_router.SessionLocal") as session_local:
@@ -247,10 +248,10 @@ class ConversationApiTests(unittest.TestCase):
             session, conversation_id, self.user_id
         )
 
-    def test_other_users_conversation_cannot_be_renamed_or_pinned(self) -> None:
+    def test_other_users_conversation_cannot_be_updated(self) -> None:
         conversation_id = uuid4()
 
-        for payload in ({"title": "Renamed"}, {"is_pinned": True}):
+        for payload in ({"title": "Renamed"}, {"is_pinned": True}, {"diverse_answers": True}):
             with self.subTest(payload=payload):
                 session = Mock()
                 with (

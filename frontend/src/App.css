@@ -979,6 +979,22 @@ button.answer-source-row, a.answer-source-row { cursor: pointer; }
   text-align: center;
 }
 
+.composer-diversity {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 3px 0 0 10px;
+  min-height: 28px;
+  color: var(--vlu-navy);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.composer-diversity input {
+  margin: 0;
+  accent-color: var(--vlu-red);
+}
+
 .speech-recognition-status {
   margin: 6px 10px 0;
   color: #686f7d;

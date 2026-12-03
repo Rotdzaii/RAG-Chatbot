@@ -20,8 +20,9 @@ async function streamingFixture(page: Page, history = false) {
       if (event.animationName === 'answer-appear') document.documentElement.dataset.reveals = String(Number(document.documentElement.dataset.reveals ?? 0) + 1)
     })
   })
-  const requests: { body: { request_id: string; question: string; conversation_id?: string }; response: ServerResponse; closed: boolean }[] = []
+  const requests: { body: { request_id: string; question: string; conversation_id?: string; diverse_answers: boolean }; response: ServerResponse; closed: boolean }[] = []
   let saved = false
+  let diverseAnswers = false
   const server = createServer(async (request, response) => {
     response.setHeader('Access-Control-Allow-Origin', '*')
     response.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept')
@@ -42,9 +43,16 @@ async function streamingFixture(page: Page, history = false) {
   await page.route('**/questions/stream', route => route.continue({ url: `http://127.0.0.1:${address.port}/questions/stream` }))
   const conversation = (id: string, title: string) => ({ id, title, is_pinned: false, created_at: stamp, updated_at: stamp })
   await page.route('**/conversations', route => route.fulfill({ json: [
-    ...(saved ? [conversation(conversationId, 'Hội thoại tiến trình')] : []),
+    ...(saved ? [{ ...conversation(conversationId, 'Hội thoại tiến trình'), diverse_answers: diverseAnswers }] : []),
     ...(history ? [conversation(historyId, 'Lịch sử dài')] : []),
   ] }))
+  await page.route(`**/conversations/${conversationId}`, route => {
+    expect(route.request().method()).toBe('PATCH')
+    diverseAnswers = route.request().postDataJSON().diverse_answers
+    return route.fulfill({ json: {
+      ...conversation(conversationId, 'Hội thoại tiến trình'), diverse_answers: diverseAnswers,
+    } })
+  })
   await page.route('**/conversations/*/messages', route => {
     const id = route.request().url().split('/').at(-2)!
     const count = id === historyId ? 35 : 1
@@ -58,6 +66,7 @@ async function streamingFixture(page: Page, history = false) {
     async received(index = 0) { await expect.poll(() => requests.length).toBeGreaterThan(index); return requests[index] },
     stage(index: number, stage: string) { requests[index].response.write(`event: progress\ndata: ${JSON.stringify({ request_id: requests[index].body.request_id, stage })}\n\n`) },
     success(index = 0) {
+      if (!requests[index].body.conversation_id) diverseAnswers = requests[index].body.diverse_answers
       saved = true
       const response = { answer, sources: [source], conversation_id: requests[index].body.conversation_id ?? conversationId }
       const frame = Buffer.from(`event: result\r\ndata: ${JSON.stringify({ request_id: requests[index].body.request_id, response })}\r\n\r\n`)
@@ -76,6 +85,37 @@ async function send(page: Page) {
   await input.fill('Câu hỏi kiểm thử')
   await input.press('Enter')
 }
+
+test('answer diversity defaults off, is restored per conversation and is sent with each turn', async ({ page }) => {
+  const mock = await streamingFixture(page, true)
+  try {
+    await page.goto('/chat')
+    const diversity = page.getByRole('switch', { name: 'Đa dạng câu trả lời' })
+    await expect(diversity).not.toBeChecked()
+    await diversity.check()
+    await send(page)
+    expect((await mock.received()).body.diverse_answers).toBe(true)
+    mock.success()
+    await expect(page.locator('.answer-content')).toContainText(answer)
+
+    await page.reload()
+    await page.getByRole('button', { name: 'Lịch sử dài', exact: true }).click()
+    await expect(diversity).not.toBeChecked()
+    await page.getByRole('button', { name: 'Hội thoại tiến trình', exact: true }).click()
+    await expect(diversity).toBeChecked()
+    await diversity.click()
+    await expect(diversity).not.toBeChecked()
+    await expect(diversity).toBeEnabled()
+    await send(page)
+    expect((await mock.received(1)).body).toMatchObject({
+      conversation_id: conversationId, diverse_answers: false,
+    })
+    mock.success(1)
+    await expect(page.locator('.answer-content')).toHaveCount(2)
+  } finally {
+    await mock.close()
+  }
+})
 
 for (const width of [1440, 390]) {
   test(`SSE HTTP mock: actual event labels, stable pulse, validated answer and one reveal at ${width}px`, async ({ page }) => {

@@ -168,6 +168,7 @@ def answer_question(
     history: Sequence[HistoryMessage] = (),
     filters: RetrievalFilters | None = None,
     diagnostics: QuestionDiagnostics | None = None,
+    diverse_answers: bool = False,
 ) -> QuestionAnswer:
     notify("query")
     query_result = process_query(question, history)
@@ -197,9 +198,9 @@ def answer_question(
             raise ValueError("Clarification result is missing clarification text")
         result = _clarification(query_result, query_result.clarification)
     elif query_result.external_parts:
-        result = _answer_routed(session, question, query_result, top_k, history, filters, diagnostics)
+        result = _answer_routed(session, question, query_result, top_k, history, filters, diagnostics, diverse_answers)
     else:
-        result = _answer_internal(session, question, query_result, top_k, history, filters, diagnostics)
+        result = _answer_internal(session, question, query_result, top_k, history, filters, diagnostics, diverse_answers)
     notify("validation")
     return result
 
@@ -208,6 +209,7 @@ def _answer_routed(
     session: Session, question: str, plan: QueryProcessingResult, top_k: int,
     history: Sequence[HistoryMessage], filters: RetrievalFilters | None,
     diagnostics: QuestionDiagnostics | None,
+    diverse_answers: bool,
 ) -> QuestionAnswer:
     # Public routing is only allowed for verbatim excerpts of the current turn.
     # An internal reference in a purportedly public-only turn stays inside RAG.
@@ -215,13 +217,13 @@ def _answer_routed(
         _INTERNAL_REFERENCE.search(question) or plan.major_queries or plan.scope != "answer"
     ):
         return _answer_internal(session, question, replace(plan, standalone_query=question, search_query=None),
-                                top_k, history, filters, diagnostics)
+                                top_k, history, filters, diagnostics, diverse_answers)
 
     internal = None
     sections = []
     outcomes = []
     if plan.include_internal:
-        internal = _answer_internal(session, question, plan, top_k, history, filters, diagnostics)
+        internal = _answer_internal(session, question, plan, top_k, history, filters, diagnostics, diverse_answers)
         sections.append(f"**Tài liệu nội bộ VLU**\n\n{internal.answer}")
         if internal.resolution is not None:
             outcomes.append(internal.resolution)
@@ -245,7 +247,7 @@ def _answer_routed(
             resolution = Resolution(Outcome.CLARIFY, ("missing_input",))
         elif part.route == "general":
             label = "Kiến thức chung"
-            answer, resolution = general_answer(excerpt)
+            answer, resolution = general_answer(excerpt, diverse_answers=diverse_answers)
         else:
             grounding, resolution = web_answer(excerpt)
             if grounding is not None:
@@ -263,6 +265,7 @@ def _answer_internal(
     session: Session, question: str, query_result: QueryProcessingResult, top_k: int,
     history: Sequence[HistoryMessage], filters: RetrievalFilters | None,
     diagnostics: QuestionDiagnostics | None,
+    diverse_answers: bool,
 ) -> QuestionAnswer:
     from config import settings
 
@@ -304,6 +307,7 @@ def _answer_internal(
                 top_k=top_k, filters=filters, config=config,
                 diagnostics=diagnostics,
                 answer_language=query_result.answer_language,
+                diverse_answers=diverse_answers,
             )
             sources = _as_sources(documents)
     else:
@@ -313,6 +317,8 @@ def _answer_internal(
         )
         search_query = query_result.search_query or standalone
         pipeline_input = {"question": standalone}
+        if diverse_answers:
+            pipeline_input["diverse_answers"] = True
         if query_result.search_query:
             pipeline_input["search_query"] = search_query
         if query_result.answer_language is not None:

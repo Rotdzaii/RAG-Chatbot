@@ -85,11 +85,13 @@ function App() {
   const [historyError, setHistoryError] = useState<string>()
   const [actionState, setActionState] = useState<ConversationActionState | null>(null)
   const [actionErrors, setActionErrors] = useState<Record<string, string>>({})
+  const [savingDiversity, setSavingDiversity] = useState<string | null>(null)
 
   const mountedRef = useRef(false)
   const conversationsRef = useRef(conversations)
   const activeIdRef = useRef(activeId)
   const requestRef = useRef<PendingRequest | null>(null)
+  const savingDiversityRef = useRef<string | null>(null)
   const historyVersionRef = useRef(0)
   const messageVersionsRef = useRef(new Map<string, number>())
   const nextWorkspaceId = useRef(1)
@@ -295,7 +297,7 @@ function App() {
     retryTurnId?: string,
   ) => {
     const question = text.trim()
-    if (!question || requestRef.current) return
+    if (!question || requestRef.current || savingDiversityRef.current === conversationId) return
     const origin = conversationsRef.current.find((item) => item.id === conversationId)
     if (!origin || origin.messagesStatus === 'loading') return
     preserveComposerFocus.current = !origin.turns.length && document.activeElement === composerInputRef.current
@@ -304,10 +306,13 @@ function App() {
     const previous = retryTurnId ? origin.turns.find(turn => turn.id === retryTurnId) : undefined
     const requestId = previous?.requestId ?? crypto.randomUUID()
     const requestConversationId = previous?.requestId ? previous.requestConversationId : origin.serverId ?? undefined
+    const diverseAnswers = previous?.diverseAnswers ?? origin.diverseAnswers
     const request = { conversationId, turnId, controller: new AbortController() }
     requestRef.current = request
     setPendingRequest(request)
-    const pendingTurn: ChatTurn = { id: turnId, question, status: 'pending', stage: 'sending', requestId, requestConversationId }
+    const pendingTurn: ChatTurn = {
+      id: turnId, question, status: 'pending', stage: 'sending', requestId, requestConversationId, diverseAnswers,
+    }
     setConversations((current) => current.map((item) => {
       if (item.id !== conversationId) return item
       return {
@@ -335,6 +340,7 @@ function App() {
             ...item, turns: item.turns.map(turn => turn.id === turnId && turn.status === 'pending' && turn.stage !== stage ? { ...turn, stage } : turn),
           }))
         },
+        diverseAnswers,
       )
       if (!mountedRef.current) return
       if (activeIdRef.current === conversationId && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) setRevealingTurn({ conversationId, turnId })
@@ -384,6 +390,36 @@ function App() {
       return next
     })
   }, [])
+
+  const changeAnswerDiversity = useCallback(async (conversationId: string, enabled: boolean) => {
+    const conversation = conversationsRef.current.find(item => item.id === conversationId)
+    if (!conversation || savingDiversityRef.current || requestRef.current?.conversationId === conversationId) return
+    clearActionError(conversationId)
+    if (!conversation.serverId) {
+      setConversations(current => current.map(item =>
+        item.id === conversationId ? { ...item, diverseAnswers: enabled } : item,
+      ))
+      return
+    }
+    savingDiversityRef.current = conversationId
+    setSavingDiversity(conversationId)
+    try {
+      const updated = await updateConversation(accessToken, conversation.serverId, { diverse_answers: enabled })
+      if (!mountedRef.current) return
+      setConversations(current => current.map(item =>
+        item.id === conversationId ? applyConversationMetadata(item, updated) : item,
+      ))
+      void fetchHistory(undefined, false)
+    } catch (error) {
+      if (mountedRef.current) setActionErrors(current => ({
+        ...current,
+        [conversationId]: friendlyError(error, 'Không thể lưu chế độ đa dạng. Vui lòng thử lại.'),
+      }))
+    } finally {
+      savingDiversityRef.current = null
+      if (mountedRef.current) setSavingDiversity(null)
+    }
+  }, [accessToken, clearActionError, fetchHistory])
 
   const renameConversation = useCallback(async (conversationId: string, title: string) => {
     const conversation = conversationsRef.current.find((item) => item.id === conversationId)
@@ -500,6 +536,10 @@ function App() {
         onDraftChange={(draft) => updateDraft(activeConversation.id, draft)}
         onSubmit={() => submitActive(activeConversation.draft)}
         onSpeechTranscript={appendTranscript}
+        diverseAnswers={activeConversation.diverseAnswers}
+        onDiverseAnswersChange={enabled => void changeAnswerDiversity(activeConversation.id, enabled)}
+        diversityDisabled={Boolean(savingDiversity || actionState)}
+        submitDisabled={savingDiversity === activeConversation.id}
         helperText={helperText}
         describedBy={describedBy}
       />
@@ -545,7 +585,7 @@ function App() {
             <CurrentConversationToolbar
               conversation={activeConversation}
               isRequestPending={requestPending}
-              isActionPending={Boolean(actionState)}
+              isActionPending={Boolean(actionState || savingDiversity)}
               actionError={actionErrors[activeConversation.id]}
               isReferencePanelOpen={referencePanelOpen}
               referencePanelTriggerRef={referencePanelTriggerRef}

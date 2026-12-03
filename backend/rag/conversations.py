@@ -166,6 +166,7 @@ def update_owned_conversation(
     *,
     title: str | None = None,
     is_pinned: bool | None = None,
+    diverse_answers: bool | None = None,
     updated_at: datetime,
 ) -> Conversation | None:
     values: dict[str, object] = {"updated_at": updated_at}
@@ -173,6 +174,8 @@ def update_owned_conversation(
         values["title"] = title
     if is_pinned is not None:
         values["is_pinned"] = is_pinned
+    if diverse_answers is not None:
+        values["diverse_answers"] = diverse_answers
 
     statement = (
         update(Conversation)

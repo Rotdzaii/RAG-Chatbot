@@ -33,7 +33,7 @@ def ollama_client_kwargs(settings) -> dict:
     return options
 
 
-def ollama_model(name: str) -> ChatOllama:
+def ollama_model(name: str, *, temperature: float = 0) -> ChatOllama:
     from config import settings
 
     return ChatOllama(
@@ -41,7 +41,7 @@ def ollama_model(name: str) -> ChatOllama:
         base_url=getattr(settings, "ollama_base_url", DEFAULT_OLLAMA_URL),
         client_kwargs=ollama_client_kwargs(settings),
         reasoning=getattr(settings, "ollama_think", False),
-        temperature=0,
+        temperature=temperature,
         num_ctx=getattr(settings, "ollama_context_tokens", DEFAULT_OLLAMA_CONTEXT),
         num_predict=1024,
         disable_streaming=True,

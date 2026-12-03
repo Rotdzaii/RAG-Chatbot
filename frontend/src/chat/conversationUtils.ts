@@ -18,6 +18,7 @@ export function createConversation(id: string, draft = ''): Conversation {
     draft,
     turns: [],
     isPinned: false,
+    diverseAnswers: false,
     createdAt: now,
     updatedAt: now,
     messagesStatus: 'new',
@@ -33,6 +34,7 @@ export function createPersistedConversation(item: ConversationApiItem): Conversa
     draft: '',
     turns: [],
     isPinned: item.is_pinned,
+    diverseAnswers: item.diverse_answers ?? false,
     createdAt: parseTimestamp(item.created_at),
     updatedAt: parseTimestamp(item.updated_at),
     messagesStatus: 'unloaded',
@@ -49,6 +51,7 @@ export function applyConversationMetadata(
     title: item.title,
     titleKind: conversation.titleKind === 'custom' ? 'custom' : 'generated',
     isPinned: item.is_pinned,
+    diverseAnswers: item.diverse_answers ?? conversation.diverseAnswers,
     createdAt: parseTimestamp(item.created_at),
     updatedAt: parseTimestamp(item.updated_at),
   }

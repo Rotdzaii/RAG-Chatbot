@@ -36,6 +36,7 @@ from auth import AuthenticatedUser, get_authenticated_user, require_admin  # noq
 from database import Base  # noqa: E402
 from main import app  # noqa: E402
 from rag.models import Chunk, Conversation, Document, Message, SourceFileVersion  # noqa: E402
+from rag.provider_errors import ProviderCallError  # noqa: E402
 from rag.query_contract import QueryProcessingResult  # noqa: E402
 from rag.retrieval import RetrievedChunk  # noqa: E402
 from rag.source_files import store_version  # noqa: E402
@@ -123,8 +124,8 @@ class SourceFileVersionsIntegrationTests(unittest.TestCase):
         self.active_document = UUID(response.json()["document_id"])
         return self.active_document
 
-    def ask(self, conversation_id=None):
-        response = self.client.post("/questions", json={"question": "Question", **({"conversation_id": conversation_id} if conversation_id else {})})
+    def ask(self, conversation_id=None, **options):
+        response = self.client.post("/questions", json={"question": "Question", "conversation_id": conversation_id, **options})
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
@@ -254,9 +255,84 @@ class SourceFileVersionsIntegrationTests(unittest.TestCase):
         objects, requests = self.mock_supabase(public=True)
         response = self.client.post("/documents", files={"file": ("source.txt", b"private", "text/plain")})
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json(), {"detail": "Ingestion is unavailable"})
+        self.assertEqual(response.json(), {"detail": "Source file storage write failed"})
         self.assertEqual(objects, {})
         self.assertEqual(requests, [("GET", "/storage/v1/bucket/rag-source-files")])
+
+    def test_shared_admin_uploads_from_either_client_and_keeps_citation_bytes(self):
+        objects, _ = self.mock_supabase()
+        self.enterContext(patch.multiple(
+            sys.modules["config"].settings, create=True, rag_runtime="staging",
+            rag_staging_storage_write_enabled=True,
+        ))
+        with TestClient(app) as other:
+            for uploader, reader, origin, filename in (
+                (self.client, other, "http://localhost:5173", "local.pdf"),
+                (other, self.client, "https://vlu-assistant.onrender.com", "staging.pdf"),
+            ):
+                with self.subTest(origin=origin):
+                    pdf = create_two_page_pdf(f"Uploaded from {origin}", "Page two")
+                    response = uploader.post("/documents", headers={"Origin": origin},
+                                             files={"file": (filename, pdf, "application/pdf")})
+                    self.assertEqual(response.status_code, 201, response.text)
+                    document_id = response.json()["document_id"]
+                    self.active_document = UUID(document_id)
+                    listing = reader.get("/admin/knowledge-sources", params={"filename": filename})
+                    self.assertEqual(listing.status_code, 200, listing.text)
+                    item, = listing.json()["items"]
+                    self.assertEqual(item["id"], document_id)
+                    self.assertGreater(item["chunk_count"], 0)
+                    source = self.ask()["sources"][0]
+                    self.assertEqual(source["document_id"], document_id)
+                    self.assertEqual(source["page_start"], 1)
+                    version = source["source_file_version_id"]
+                    for path in (f"/source-files/{version}", f"/admin/knowledge-sources/{document_id}/file"):
+                        downloaded = reader.get(path)
+                        self.assertEqual(downloaded.status_code, 200, downloaded.text)
+                        self.assertEqual(sha256(downloaded.content).digest(), sha256(pdf).digest())
+        self.assertEqual(len(objects), 2)
+        self.assertEqual(list(self.storage.iterdir()), [])
+
+    def test_admin_upload_reports_read_only_before_embeddings_and_reports_quota_separately(self):
+        objects, requests = self.mock_supabase()
+        with (
+            patch.multiple(sys.modules["config"].settings, create=True, rag_runtime="staging",
+                           rag_staging_storage_write_enabled=False),
+            patch("rag.ingestion.embed_documents") as embed,
+        ):
+            response = self.client.post("/documents", files={"file": ("source.txt", b"fixture", "text/plain")})
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json(), {"detail": "Source file storage is read-only"})
+            embed.assert_not_called()
+            self.assertEqual(requests, [])
+        failure = ProviderCallError(error_stage="embedding", cause_type="RateLimitError",
+                                    provider_error_kind="rate_limit", provider_status_code=429, elapsed_ms=1)
+        with patch("rag.ingestion.embed_documents", side_effect=failure):
+            response = self.client.post("/documents", files={"file": ("source.txt", b"fixture", "text/plain")})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"detail": "Embedding rate limited"})
+        self.assertEqual(self.client.get("/admin/knowledge-sources").json()["total"], 0)
+        self.assertEqual(objects, {})
+
+    def test_answer_diversity_is_persisted_per_conversation_and_request_replays_are_safe(self):
+        self.upload()
+        request_id = str(uuid4())
+        with patch("rag.langchain_pipeline._get_chat_model",
+                   return_value=GroundedModelStub(lambda _: "Answer [1].")) as model:
+            initial = self.ask(diverse_answers=True, request_id=request_id)
+            conversation_id = initial["conversation_id"]
+            self.assertEqual(self.ask(diverse_answers=True, request_id=request_id), initial)
+            conflict = self.client.post("/questions", json={"question": "Question",
+                                        "request_id": request_id, "diverse_answers": False})
+            self.assertEqual(conflict.status_code, 409)
+            self.assertTrue(self.client.get("/conversations").json()[0]["diverse_answers"])
+            self.ask(conversation_id)
+            updated = self.client.patch(f"/conversations/{conversation_id}", json={"diverse_answers": False})
+            self.assertEqual(updated.status_code, 200, updated.text)
+            self.assertFalse(updated.json()["diverse_answers"])
+            self.ask(conversation_id)
+            self.ask()
+            self.assertEqual([call.args[0] for call in model.call_args_list], [True, True, False, False])
 
     def test_pdf_and_txt_old_citation_still_opens_old_bytes_after_replacement(self):
         cases = (

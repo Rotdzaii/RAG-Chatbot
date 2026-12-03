@@ -5,6 +5,7 @@ export type ChatTurn = {
   question: string
   requestId?: string
   requestConversationId?: string
+  diverseAnswers?: boolean
 } & (
   | { status: 'pending'; stage: QuestionStage | 'sending' }
   | { status: 'complete'; response: QuestionResponse }
@@ -21,6 +22,7 @@ export type Conversation = {
   draft: string
   turns: ChatTurn[]
   isPinned: boolean
+  diverseAnswers: boolean
   createdAt: number
   updatedAt: number
   messagesStatus: ConversationMessagesStatus

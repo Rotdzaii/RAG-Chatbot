@@ -15,8 +15,7 @@ sys.modules.setdefault("config", fake_config)
 
 from rag.chunking import TextChunk
 from rag.extraction import ExtractedContent
-from rag.ingestion import ingest_document
-from rag.ingestion import MAX_URL_CHUNKS
+from rag.ingestion import MAX_URL_CHUNKS, SourceEmbeddingError, ingest_document
 from rag.index_provenance import CHUNKING_PROFILE, current_embedding_profile
 
 
@@ -102,8 +101,9 @@ class IngestDocumentTests(unittest.TestCase):
             ),
             patch("rag.ingestion.embed_documents", return_value=[[0.1, 0.2]]),
         ):
-            with self.assertRaisesRegex(ValueError, "counts must match"):
+            with self.assertRaises(SourceEmbeddingError) as failure:
                 ingest_document(session, "notes.txt", "text/plain", b"source")
+            self.assertIn("counts must match", str(failure.exception.__cause__))
 
         session.add.assert_not_called()
         session.commit.assert_not_called()

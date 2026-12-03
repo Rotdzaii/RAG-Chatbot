@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from google.genai.errors import APIError
 from langchain_google_genai._common import GoogleGenerativeAIError
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from auth import AuthenticatedUser, get_authenticated_user, require_admin
@@ -22,7 +22,7 @@ from rag.conversations import (
     update_owned_conversation,
 )
 from rag.external_answers import GroundedResult
-from rag.ingestion import ingest_document
+from rag.ingestion import ingest_document, ingestion_error_detail
 from rag.ocr import OCRFailed, OCRUnavailable
 from rag.models import Conversation, Message
 from rag.qa import answer_question
@@ -51,6 +51,7 @@ class QuestionRequest(BaseModel):
     conversation_id: UUID | None = None
     filters: RetrievalFilters | None = None
     request_id: UUID | None = None
+    diverse_answers: StrictBool | None = None
 
     @field_validator("question")
     @classmethod
@@ -84,10 +85,12 @@ class QuestionResponse(BaseModel):
 
 
 def question_fingerprint(request: QuestionRequest) -> str:
-    # Preserve fingerprints written before request_id and metadata filters were added.
+    # Preserve fingerprints for legacy clients and distinguish an explicit per-turn choice.
     excluded = {"request_id"}
     if request.filters is None or not request.filters.model_dump(exclude_none=True):
         excluded.add("filters")
+    if request.diverse_answers is None:
+        excluded.add("diverse_answers")
     return sha256(request.model_dump_json(exclude=excluded).encode()).hexdigest()
 
 
@@ -156,26 +159,18 @@ def _answer_question_request(
         except PriorResponseDeleted as error:
             raise HTTPException(status_code=410, detail="Question response was deleted") from error
 
-        if conversation is None:
-            result = answer_question(
-                session,
-                request.question,
-                top_k=request.top_k,
-                **({"filters": request.filters} if request.filters is not None else {}),
-            )
-        else:
-            history = list_recent_owned_messages(
-                session,
-                conversation.id,
-                authenticated_user.id,
-            )
-            result = answer_question(
-                session,
-                request.question,
-                top_k=request.top_k,
-                history=history,
-                **({"filters": request.filters} if request.filters is not None else {}),
-            )
+        diverse_answers = request.diverse_answers
+        if diverse_answers is None and conversation is not None:
+            diverse_answers = getattr(conversation, "diverse_answers", False)
+        result = answer_question(
+            session,
+            request.question,
+            top_k=request.top_k,
+            **({"history": list_recent_owned_messages(session, conversation.id, authenticated_user.id)}
+               if conversation is not None else {}),
+            **({"filters": request.filters} if request.filters is not None else {}),
+            **({"diverse_answers": True} if diverse_answers else {}),
+        )
         notify("validation")
         sources = [
             QuestionSource(
@@ -206,6 +201,7 @@ def _answer_question_request(
                 user_id=authenticated_user.id,
                 title=create_title_from_question(request.question),
                 is_pinned=False,
+                diverse_answers=bool(diverse_answers),
                 created_at=user_message_time,
                 updated_at=assistant_message_time,
             )
@@ -341,7 +337,9 @@ def upload_document(
         raise HTTPException(status_code=400, detail=str(error)) from error
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Database unavailable") from error
-    except (GoogleGenerativeAIError, RuntimeError, OSError) as error:
-        raise HTTPException(status_code=503, detail="Ingestion is unavailable") from error
+    except (APIError, GoogleGenerativeAIError, RuntimeError, OSError) as error:
+        raise HTTPException(
+            status_code=503, detail=ingestion_error_detail(error) or "Ingestion is unavailable",
+        ) from error
     finally:
         session.close()

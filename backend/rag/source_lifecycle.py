@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from rag.index_provenance import current_chunking_profile, current_embedding_profile
 from rag.ingestion import _build_chunk, _prepare_chunks
 from rag.models import Chunk, Document, SourceFileVersion
-from rag.source_files import cleanup_version, store_version
+from rag.source_files import check_source_file_write, cleanup_version, store_source_file
 
 
 class SourceNotFound(Exception):
@@ -103,7 +103,8 @@ def replace_source(
                         id=uuid4(), document_id=source_id, mime_type=mime_type,
                         content_hash=digest, byte_size=len(content),
                     )
-                    store_version(stored_version.id, mime_type, content)
+                    check_source_file_write()
+                    store_source_file(stored_version.id, mime_type, content)
                     stored = True
                     session.add(stored_version)
                     session.execute(
@@ -128,6 +129,8 @@ def replace_source(
 
         # Do not hold a database row lock while extraction or embedding runs.
         session.rollback()
+        if source_type == "file":
+            check_source_file_write()
         chunks, page_spans, embeddings = _prepare_chunks(
             content, mime_type, is_url=source_type == "url"
         )
@@ -160,7 +163,7 @@ def replace_source(
                 id=uuid4(), document_id=source_id, mime_type=mime_type,
                 content_hash=digest, byte_size=len(content),
             )
-            store_version(stored_version.id, mime_type, content)
+            store_source_file(stored_version.id, mime_type, content)
             stored = True
             session.add(stored_version)
 

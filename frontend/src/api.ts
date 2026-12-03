@@ -41,6 +41,7 @@ export type ConversationApiItem = {
   id: string
   title: string
   is_pinned: boolean
+  diverse_answers?: boolean
   created_at: string
   updated_at: string
 }
@@ -57,6 +58,7 @@ export type ConversationMessageApiItem = {
 export type ConversationPatch = {
   title?: string
   is_pinned?: boolean
+  diverse_answers?: boolean
 }
 
 export type ApiErrorKind = 'validation' | 'not-found' | 'server' | 'request'
@@ -240,10 +242,14 @@ export async function askQuestionWithProgress(
   question: string, accessToken: string | undefined, requestId: string,
   conversationId: string | undefined, signal: AbortSignal,
   onProgress: (stage: QuestionStage) => void,
+  diverseAnswers: boolean,
 ): Promise<QuestionResponse> {
   const response = await authorizedRequest('/questions/stream', accessToken, {
     method: 'POST', signal, headers: { Accept: 'text/event-stream' },
-    body: JSON.stringify({ question, top_k: 5, request_id: requestId, ...(conversationId ? { conversation_id: conversationId } : {}) }),
+    body: JSON.stringify({
+      question, top_k: 5, request_id: requestId, diverse_answers: diverseAnswers,
+      ...(conversationId ? { conversation_id: conversationId } : {}),
+    }),
   })
   if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new ApiNetworkError()
   const reader = response.body.getReader()

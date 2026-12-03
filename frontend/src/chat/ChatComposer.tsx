@@ -13,6 +13,10 @@ type ChatComposerProps = {
   describedBy?: string
   submitLabel?: string
   onSpeechTranscript: (conversationId: string, transcript: string) => void
+  diverseAnswers?: boolean
+  onDiverseAnswersChange?: (enabled: boolean) => void
+  diversityDisabled?: boolean
+  submitDisabled?: boolean
 }
 
 export function ChatComposer({
@@ -26,6 +30,10 @@ export function ChatComposer({
   describedBy,
   submitLabel,
   onSpeechTranscript,
+  diverseAnswers = false,
+  onDiverseAnswersChange,
+  diversityDisabled,
+  submitDisabled,
 }: ChatComposerProps) {
   const visibleHelperText = helperText === undefined
     ? (isPending ? 'Đang chờ câu trả lời…' : 'Enter để gửi · Shift + Enter để xuống dòng')
@@ -48,7 +56,7 @@ export function ChatComposer({
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault()
       speech.cancelRecognition()
-      onSubmit()
+      if (!submitDisabled) onSubmit()
     }
   }
 
@@ -57,7 +65,7 @@ export function ChatComposer({
       <form className="composer" aria-label="Đặt câu hỏi" onSubmit={(event) => {
         event.preventDefault()
         speech.cancelRecognition()
-        onSubmit()
+        if (!submitDisabled) onSubmit()
       }}>
         <label className="visually-hidden" htmlFor="question">Câu hỏi của bạn</label>
         <textarea
@@ -93,13 +101,25 @@ export function ChatComposer({
             </svg>
           )}
         </button>
-        <button type="submit" className={submitLabel ? 'send-button send-button--labeled' : 'send-button'} aria-label={submitLabel ?? 'Gửi câu hỏi'} disabled={isPending || !draft.trim()}>
+        <button type="submit" className={submitLabel ? 'send-button send-button--labeled' : 'send-button'} aria-label={submitLabel ?? 'Gửi câu hỏi'} disabled={isPending || submitDisabled || !draft.trim()}>
           {submitLabel && <span>{submitLabel}</span>}
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
             <path d="M10 15V5m-4 4 4-4 4 4" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
       </form>
+      {onDiverseAnswersChange && (
+        <label className="composer-diversity">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={diverseAnswers}
+            disabled={isPending || diversityDisabled}
+            onChange={event => onDiverseAnswersChange(event.target.checked)}
+          />
+          Đa dạng câu trả lời
+        </label>
+      )}
       {speech.message && (
         <p
           className={speech.hasError ? 'speech-recognition-status speech-recognition-status--error' : 'speech-recognition-status'}

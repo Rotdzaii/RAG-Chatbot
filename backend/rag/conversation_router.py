@@ -3,7 +3,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, StrictBool, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from auth import AuthenticatedUser, get_authenticated_user
@@ -44,6 +44,7 @@ class ConversationUpdate(BaseModel):
 
     title: str | None = None
     is_pinned: bool | None = None
+    diverse_answers: StrictBool | None = None
 
     @field_validator("title")
     @classmethod
@@ -52,11 +53,11 @@ class ConversationUpdate(BaseModel):
             raise ValueError("Title must not be null")
         return _validate_title(value)
 
-    @field_validator("is_pinned")
+    @field_validator("is_pinned", "diverse_answers")
     @classmethod
-    def validate_is_pinned(cls, value: bool | None) -> bool:
+    def validate_flag(cls, value: bool | None) -> bool:
         if value is None:
-            raise ValueError("is_pinned must not be null")
+            raise ValueError("Expected a boolean")
         return value
 
     @model_validator(mode="after")
@@ -72,6 +73,7 @@ class ConversationItem(BaseModel):
     id: UUID
     title: str
     is_pinned: bool
+    diverse_answers: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -124,6 +126,7 @@ def create_conversation(
         user_id=authenticated_user.id,
         title=request.title,
         is_pinned=False,
+        diverse_answers=False,
         created_at=now,
         updated_at=now,
     )
@@ -152,6 +155,7 @@ def patch_conversation(
             authenticated_user.id,
             title=request.title,
             is_pinned=request.is_pinned,
+            diverse_answers=request.diverse_answers,
             updated_at=datetime.now(timezone.utc),
         )
         if conversation is None:

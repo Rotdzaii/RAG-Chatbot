@@ -68,7 +68,7 @@ class LangChainPipelineTests(unittest.TestCase):
         retrieve.assert_called_once_with(
             session, "What are the requirements?", top_k=2
         )
-        get_model.assert_called_once_with()
+        get_model.assert_called_once_with(False)
         self.assertEqual(result["answer"], "Grounded answer [1] [2]")
         self.assertEqual(
             [document.page_content for document in result["documents"]],

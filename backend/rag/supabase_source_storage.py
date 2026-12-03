@@ -76,6 +76,12 @@ class SupabaseSourceStorage:
             response.read()
 
 
+def supabase_source_writes_allowed() -> bool:
+    return getattr(settings, "rag_runtime", "local") != "staging" or getattr(
+        settings, "rag_staging_storage_write_enabled", False,
+    )
+
+
 @cache
 def get_supabase_source_storage() -> SupabaseSourceStorage:
     secret = settings.supabase_storage_secret_key
@@ -98,8 +104,7 @@ def get_supabase_source_storage() -> SupabaseSourceStorage:
     )
     storage = SupabaseSourceStorage(
         client, settings.rag_source_file_bucket,
-        allow_writes=getattr(settings, "rag_runtime", "local") != "staging"
-        or getattr(settings, "rag_staging_storage_write_enabled", False),
+        allow_writes=supabase_source_writes_allowed(),
     )
     try:
         storage.verify_private_bucket()

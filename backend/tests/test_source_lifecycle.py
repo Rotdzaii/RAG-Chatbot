@@ -111,7 +111,7 @@ class SourceLifecycleTests(unittest.TestCase):
             patch("rag.ingestion.chunk_text_with_offsets", return_value=[TextChunk("new text", 0, 8)]),
             patch("rag.ingestion.embed_documents", side_effect=RuntimeError("provider failed")),
         ):
-            with self.assertRaisesRegex(RuntimeError, "provider failed"):
+            with self.assertRaisesRegex(RuntimeError, "Could not create the document embeddings"):
                 replace_source(session, doc.id, source_type="file", filename="new.txt",
                                mime_type="text/plain", content=b"new bytes")
         session.execute.assert_not_called()

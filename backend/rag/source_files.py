@@ -9,7 +9,7 @@ from typing import Literal
 from uuid import UUID
 
 from config import settings
-from rag.supabase_source_storage import get_supabase_source_storage
+from rag.supabase_source_storage import get_supabase_source_storage, supabase_source_writes_allowed
 
 
 _SUFFIXES = {"application/pdf": ".pdf", "text/plain": ".txt"}
@@ -18,8 +18,34 @@ _Storage = Literal["local", "supabase"]
 logger = logging.getLogger(__name__)
 
 
+class SourceFileWriteError(OSError):
+    pass
+
+
+class SourceFileWritesDisabled(SourceFileWriteError):
+    pass
+
+
 def _uses_supabase(storage: _Storage | None = None) -> bool:
     return (storage or getattr(settings, "rag_source_file_storage", "local")) == "supabase"
+
+
+def check_source_file_write() -> None:
+    if not _uses_supabase():
+        return
+    if not supabase_source_writes_allowed():
+        raise SourceFileWritesDisabled
+    try:
+        get_supabase_source_storage()
+    except OSError as error:
+        raise SourceFileWriteError from error
+
+
+def store_source_file(version_id: UUID, mime_type: str, content: bytes) -> None:
+    try:
+        store_version(version_id, mime_type, content)
+    except OSError as error:
+        raise SourceFileWriteError from error
 
 
 def _file_key(version_id: UUID, mime_type: str) -> str:

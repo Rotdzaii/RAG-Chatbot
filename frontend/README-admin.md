@@ -42,6 +42,7 @@ Các API được nối:
 - `GET /admin/knowledge-sources`: trả `{ items, total, limit, offset }`, lọc loại file/URL,
   `is_active`, `category` và `audience`.
 - `GET /admin/knowledge-sources/{id}`: thông tin chi tiết nguồn.
+- `GET /admin/knowledge-sources/{id}/file`: tải PDF/TXT gốc của bản hiện tại.
 - `POST /documents`: thêm PDF/TXT, multipart field `file` và metadata tùy chọn,
   có Bearer token; trình duyệt tự đặt multipart boundary.
 - `POST /admin/knowledge-sources/url`: JSON `{ url, category?, audience? }`.
@@ -57,10 +58,9 @@ thêm `status: "updated" | "unchanged"`. Xóa thành công trả 204, không đ�
 Sửa metadata trả `{ id, category, audience, updated_at }`. Các request quản trị
 đều có Bearer token và yêu cầu quyền admin.
 
-Menu URL có “Mở URL gốc”. Menu file không có “Mở bản gốc”: backend đã merge
-chưa có `/admin/knowledge-sources/{id}/original` và danh sách không trả ID phiên
-bản file. Luồng mở file từ citation vẫn dùng `/source-files/{version_id}` như
-trước; không lấy ID tài liệu thay cho ID phiên bản.
+Menu URL có “Mở URL gốc”. Nút tải tệp trong Admin dùng ID tài liệu và lấy
+bản hiện tại. Citation mở tệp gốc theo đúng ID phiên bản qua
+`/source-files/{version_id}`.
 
 Trong Thêm nguồn, mục Thông tin bổ sung có “Phân loại” (`category`) và “Đối tượng” (`audience`).
 Đây là nhãn tự do, không mặc định đại diện cho ngành học hoặc khóa sinh viên.
@@ -76,6 +76,22 @@ giai đoạn từ backend; UI hiển thị trạng thái đang chờ và kết q
 bộ. URL chỉ được cập nhật khi admin chủ động chọn Cập nhật URL; không còn checker
 hoặc thông báo thay đổi nội dung. Không tự retry thao tác ghi khi
 có lỗi; nên tải lại danh sách trước khi gửi lại nếu không rõ kết quả request.
+
+## Dùng chung kho tài liệu với staging
+
+Admin trên máy và Admin trên Render dùng chung danh sách, chỉ mục và PDF khi
+cả hai gọi cùng API staging. Tạo `frontend/.env.staging.local` từ
+`frontend/.env.example`, đặt `VITE_API_BASE_URL=https://rag-chatbot-9t8s.onrender.com`
+và điền URL cùng publishable key của project Supabase Auth trên staging.
+Chạy `npm run dev -- --mode staging --port 5173 --strictPort` từ `frontend`.
+Trang Admin dùng chung API staging với các trang khác trong phiên Vite này.
+
+Hai giao diện đọc cùng bản ghi sau khi bấm **Tải lại danh sách**. Để kiểm cả
+hai chiều, đăng mỗi nơi một PDF thử rồi kiểm ID tài liệu, số chunk, trang
+trích dẫn và SHA-256 của PDF tải xuống ở giao diện kia. Lỗi tải lên phân
+biệt giới hạn embedding, kho chỉ đọc, lỗi lưu tệp và lỗi cơ sở dữ liệu.
+Kho thử dùng chung cần quyền ghi và một chỉ mục tương thích với model
+embedding của backend đang phục vụ. Xem [cấu hình OpenRouter trên Render](../docs/openrouter-setup.md).
 
 ## Kiểm tra bằng fixture
 

@@ -139,13 +139,15 @@ class ChatModelConfigTests(unittest.TestCase):
             self.assertEqual(current_embedding_profile(), OPENROUTER_EMBEDDING_PROFILE)
             self.assertEqual(embed_documents(["PDF text"])[0], [1.0] + [0.0] * 767)
             self.assertEqual(embed_query("Query text"), [1.0] + [0.0] * 767)
-            result = answer_question(Mock(spec=Session), "Học kỳ nào?")
-        self.assertEqual(result.answer, "Học kỳ 6 [1].")
-        self.assertEqual(result.sources[0].chunk_id, chunk.chunk_id)
+            for diverse_answers in (False, True):
+                result = answer_question(Mock(spec=Session), "Học kỳ nào?", diverse_answers=diverse_answers)
+                self.assertEqual(result.answer, "Học kỳ 6 [1].")
+                self.assertEqual(result.sources[0].chunk_id, chunk.chunk_id)
         self.assertEqual([path for path, _ in calls],
-                         ["/api/v1/embeddings"]*2 + ["/api/v1/chat/completions"]*2)
+                         ["/api/v1/embeddings"]*2 + ["/api/v1/chat/completions"]*4)
         self.assertEqual([body["model"] for _, body in calls],
-                         ["openai/text-embedding-3-small"]*2 + ["openai/gpt-4.1-mini"]*2)
+                         ["openai/text-embedding-3-small"]*2 + ["openai/gpt-4.1-mini"]*4)
+        self.assertEqual([body["temperature"] for _, body in calls[2:]], [0, 0, 0, 0.5])
 
     def assert_chat_uses(self, settings, query_model, generation_model):
         config = ModuleType("config")

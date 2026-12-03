@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from rag.citations import cited_source_indices
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
-from rag.chat_models import chat_model
+from rag.chat_models import chat_model, generation_temperature
 from rag.ollama_models import DEFAULT_LLM_MODEL
 from rag.provider_errors import MODEL_CALL_ERRORS, log_provider_failure, wrap_provider_error
 from rag.progress import notify
@@ -60,10 +60,13 @@ def no_context_message(language: str | None) -> str:
     }.get(language, NO_CONTEXT_MESSAGE)
 
 
-def _get_chat_model() -> BaseChatModel:
+def _get_chat_model(diverse_answers: bool = False) -> BaseChatModel:
     from config import settings
 
-    return chat_model(getattr(settings, "rag_generation_model", MODEL))
+    return chat_model(
+        getattr(settings, "rag_generation_model", MODEL),
+        temperature=generation_temperature(diverse_answers),
+    )
 
 
 def format_documents(
@@ -144,20 +147,22 @@ def _prompt_and_generate(model: Runnable, prompt: ChatPromptTemplate = ANSWER_PR
     )
 
 
-def grounded_comparison_chain() -> Runnable:
-    return _prompt_and_generate(_get_chat_model().with_structured_output(ComparisonColumn, method="json_schema"))
+def grounded_comparison_chain(*, diverse_answers: bool = False) -> Runnable:
+    model = _get_chat_model(diverse_answers)
+    return _prompt_and_generate(model.with_structured_output(ComparisonColumn, method="json_schema"))
 
 
 def grounded_answer_chain(
-    *, prompt: ChatPromptTemplate = ANSWER_PROMPT,
+    *, prompt: ChatPromptTemplate = ANSWER_PROMPT, diverse_answers: bool = False,
 ) -> Runnable[dict[str, Any], GroundedAnswer]:
     def validate(response: GroundedAnswer) -> GroundedAnswer:
         if response.outcome == "insufficient_evidence":
             return response.model_copy(update={"answer": NO_CONTEXT_MESSAGE})
         return response.model_copy(update={"answer": _require_answer(response.answer)})
 
+    model = _get_chat_model(diverse_answers)
     return (
-        _prompt_and_generate(_get_chat_model().with_structured_output(GroundedAnswer, method="json_schema"), prompt)
+        _prompt_and_generate(model.with_structured_output(GroundedAnswer, method="json_schema"), prompt)
         | RunnableLambda(validate, name="parse_model_answer").with_config(tags=["rag", "generation"])
     ).with_config(run_name="generate_grounded_answer", tags=["rag", "generation"])
 
@@ -167,11 +172,13 @@ def _retry_missing_citations(state: dict[str, Any]) -> GroundedAnswer | Runnable
     if response.outcome != "insufficient_evidence" and not cited_source_indices(
         response.answer, len(state["documents"]),
     ):
-        return grounded_answer_chain(prompt=CITATION_RETRY_PROMPT)
+        return grounded_answer_chain(
+            prompt=CITATION_RETRY_PROMPT, diverse_answers=state.get("diverse_answers", False),
+        )
     return response
 
 
-def _generation_chain(_: dict[str, Any]) -> Runnable[dict[str, Any], GroundedAnswer]:
+def _generation_chain(state: dict[str, Any]) -> Runnable[dict[str, Any], GroundedAnswer]:
     return (
         RunnablePassthrough.assign(
             context=RunnableLambda(
@@ -179,7 +186,9 @@ def _generation_chain(_: dict[str, Any]) -> Runnable[dict[str, Any], GroundedAns
                 name="format_numbered_context",
             )
         )
-        | RunnablePassthrough.assign(first_answer=grounded_answer_chain())
+        | RunnablePassthrough.assign(
+            first_answer=grounded_answer_chain(diverse_answers=state.get("diverse_answers", False)),
+        )
         | RunnableLambda(_retry_missing_citations, name="retry_missing_citations")
     )
 

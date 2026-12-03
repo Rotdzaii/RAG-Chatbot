@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     rag_trace_enabled: bool = False
     rag_query_model: str = DEFAULT_LLM_MODEL
     rag_generation_model: str = DEFAULT_LLM_MODEL
+    rag_generation_temperature: float = Field(default=0, ge=0, lt=2)
+    rag_diverse_generation_temperature: float = Field(default=0.5, gt=0, le=2)
     ollama_base_url: str = DEFAULT_OLLAMA_URL
     ollama_access_client_id: SecretStr | None = None
     ollama_access_client_secret: SecretStr | None = None
@@ -54,6 +56,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def configure_runtime(self) -> "Settings":
+        if self.rag_diverse_generation_temperature <= self.rag_generation_temperature:
+            raise ValueError("RAG_DIVERSE_GENERATION_TEMPERATURE must exceed RAG_GENERATION_TEMPERATURE")
         staging = self.rag_runtime == "staging"
         staging_database = self.rag_staging_database_url
         if staging and not staging_database:

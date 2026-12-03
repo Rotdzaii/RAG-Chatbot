@@ -111,7 +111,7 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertEqual(general["sources"], [])
         messages = self.sdk.call_args.args[0]
         self.assertEqual(messages[-1], ("human", question))
-        self.model_factory.assert_called_once_with("qwen3.5:4b")
+        self.model_factory.assert_called_once_with("qwen3.5:4b", temperature=0)
         self.model_factory.return_value.with_structured_output.assert_called_once_with(
             GeneralAnswer, method="json_schema",
         )

@@ -1,6 +1,9 @@
+import logging
 from hashlib import sha256
 from uuid import uuid4
 
+from google.genai.errors import APIError
+from langchain_google_genai._common import GoogleGenerativeAIError
 from sqlalchemy.orm import Session
 
 from rag.chunking import TextChunk, chunk_text_with_offsets
@@ -8,11 +11,35 @@ from rag.embeddings import embed_documents
 from rag.extraction import PageSpan, extract_content
 from rag.index_provenance import OLLAMA_PDF_CHUNKING_PROFILE, current_chunking_profile, current_embedding_profile
 from rag.models import Chunk, Document, SourceFileVersion
-from rag.source_files import cleanup_version, store_version
+from rag.provider_errors import MODEL_CALL_ERRORS, ProviderCallError, provider_error_kind, provider_status_code
+from rag.source_files import (
+    SourceFileWriteError, SourceFileWritesDisabled, check_source_file_write, cleanup_version, store_source_file,
+)
 from rag.source_metadata import normalize_metadata
 
 
 MAX_URL_CHUNKS = 50
+logger = logging.getLogger("uvicorn.error")
+
+
+class SourceEmbeddingError(RuntimeError):
+    pass
+
+
+def ingestion_error_detail(error: Exception) -> str | None:
+    cause = error.__cause__ or error
+    if isinstance(error, (SourceEmbeddingError, ProviderCallError, APIError, GoogleGenerativeAIError)):
+        kind = provider_error_kind(cause)
+        logger.warning("[RAG] ingestion stage=embedding exception=%s kind=%s status=%s",
+                       type(cause).__name__, kind, provider_status_code(cause))
+        return "Embedding rate limited" if kind == "rate_limit" else "Embedding unavailable"
+    if isinstance(error, SourceFileWritesDisabled):
+        logger.warning("[RAG] ingestion stage=storage reason=writes_disabled")
+        return "Source file storage is read-only"
+    if isinstance(error, SourceFileWriteError):
+        logger.warning("[RAG] ingestion stage=storage exception=%s", type(cause).__name__)
+        return "Source file storage write failed"
+    return None
 
 
 def _chunk_page_range(
@@ -59,9 +86,12 @@ def _prepare_chunks(
         chunks = chunk_text_with_offsets(extracted.text)
     if is_url and len(chunks) > MAX_URL_CHUNKS:
         raise ValueError("URL source exceeds 50 chunks")
-    embeddings = embed_documents([chunk.content for chunk in chunks])
-    if len(embeddings) != len(chunks):
-        raise ValueError("Chunk and embedding counts must match")
+    try:
+        embeddings = embed_documents([chunk.content for chunk in chunks])
+        if len(embeddings) != len(chunks):
+            raise ValueError("Chunk and embedding counts must match")
+    except (*MODEL_CALL_ERRORS, APIError, GoogleGenerativeAIError, RuntimeError, ValueError) as error:
+        raise SourceEmbeddingError("Could not create the document embeddings") from error
     return chunks, extracted.page_spans, embeddings
 
 
@@ -80,6 +110,8 @@ def ingest_document(
 
     category = normalize_metadata(category)
     audience = normalize_metadata(audience)
+    if source_url is None:
+        check_source_file_write()
     chunks, page_spans, embeddings = _prepare_chunks(
         content, mime_type, is_url=source_url is not None
     )
@@ -120,7 +152,7 @@ def ingest_document(
     stored = False
     try:
         if file_version is not None:
-            store_version(file_version.id, mime_type, content)
+            store_source_file(file_version.id, mime_type, content)
             stored = True
         session.add(document)
         session.commit()

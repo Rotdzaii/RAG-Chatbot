@@ -6,7 +6,7 @@ DEFAULT_OPENROUTER_CHAT_MODEL = "openai/gpt-4.1-mini"
 OPENROUTER_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 
 
-def openrouter_chat_model(name: str) -> ChatOpenAI:
+def openrouter_chat_model(name: str, *, temperature: float = 0) -> ChatOpenAI:
     from config import settings
 
     return ChatOpenAI(
@@ -15,7 +15,7 @@ def openrouter_chat_model(name: str) -> ChatOpenAI:
         api_key=settings.openrouter_api_key,
         timeout=settings.openrouter_timeout_seconds,
         max_retries=0,
-        temperature=0,
+        temperature=temperature,
         use_responses_api=False,
         extra_body={"max_tokens": 1024, "provider": {"require_parameters": True}},
     )

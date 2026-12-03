@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from rag.citations import cited_source_indices
-from rag.chat_models import chat_model
+from rag.chat_models import chat_model, generation_temperature
 from rag.ollama_models import DEFAULT_LLM_MODEL
 from rag.progress import notify
 from rag.provider_errors import MODEL_CALL_ERRORS, log_provider_failure
@@ -40,12 +40,15 @@ class GeneralAnswer(BaseModel):
     answer: str
 
 
-def general_answer(question: str) -> tuple[str, Resolution]:
+def general_answer(question: str, *, diverse_answers: bool = False) -> tuple[str, Resolution]:
     from config import settings
 
     notify("generation")
     try:
-        model = chat_model(getattr(settings, "rag_generation_model", DEFAULT_LLM_MODEL))
+        model = chat_model(
+            getattr(settings, "rag_generation_model", DEFAULT_LLM_MODEL),
+            temperature=generation_temperature(diverse_answers),
+        )
         structured = model.with_structured_output(GeneralAnswer, method="json_schema")
         mark_executed("general")
         result = structured.invoke([("system", _GENERAL_INSTRUCTION), ("human", question)])

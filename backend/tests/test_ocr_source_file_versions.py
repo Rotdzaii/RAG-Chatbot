@@ -45,7 +45,7 @@ class OCRSourceFileVersionsTests(unittest.TestCase):
         session = Mock()
         with patch("rag.ocr._run", side_effect=OCRFailed("failed")), patch(
             "rag.ingestion.embed_documents",
-        ) as embed, patch("rag.ingestion.store_version") as store:
+        ) as embed, patch("rag.ingestion.store_source_file") as store:
             with self.assertRaises(OCRFailed):
                 ingest_document(session, "scan.pdf", "application/pdf", scanned_pdf())
         embed.assert_not_called()
