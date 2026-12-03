@@ -1,6 +1,6 @@
 import logging
 from hashlib import sha256
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from google.genai.errors import APIError
 from langchain_google_genai._common import GoogleGenerativeAIError
@@ -13,7 +13,8 @@ from rag.index_provenance import OLLAMA_PDF_CHUNKING_PROFILE, current_chunking_p
 from rag.models import Chunk, Document, SourceFileVersion
 from rag.provider_errors import MODEL_CALL_ERRORS, ProviderCallError, provider_error_kind, provider_status_code
 from rag.source_files import (
-    SourceFileWriteError, SourceFileWritesDisabled, check_source_file_write, cleanup_version, store_source_file,
+    SourceFileWriteError, SourceFileWritesDisabled, check_source_file_write, cleanup_version,
+    make_supabase_object_key, store_source_file,
 )
 from rag.source_metadata import normalize_metadata
 
@@ -95,6 +96,21 @@ def _prepare_chunks(
     return chunks, extracted.page_spans, embeddings
 
 
+def create_source_file_version(
+    filename: str, mime_type: str, content_hash: str, byte_size: int,
+    *, document_id: UUID | None = None,
+) -> SourceFileVersion:
+    version_id = uuid4()
+    return SourceFileVersion(
+        id=version_id,
+        document_id=document_id,
+        mime_type=mime_type,
+        content_hash=content_hash,
+        byte_size=byte_size,
+        storage_object_key=make_supabase_object_key(filename, version_id, mime_type),
+    )
+
+
 def ingest_document(
     session: Session,
     filename: str,
@@ -118,10 +134,8 @@ def ingest_document(
 
     digest = sha256(content).hexdigest()
     file_version = (
-        SourceFileVersion(
-            id=uuid4(), mime_type=mime_type, content_hash=digest,
-            byte_size=len(content),
-        ) if source_url is None else None
+        create_source_file_version(filename, mime_type, digest, len(content))
+        if source_url is None else None
     )
     document = Document(
         filename=filename,
@@ -152,14 +166,14 @@ def ingest_document(
     stored = False
     try:
         if file_version is not None:
-            store_source_file(file_version.id, mime_type, content)
+            store_source_file(file_version.id, mime_type, content, object_key=file_version.storage_object_key)
             stored = True
         session.add(document)
         session.commit()
     except Exception:
         session.rollback()
         if stored and file_version is not None:
-            cleanup_version(file_version.id, mime_type)
+            cleanup_version(file_version.id, mime_type, object_key=file_version.storage_object_key)
         raise
 
     return document

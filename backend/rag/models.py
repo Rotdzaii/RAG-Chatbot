@@ -94,6 +94,7 @@ class SourceFileVersion(Base):
     mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    storage_object_key: Mapped[str | None] = mapped_column(String(138), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False,
     )

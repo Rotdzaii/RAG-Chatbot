@@ -39,7 +39,7 @@ from rag.models import Chunk, Conversation, Document, Message, SourceFileVersion
 from rag.provider_errors import ProviderCallError  # noqa: E402
 from rag.query_contract import QueryProcessingResult  # noqa: E402
 from rag.retrieval import RetrievedChunk  # noqa: E402
-from rag.source_files import store_version  # noqa: E402
+from rag.source_files import make_supabase_object_key, read_version, store_version  # noqa: E402
 from rag.supabase_source_storage import get_supabase_source_storage  # noqa: E402
 from test_extraction import create_two_page_pdf  # noqa: E402
 
@@ -178,7 +178,8 @@ class SourceFileVersionsIntegrationTests(unittest.TestCase):
         objects, requests = self.mock_supabase()
         original = create_two_page_pdf("Original page", "Old last")
         updated = create_two_page_pdf("Replacement page", "New last")
-        document_id = self.upload(original, "application/pdf", "source.pdf")
+        with patch("rag.ingestion.make_supabase_object_key", return_value=None):
+            document_id = self.upload(original, "application/pdf", "source.pdf")
         answer = self.ask()
         old_version = answer["sources"][0]["source_file_version_id"]
         original_key = f"{UUID(old_version).hex}.pdf"
@@ -190,11 +191,12 @@ class SourceFileVersionsIntegrationTests(unittest.TestCase):
             failed = self.client.put(path, files={"file": ("revised.pdf", updated, "application/pdf")})
         self.assertEqual(failed.status_code, 503)
         self.assertEqual(objects, {original_key: original})
-        replaced = self.client.put(path, files={"file": ("revised.pdf", updated, "application/pdf")})
+        replaced = self.client.put(path, files={"file": ("Bản cập nhật.pdf", updated, "application/pdf")})
         self.assertEqual(replaced.status_code, 200, replaced.text)
         followup = self.ask(answer["conversation_id"])
         new_version = followup["sources"][0]["source_file_version_id"]
         self.assertNotEqual(old_version, new_version)
+        self.assertEqual(objects, {original_key: original, f"ban-cap-nhat--{UUID(new_version).hex}.pdf": updated})
 
         get_supabase_source_storage.cache_clear()
         with TestClient(app) as client:
@@ -251,6 +253,32 @@ class SourceFileVersionsIntegrationTests(unittest.TestCase):
         self.assertEqual(objects[key], b"x" * len(content))
         self.assertEqual((self.storage / key).read_bytes(), content)
 
+    def test_copy_to_supabase_preserves_named_key_and_rejects_invalid_paths(self):
+        objects, requests = self.mock_supabase()
+        script = Path(__file__).resolve().parents[2] / "scripts/migrate_source_files.py"
+        migrate_version = runpy.run_path(str(script))["migrate_version"]
+        content = b"source text"
+        version_id = uuid4()
+        key = make_supabase_object_key("folder\\Đề cương — K32.TXT", version_id, "text/plain")
+        self.assertEqual(key, f"de-cuong-k32--{version_id.hex}.txt")
+        version = SourceFileVersion(
+            id=version_id, mime_type="text/plain", content_hash=sha256(content).hexdigest(),
+            byte_size=len(content), storage_object_key=key,
+        )
+        store_version(version.id, version.mime_type, content, storage="local", object_key=key)
+        self.assertEqual(migrate_version(version, apply=False), "ready")
+        self.assertEqual(migrate_version(version, apply=True), "copied_and_verified")
+        self.assertEqual(migrate_version(version, apply=True), "already_verified")
+        self.assertEqual(objects, {key: content})
+        self.assertEqual((self.storage / f"{version_id.hex}.txt").read_bytes(), content)
+
+        count = len(requests)
+        for invalid_key in (f"folder/{key}", f"de-cuong--{uuid4().hex}.txt", key.removesuffix(".txt") + ".pdf"):
+            with self.subTest(object_key=invalid_key), self.assertRaisesRegex(OSError, "Invalid object key"):
+                read_version(version.id, version.mime_type, version.content_hash,
+                             version.byte_size, object_key=invalid_key)
+        self.assertEqual(len(requests), count)
+
     def test_supabase_public_bucket_is_rejected_before_upload(self):
         objects, requests = self.mock_supabase(public=True)
         response = self.client.post("/documents", files={"file": ("source.txt", b"private", "text/plain")})
@@ -266,9 +294,9 @@ class SourceFileVersionsIntegrationTests(unittest.TestCase):
             rag_staging_storage_write_enabled=True,
         ))
         with TestClient(app) as other:
-            for uploader, reader, origin, filename in (
-                (self.client, other, "http://localhost:5173", "local.pdf"),
-                (other, self.client, "https://vlu-assistant.onrender.com", "staging.pdf"),
+            for uploader, reader, origin, filename, slug in (
+                (self.client, other, "http://localhost:5173", "Chương trình đào tạo K32.pdf", "chuong-trinh-dao-tao-k32"),
+                (other, self.client, "https://vlu-assistant.onrender.com", "staging.pdf", "staging"),
             ):
                 with self.subTest(origin=origin):
                     pdf = create_two_page_pdf(f"Uploaded from {origin}", "Page two")
@@ -286,6 +314,7 @@ class SourceFileVersionsIntegrationTests(unittest.TestCase):
                     self.assertEqual(source["document_id"], document_id)
                     self.assertEqual(source["page_start"], 1)
                     version = source["source_file_version_id"]
+                    self.assertEqual(objects[f"{slug}--{UUID(version).hex}.pdf"], pdf)
                     for path in (f"/source-files/{version}", f"/admin/knowledge-sources/{document_id}/file"):
                         downloaded = reader.get(path)
                         self.assertEqual(downloaded.status_code, 200, downloaded.text)

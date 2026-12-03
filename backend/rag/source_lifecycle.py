@@ -6,13 +6,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from rag.index_provenance import current_chunking_profile, current_embedding_profile
-from rag.ingestion import _build_chunk, _prepare_chunks
+from rag.ingestion import _build_chunk, _prepare_chunks, create_source_file_version
 from rag.models import Chunk, Document, SourceFileVersion
 from rag.source_files import check_source_file_write, cleanup_version, store_source_file
 
@@ -99,12 +99,13 @@ def replace_source(
                 ) is not None:
                     # An unchanged legacy file can acquire its original bytes
                     # without re-embedding or replacing its existing chunks.
-                    stored_version = SourceFileVersion(
-                        id=uuid4(), document_id=source_id, mime_type=mime_type,
-                        content_hash=digest, byte_size=len(content),
+                    stored_version = create_source_file_version(
+                        filename, mime_type, digest, len(content), document_id=source_id,
                     )
                     check_source_file_write()
-                    store_source_file(stored_version.id, mime_type, content)
+                    store_source_file(
+                        stored_version.id, mime_type, content, object_key=stored_version.storage_object_key,
+                    )
                     stored = True
                     session.add(stored_version)
                     session.execute(
@@ -159,11 +160,12 @@ def replace_source(
             raise SourceChanged()
 
         if source_type == "file":
-            stored_version = SourceFileVersion(
-                id=uuid4(), document_id=source_id, mime_type=mime_type,
-                content_hash=digest, byte_size=len(content),
+            stored_version = create_source_file_version(
+                filename, mime_type, digest, len(content), document_id=source_id,
             )
-            store_source_file(stored_version.id, mime_type, content)
+            store_source_file(
+                stored_version.id, mime_type, content, object_key=stored_version.storage_object_key,
+            )
             stored = True
             session.add(stored_version)
 
@@ -193,7 +195,7 @@ def replace_source(
     except Exception:
         session.rollback()
         if stored and stored_version is not None:
-            cleanup_version(stored_version.id, mime_type)
+            cleanup_version(stored_version.id, mime_type, object_key=stored_version.storage_object_key)
         raise
 
 
@@ -204,11 +206,14 @@ def delete_source(session: Session, source_id: UUID) -> bool:
         if document is None:
             session.rollback()
             return False
-        file_versions = [(version.id, version.mime_type) for version in document.file_versions]
+        file_versions = [
+            (version.id, version.mime_type, version.storage_object_key)
+            for version in document.file_versions
+        ]
         session.delete(document)
         session.commit()
-        for version_id, mime_type in file_versions:
-            cleanup_version(version_id, mime_type)
+        for version_id, mime_type, object_key in file_versions:
+            cleanup_version(version_id, mime_type, object_key=object_key)
         return True
     except Exception:
         session.rollback()

@@ -45,7 +45,8 @@ class OutcomeTests(unittest.TestCase):
     def test_migration_is_a_single_head_and_compiles_offline_for_postgresql(self):
         migrations = Path(__file__).resolve().parents[1] / "migrations"
         graph = ScriptDirectory(str(migrations))
-        self.assertEqual(graph.get_heads(), ["3fb38ea85c14"])
+        self.assertEqual(graph.get_heads(), ["4e1c2a9f71d0"])
+        self.assertEqual(graph.get_revision("4e1c2a9f71d0").down_revision, "3fb38ea85c14")
         self.assertEqual(graph.get_revision("3fb38ea85c14").down_revision, "8d9636d1c45e")
         self.assertEqual(graph.get_revision("8d9636d1c45e").down_revision, "a7e3c9d1b502")
         revision = runpy.run_path(str(migrations / "versions/8d9636d1c45e_add_question_turns.py"))

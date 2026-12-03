@@ -4,8 +4,10 @@ from hashlib import sha256
 import logging
 import os
 from pathlib import Path
+import re
 import tempfile
 from typing import Literal
+from unicodedata import combining, normalize
 from uuid import UUID
 
 from config import settings
@@ -14,6 +16,8 @@ from rag.supabase_source_storage import get_supabase_source_storage, supabase_so
 
 _SUFFIXES = {"application/pdf": ".pdf", "text/plain": ".txt"}
 _MAX_FILE_BYTES = 10 * 1024 * 1024
+_MAX_SLUG_LENGTH = 100
+_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _Storage = Literal["local", "supabase"]
 logger = logging.getLogger(__name__)
 
@@ -41,16 +45,37 @@ def check_source_file_write() -> None:
         raise SourceFileWriteError from error
 
 
-def store_source_file(version_id: UUID, mime_type: str, content: bytes) -> None:
+def store_source_file(
+    version_id: UUID, mime_type: str, content: bytes, *, object_key: str | None = None,
+) -> None:
     try:
-        store_version(version_id, mime_type, content)
+        store_version(version_id, mime_type, content, object_key=object_key)
     except OSError as error:
         raise SourceFileWriteError from error
 
 
 def _file_key(version_id: UUID, mime_type: str) -> str:
-    # Neither the original filename nor a database-provided path is used here.
     return f"{version_id.hex}{_SUFFIXES[mime_type]}"
+
+
+def make_supabase_object_key(filename: str, version_id: UUID, mime_type: str) -> str:
+    basename = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    stem = basename.rsplit(".", 1)[0]
+    folded = normalize("NFKD", stem.casefold().replace("đ", "d"))
+    without_accents = "".join(char for char in folded if not combining(char))
+    slug = re.sub(r"[^a-z0-9]+", "-", without_accents).strip("-")
+    slug = slug[:_MAX_SLUG_LENGTH].rstrip("-") or "tai-lieu"
+    return f"{slug}--{_file_key(version_id, mime_type)}"
+
+
+def _supabase_object_key(version_id: UUID, mime_type: str, object_key: str | None) -> str:
+    uuid_key = _file_key(version_id, mime_type)
+    if object_key is None:
+        return uuid_key
+    slug, _, suffix = object_key.partition("--")
+    if suffix != uuid_key or len(slug) > _MAX_SLUG_LENGTH or not _SLUG.fullmatch(slug):
+        raise OSError("Invalid object key for source file version")
+    return object_key
 
 
 def source_file_directory() -> Path:
@@ -66,10 +91,12 @@ def version_path(version_id: UUID, mime_type: str) -> Path:
 
 
 def store_version(
-    version_id: UUID, mime_type: str, content: bytes, *, storage: _Storage | None = None,
+    version_id: UUID, mime_type: str, content: bytes,
+    *, storage: _Storage | None = None, object_key: str | None = None,
 ) -> None:
     if _uses_supabase(storage):
-        get_supabase_source_storage().store(_file_key(version_id, mime_type), mime_type, content)
+        key = _supabase_object_key(version_id, mime_type, object_key)
+        get_supabase_source_storage().store(key, mime_type, content)
         return
 
     destination = version_path(version_id, mime_type)
@@ -90,29 +117,31 @@ def store_version(
             temporary.unlink(missing_ok=True)
 
 
-def remove_version(version_id: UUID, mime_type: str) -> None:
+def remove_version(version_id: UUID, mime_type: str, *, object_key: str | None = None) -> None:
     if _uses_supabase():
-        get_supabase_source_storage().remove(_file_key(version_id, mime_type))
+        key = _supabase_object_key(version_id, mime_type, object_key)
+        get_supabase_source_storage().remove(key)
         return
     version_path(version_id, mime_type).unlink(missing_ok=True)
 
 
-def cleanup_version(version_id: UUID, mime_type: str) -> None:
+def cleanup_version(version_id: UUID, mime_type: str, *, object_key: str | None = None) -> None:
     """Try to remove bytes without masking a database error or outcome."""
     try:
-        remove_version(version_id, mime_type)
+        remove_version(version_id, mime_type, object_key=object_key)
     except OSError:
         logger.warning("Could not remove source file version %s", version_id)
 
 
 def read_version(
     version_id: UUID, mime_type: str, content_hash: str, byte_size: int,
-    *, storage: _Storage | None = None,
+    *, storage: _Storage | None = None, object_key: str | None = None,
 ) -> bytes:
     if not 0 < byte_size <= _MAX_FILE_BYTES:
         raise OSError("Stored source file has invalid size")
     if _uses_supabase(storage):
-        content = get_supabase_source_storage().read(_file_key(version_id, mime_type), byte_size)
+        key = _supabase_object_key(version_id, mime_type, object_key)
+        content = get_supabase_source_storage().read(key, byte_size)
     else:
         with version_path(version_id, mime_type).open("rb") as handle:
             content = handle.read(byte_size + 1)
