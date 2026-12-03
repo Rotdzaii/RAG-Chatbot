@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { createServer } from 'node:http'
 import type { ServerResponse } from 'node:http'
 import { join } from 'node:path'
@@ -86,36 +86,117 @@ async function send(page: Page) {
   await input.press('Enter')
 }
 
-test('answer diversity defaults off, is restored per conversation and is sent with each turn', async ({ page }) => {
-  const mock = await streamingFixture(page, true)
-  try {
-    await page.goto('/chat')
-    const diversity = page.getByRole('switch', { name: 'Đa dạng câu trả lời' })
-    await expect(diversity).not.toBeChecked()
-    await diversity.check()
-    await send(page)
-    expect((await mock.received()).body.diverse_answers).toBe(true)
-    mock.success()
-    await expect(page.locator('.answer-content')).toContainText(answer)
+for (const device of ['desktop', 'mobile'] as const) {
+  test.describe(`account settings on ${device}`, () => {
+    const mobile = device === 'mobile'
+    test.use({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, hasTouch: mobile })
 
-    await page.reload()
-    await page.getByRole('button', { name: 'Lịch sử dài', exact: true }).click()
-    await expect(diversity).not.toBeChecked()
-    await page.getByRole('button', { name: 'Hội thoại tiến trình', exact: true }).click()
-    await expect(diversity).toBeChecked()
-    await diversity.click()
-    await expect(diversity).not.toBeChecked()
-    await expect(diversity).toBeEnabled()
-    await send(page)
-    expect((await mock.received(1)).body).toMatchObject({
-      conversation_id: conversationId, diverse_answers: false,
+    test('explains answer diversity and preserves the switch per conversation', async ({ page }) => {
+      const mock = await streamingFixture(page, true)
+      const drawer = page.getByRole('dialog', { name: 'Lịch sử trò chuyện', exact: true })
+      const account = page.getByRole('button', { name: 'Tài khoản', exact: true })
+      const settings = page.getByRole('region', { name: 'Cài đặt', exact: true })
+      const diversity = settings.getByRole('switch', { name: 'Mở rộng tìm kiếm' })
+      const help = settings.getByRole('button', { name: 'Chú thích Mở rộng tìm kiếm' })
+      const helpText = settings.getByText('Khi bật, chatbot có thể thay đổi cách diễn đạt trong các câu trả lời tiếp theo của cuộc trò chuyện này.', { exact: true })
+
+      async function activate(control: Locator) {
+        if (mobile) await control.tap()
+        else await control.click()
+      }
+
+      async function openHistory() {
+        if (mobile && !(await drawer.isVisible())) {
+          await activate(page.getByRole('button', { name: 'Mở lịch sử trò chuyện', exact: true }))
+          await expect(drawer).toBeVisible()
+        }
+      }
+
+      async function openSettings() {
+        await openHistory()
+        await activate(account)
+        await activate(page.getByRole('button', { name: 'Cài đặt', exact: true }))
+        await expect(settings).toBeVisible()
+      }
+
+      async function closeSettings() {
+        if (mobile) await activate(drawer.getByRole('button', { name: 'Đóng lịch sử trò chuyện', exact: true }))
+        else await activate(account)
+      }
+
+      async function selectChat(title: string) {
+        await openHistory()
+        await activate(page.getByRole('button', { name: title, exact: true }))
+        await expect(settings).toHaveCount(0)
+      }
+
+      try {
+        await page.goto('/chat')
+        await expect(page.getByRole('switch')).toHaveCount(0)
+        await openSettings()
+        const track = diversity.locator('.chat-settings__track')
+        const thumb = diversity.locator('.chat-settings__thumb')
+        await expect(diversity).not.toBeChecked()
+        await expect(track).toHaveCSS('background-color', 'rgb(116, 121, 136)')
+        await expect(thumb).toHaveCSS('left', '3px')
+        await expect(settings.getByText('Mở rộng tìm kiếm', { exact: true })).toHaveCSS('font-weight', '500')
+        await expect(helpText).toBeHidden()
+        await activate(help)
+        await expect(helpText).toBeVisible()
+        await expect(diversity).not.toBeChecked()
+        if (!mobile) {
+          await help.press('Escape')
+          await expect(helpText).toBeHidden()
+          await expect(help).toBeFocused()
+          await help.press('Enter')
+          await expect(helpText).toBeVisible()
+          await expect(diversity).not.toBeChecked()
+        }
+
+        await mkdir(reviewDir, { recursive: true })
+        if (!mobile) await page.screenshot({ path: join(reviewDir, 'chat-settings-desktop.png') })
+        await activate(diversity)
+        await expect(diversity).toBeChecked()
+        await expect(track).toHaveCSS('background-color', 'rgb(215, 33, 52)')
+        await expect(thumb).toHaveCSS('left', '19px')
+        await expect(thumb).toHaveCSS('transform', 'none')
+        if (mobile) await page.screenshot({ path: join(reviewDir, 'chat-settings-mobile.png') })
+        await closeSettings()
+        if (!mobile) {
+          await page.getByRole('button', { name: 'Thu gọn sidebar', exact: true }).click()
+          await openSettings()
+          await expect(diversity).toBeChecked()
+          await closeSettings()
+          await page.getByRole('button', { name: 'Mở sidebar', exact: true }).click()
+        }
+        await send(page)
+        expect((await mock.received()).body.diverse_answers).toBe(true)
+        mock.success()
+        await expect(page.locator('.answer-content')).toContainText(answer)
+
+        await page.reload()
+        await selectChat('Lịch sử dài')
+        await openSettings()
+        await expect(diversity).not.toBeChecked()
+        await selectChat('Hội thoại tiến trình')
+        await openSettings()
+        await expect(diversity).toBeChecked()
+        await activate(diversity)
+        await expect(diversity).not.toBeChecked()
+        await expect(diversity).toBeEnabled()
+        await closeSettings()
+        await send(page)
+        expect((await mock.received(1)).body).toMatchObject({
+          conversation_id: conversationId, diverse_answers: false,
+        })
+        mock.success(1)
+        await expect(page.locator('.answer-content')).toHaveCount(2)
+      } finally {
+        await mock.close()
+      }
     })
-    mock.success(1)
-    await expect(page.locator('.answer-content')).toHaveCount(2)
-  } finally {
-    await mock.close()
-  }
-})
+  })
+}
 
 for (const width of [1440, 390]) {
   test(`SSE HTTP mock: actual event labels, stable pulse, validated answer and one reveal at ${width}px`, async ({ page }) => {

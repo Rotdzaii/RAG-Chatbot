@@ -524,6 +524,13 @@ function App() {
 
   const requestPending = pendingRequest?.conversationId === activeConversation?.id
   const hasMessages = Boolean(activeConversation?.turns.length)
+  const chatSettings = {
+    diverseAnswers: activeConversation?.diverseAnswers ?? false,
+    disabled: !activeConversation || requestPending || Boolean(savingDiversity || actionState),
+    onDiverseAnswersChange: (enabled: boolean) => {
+      if (activeConversation) void changeAnswerDiversity(activeConversation.id, enabled)
+    },
+  }
 
   function renderComposer(helperText?: string | null, describedBy?: string) {
     if (!activeConversation) return null
@@ -536,9 +543,6 @@ function App() {
         onDraftChange={(draft) => updateDraft(activeConversation.id, draft)}
         onSubmit={() => submitActive(activeConversation.draft)}
         onSpeechTranscript={appendTranscript}
-        diverseAnswers={activeConversation.diverseAnswers}
-        onDiverseAnswersChange={enabled => void changeAnswerDiversity(activeConversation.id, enabled)}
-        diversityDisabled={Boolean(savingDiversity || actionState)}
         submitDisabled={savingDiversity === activeConversation.id}
         helperText={helperText}
         describedBy={describedBy}
@@ -555,6 +559,7 @@ function App() {
         isHistoryLoading={historyLoading}
         historyError={historyError}
         isCollapsed={sidebarCollapsed}
+        chatSettings={chatSettings}
         onToggleCollapsed={() => setSidebarCollapsed((current) => !current)}
         onSearch={() => setSearchOpen(true)}
         onCreate={createNew}
@@ -672,6 +677,7 @@ function App() {
 
       <MobileHistoryDrawer
         isOpen={mobileDrawerOpen}
+        chatSettings={chatSettings}
         conversations={persistedConversations}
         activeConversationId={activeConversation?.id ?? null}
         pendingConversationId={pendingRequest?.conversationId ?? null}

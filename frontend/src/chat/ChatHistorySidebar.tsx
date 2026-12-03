@@ -1,5 +1,6 @@
 import vluLogo from '../assets/vlu-logo.svg'
 import { AccountControl } from '../auth/AccountControl'
+import type { ChatSettingsProps } from '../auth/ChatSettings'
 import { ConversationList } from './ConversationList'
 import { ConversationSearchButton } from './ConversationSearchButton'
 import { SidebarIcon } from './SidebarIcon'
@@ -13,6 +14,7 @@ type ChatHistorySidebarProps = {
   isHistoryLoading: boolean
   historyError?: string
   isCollapsed: boolean
+  chatSettings: ChatSettingsProps
   onToggleCollapsed: () => void
   onSearch: () => void
   onCreate: () => void
@@ -27,6 +29,7 @@ export function ChatHistorySidebar({
   isHistoryLoading,
   historyError,
   isCollapsed,
+  chatSettings,
   onToggleCollapsed,
   onSearch,
   onCreate,
@@ -38,7 +41,7 @@ export function ChatHistorySidebar({
       onClick={event => {
         if (!isCollapsed || !(event.target instanceof Element)) return
         // Let controls handle their own clicks, including clicks on their SVGs.
-        if (event.target.closest('button, a, input, select, textarea, [role="button"]')) return
+        if (event.target.closest('button, a, input, select, textarea, [role="button"], .account-panel')) return
         onToggleCollapsed()
       }}>
       <div className="history-sidebar__header">
@@ -85,7 +88,7 @@ export function ChatHistorySidebar({
       />}
 
       <div className="history-sidebar__footer">
-        <AccountControl />
+        <AccountControl chatSettings={chatSettings} />
       </div>
     </aside>
   )

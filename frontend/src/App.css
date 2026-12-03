@@ -440,6 +440,137 @@ textarea:focus-visible,
 .history-sidebar:not(.history-sidebar--collapsed) .logout-button, .history-drawer .logout-button { grid-column: 1 / -1; width: 100%; min-height: 38px; gap: 8px; border: 1px solid #dedbd8; border-radius: 7px; }
 .history-sidebar:not(.history-sidebar--collapsed) .logout-button__label, .history-drawer .logout-button__label { display: inline; }
 
+.history-sidebar:has(.account-panel) { overflow: visible; }
+
+.account-trigger {
+  display: flex;
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 2px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--vlu-navy);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-trigger__identity {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.account-trigger__identity .account-email { font-weight: 400; }
+.account-trigger svg { width: 14px; height: 14px; flex: 0 0 auto; color: #666d7b; }
+.account-trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
+.history-sidebar--collapsed .account-control__row:has(.account-trigger) { flex-direction: column; gap: 4px; }
+.history-sidebar--collapsed .account-trigger { width: 36px; justify-content: center; }
+.history-sidebar--collapsed .account-trigger .account-avatar { display: grid; }
+.history-sidebar--collapsed .account-trigger__identity,
+.history-sidebar--collapsed .account-trigger svg { display: none; }
+
+.account-panel {
+  position: absolute;
+  z-index: 20;
+  bottom: calc(100% + 8px);
+  left: 0;
+  width: max(100%, 216px);
+  max-width: calc(100vw - 24px);
+  padding: 8px 10px;
+  border: 1px solid #dedbd8;
+  border-radius: 10px;
+  color: var(--vlu-navy);
+  background: #fff;
+  box-shadow: 0 8px 22px rgba(31, 34, 81, 0.12);
+  font-size: 12px;
+  cursor: default;
+}
+
+.account-panel__action {
+  width: 100%;
+  min-height: 34px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-panel__action:hover { background: #f1efeb; }
+
+.chat-settings__row { display: flex; align-items: center; }
+.chat-settings__label { font-weight: 500; }
+
+.chat-settings__info, .chat-settings__switch {
+  display: inline-grid;
+  height: 34px;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.chat-settings__info { width: 28px; color: #606779; }
+.chat-settings__info span {
+  display: grid;
+  width: 15px;
+  height: 15px;
+  place-items: center;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 10px;
+  line-height: 1;
+}
+.chat-settings__info:hover, .chat-settings__info[aria-expanded="true"] { color: var(--vlu-navy); }
+.chat-settings__info:focus-visible { outline: none; }
+.chat-settings__info:focus-visible span { outline: 2px solid var(--vlu-red); outline-offset: 2px; }
+
+.chat-settings__switch { width: 34px; margin-left: auto; }
+.chat-settings__switch:disabled { cursor: not-allowed; opacity: 0.55; }
+.chat-settings__track {
+  position: relative;
+  display: block;
+  width: 34px;
+  height: 18px;
+  border-radius: 999px;
+  background: #747988;
+  transition: background-color 160ms ease;
+}
+
+.chat-settings__thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.chat-settings__switch[aria-checked="true"] .chat-settings__track { background: var(--vlu-red); }
+.chat-settings__switch[aria-checked="true"] .chat-settings__thumb { left: 19px; }
+
+.chat-settings__help {
+  margin: 4px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  color: #4a5265;
+  background: #f5f3f0;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
 /* Main chat column */
 .chat-main {
   display: flex;
@@ -977,22 +1108,6 @@ button.answer-source-row, a.answer-source-row { cursor: pointer; }
   font-size: 10.5px;
   line-height: 1.45;
   text-align: center;
-}
-
-.composer-diversity {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin: 3px 0 0 10px;
-  min-height: 28px;
-  color: var(--vlu-navy);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.composer-diversity input {
-  margin: 0;
-  accent-color: var(--vlu-red);
 }
 
 .speech-recognition-status {

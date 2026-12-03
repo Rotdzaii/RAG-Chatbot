@@ -13,9 +13,6 @@ type ChatComposerProps = {
   describedBy?: string
   submitLabel?: string
   onSpeechTranscript: (conversationId: string, transcript: string) => void
-  diverseAnswers?: boolean
-  onDiverseAnswersChange?: (enabled: boolean) => void
-  diversityDisabled?: boolean
   submitDisabled?: boolean
 }
 
@@ -30,9 +27,6 @@ export function ChatComposer({
   describedBy,
   submitLabel,
   onSpeechTranscript,
-  diverseAnswers = false,
-  onDiverseAnswersChange,
-  diversityDisabled,
   submitDisabled,
 }: ChatComposerProps) {
   const visibleHelperText = helperText === undefined
@@ -108,18 +102,6 @@ export function ChatComposer({
           </svg>
         </button>
       </form>
-      {onDiverseAnswersChange && (
-        <label className="composer-diversity">
-          <input
-            type="checkbox"
-            role="switch"
-            checked={diverseAnswers}
-            disabled={isPending || diversityDisabled}
-            onChange={event => onDiverseAnswersChange(event.target.checked)}
-          />
-          Đa dạng câu trả lời
-        </label>
-      )}
       {speech.message && (
         <p
           className={speech.hasError ? 'speech-recognition-status speech-recognition-status--error' : 'speech-recognition-status'}
