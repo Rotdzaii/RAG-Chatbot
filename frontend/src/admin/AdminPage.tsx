@@ -6,10 +6,12 @@ import { useAdminAccess } from '../auth/useAdminAccess'
 import { AccountControl } from '../auth/AccountControl'
 import vluLogo from '../assets/vlu-logo.svg'
 import { SourceManager } from './SourceManager'
+import { AdminAccounts } from './AdminAccounts'
 import { AdminStatisticsPage } from './AdminStatistics'
 import './admin.css'
 
-type AdminSection = 'overview' | 'sources'
+const sectionTitles = { overview: 'Tổng quan', sources: 'Quản lý tài liệu', accounts: 'Tài khoản' }
+type AdminSection = keyof typeof sectionTitles
 
 export function AdminPage({ section }: { section: AdminSection }) {
   const { session } = useAuth()
@@ -22,6 +24,7 @@ function AdminNavigation({ onNavigate }: { onNavigate?: () => void }) {
   return <nav aria-label="Điều hướng quản trị">
     <NavLink end to="/admin" onClick={onNavigate}><span aria-hidden="true">▥</span>Tổng quan</NavLink>
     <NavLink to="/admin/sources" onClick={onNavigate}><span aria-hidden="true">▤</span>Quản lý tài liệu</NavLink>
+    <NavLink to="/admin/accounts" onClick={onNavigate}><span aria-hidden="true">◎</span>Tài khoản</NavLink>
   </nav>
 }
 
@@ -58,13 +61,13 @@ function AdminWorkspace({ section, token, onFailure }: { section: AdminSection; 
     <div className="admin-main-wrap">
       <header className="admin-topbar">
         <button ref={menuTrigger} className="admin-more-button admin-mobile-menu" aria-label="Mở điều hướng" aria-haspopup="dialog" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>☰</button>
-        <nav aria-label="Vị trí hiện tại">Quản trị / <strong aria-current="page">{section === 'overview' ? 'Tổng quan' : 'Quản lý tài liệu'}</strong></nav>
+        <nav aria-label="Vị trí hiện tại">Quản trị / <strong aria-current="page">{sectionTitles[section]}</strong></nav>
         <span className="admin-topbar-brand">VLU · Quản trị</span>
       </header>
       <main ref={panel} id="admin-main" tabIndex={-1} className="admin-main">
-        {section === 'overview'
-          ? <AdminStatisticsPage token={token} onFailure={onFailure} />
-          : <SourceManager token={token} onFailure={onFailure} />}
+        {section === 'overview' && <AdminStatisticsPage token={token} onFailure={onFailure} />}
+        {section === 'sources' && <SourceManager token={token} onFailure={onFailure} />}
+        {section === 'accounts' && <AdminAccounts token={token} onFailure={onFailure} />}
       </main>
     </div>
     {menuOpen && <dialog ref={mobileMenu} className="admin-nav-dialog" aria-label="Điều hướng quản trị" onCancel={event => { event.preventDefault(); setMenuOpen(false) }} onClick={event => { if (event.target === event.currentTarget) setMenuOpen(false) }}>

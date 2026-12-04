@@ -17,7 +17,8 @@ from rag.query_contract import WEB_ANSWER_LABEL, HistoryMessage, MajorQuery, Que
 from rag.query_processing import process_query
 from rag.retrieval import RetrievedChunk
 from rag.tracing import LangChainTraceHandler
-from rag.progress import notify
+from rag.progress import notify, check_connected
+from rag.question_drafts import live_draft
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions, current_execution, mark_executed
 from rag.source_metadata import RetrievalFilters
 
@@ -242,6 +243,9 @@ def _answer_routed(
     public_answer = None
     pending_web_question = None
     for part in plan.external_parts:
+        check_connected()
+        if draft := live_draft():
+            draft.keep_sections(sections)
         match = re.search(re.escape(part.question), question, re.I)
         excerpt = match.group() if match else None
         if excerpt is not None and _INTERNAL_REFERENCE.search(excerpt):
@@ -287,6 +291,8 @@ def _answer_routed(
             else:
                 public_answer, resolution = web_answer(search_question, diverse_answers=diverse_answers)
                 if public_answer is not None:
+                    if draft:
+                        draft.update(answer="\n\n".join(sections), web_answer=public_answer.model_dump())
                     outcomes.append(resolution)
                     continue
                 answer = WEB_INSUFFICIENT if resolution.outcome == Outcome.INSUFFICIENT else WEB_UNAVAILABLE
@@ -382,6 +388,8 @@ def _answer_internal(
         if resolution and resolution.outcome in (Outcome.ANSWERED, Outcome.PARTIAL):
             # The generation claimed coverage but failed the evidence contract.
             resolution = Resolution(Outcome.ERROR, ("unverified_answer",))
+    if draft := live_draft():
+        draft.checked_answer(answer, sources, citations)
     return QuestionAnswer(
         answer=answer, sources=sources, history_used=query_result.history_used,
         query_processing_elapsed_ms=query_result.elapsed_ms, rewritten_query=standalone,

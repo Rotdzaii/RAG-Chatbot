@@ -11,7 +11,6 @@ type MobileHistoryDrawerProps = {
   isOpen: boolean
   conversations: Conversation[]
   activeConversationId: string | null
-  pendingConversationId: string | null
   isHistoryLoading: boolean
   historyError?: string
   chatSettings: ChatSettingsProps
@@ -26,7 +25,6 @@ export function MobileHistoryDrawer({
   isOpen,
   conversations,
   activeConversationId,
-  pendingConversationId,
   isHistoryLoading,
   historyError,
   chatSettings,
@@ -129,7 +127,6 @@ export function MobileHistoryDrawer({
         <ConversationList
           conversations={conversations}
           activeConversationId={activeConversationId}
-          pendingConversationId={pendingConversationId}
           isLoading={isHistoryLoading}
           loadError={historyError}
           onRetryLoad={onRetryHistory}

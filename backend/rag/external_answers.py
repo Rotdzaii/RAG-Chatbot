@@ -12,6 +12,8 @@ from rag.citations import cited_source_indices
 from rag.chat_models import chat_model, generation_temperature
 from rag.ollama_models import DEFAULT_LLM_MODEL
 from rag.openrouter_models import OPENROUTER_API_BASE
+from rag.openrouter_streaming import cancellable, provider_events, structured_output
+from rag.question_drafts import live_draft
 from rag.progress import notify
 from rag.provider_errors import MODEL_CALL_ERRORS, log_provider_failure
 from rag.question_outcomes import Outcome, Resolution, mark_executed
@@ -67,7 +69,7 @@ def general_answer(question: str, *, diverse_answers: bool = False) -> tuple[str
             getattr(settings, "rag_generation_model", DEFAULT_LLM_MODEL),
             temperature=generation_temperature(diverse_answers),
         )
-        structured = model.with_structured_output(GeneralAnswer, method="json_schema")
+        structured = structured_output(model, GeneralAnswer, public=True)
         mark_executed("general")
         result = structured.invoke([("system", _GENERAL_INSTRUCTION), ("human", question)])
         if result.outcome == "unavailable":
@@ -112,6 +114,32 @@ def _public_source(annotation: dict) -> WebSource | None:
     return WebSource(title=title.strip()[:300] if isinstance(title, str) and title.strip() else host, url=url)
 
 
+async def _stream_web_result(params, draft):
+    text = ""
+    async for event in provider_events("responses", params):
+        kind = event.get("type")
+        if kind == "response.output_text.delta":
+            text += event["delta"]
+            draft.answer(text)
+        elif kind == "response.output_text.annotation.added":
+            if source := _public_source(event.get("annotation", {})):
+                draft.found_web(source)
+        elif kind == "response.output_item.done":
+            item = event.get("item", {})
+            # Search tool output contains public source URLs. Never retain
+            # model reasoning, prompts, or raw provider payloads.
+            for raw in (item.get("action") or {}).get("sources", []):
+                if source := _public_source({**raw, "type": "url_citation"}):
+                    draft.found_web(source)
+            for block in item.get("content", []):
+                for annotation in block.get("annotations", []):
+                    if source := _public_source(annotation):
+                        draft.found_web(source)
+        elif kind in ("response.completed", "response.incomplete"):
+            return event["response"]
+    raise ValueError("Incomplete OpenRouter web response")
+
+
 def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnswer | None, Resolution]:
     from config import settings
 
@@ -125,21 +153,24 @@ def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnsw
     notify("web_search")
     mark_executed("web")
     try:
-        response = httpx.post(
-            f"{OPENROUTER_API_BASE}/responses",
-            headers={"Authorization": f"Bearer {settings.openrouter_api_key.get_secret_value()}"},
-            timeout=settings.openrouter_timeout_seconds,
-            json={
-                "model": settings.rag_generation_model,
-                "temperature": generation_temperature(diverse_answers),
-                "input": [{"role": "system", "content": _WEB_INSTRUCTION}, {"role": "user", "content": question}],
-                "tools": [{"type": "openrouter:web_search", "parameters": {"max_results": 5, "max_total_results": 8}}],
-                "max_tool_calls": 2,
-                "max_output_tokens": 1024,
-            },
-        )
-        response.raise_for_status()
-        payload = response.json()
+        params = {
+            "model": settings.rag_generation_model,
+            "temperature": generation_temperature(diverse_answers),
+            "input": [{"role": "system", "content": _WEB_INSTRUCTION}, {"role": "user", "content": question}],
+            "tools": [{"type": "openrouter:web_search", "parameters": {"max_results": 5, "max_total_results": 8}}],
+            "max_tool_calls": 2,
+            "max_output_tokens": 1024,
+        }
+        if draft := live_draft():
+            payload = cancellable(lambda: _stream_web_result(params, draft))
+        else:
+            response = httpx.post(
+                f"{OPENROUTER_API_BASE}/responses",
+                headers={"Authorization": f"Bearer {settings.openrouter_api_key.get_secret_value()}"},
+                timeout=settings.openrouter_timeout_seconds, json=params,
+            )
+            response.raise_for_status()
+            payload = response.json()
         if payload.get("error") or payload.get("status") == "failed":
             return None, Resolution(Outcome.ERROR, ("provider_error",))
         blocks = [
@@ -153,6 +184,8 @@ def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnsw
             for annotation in block.get("annotations", []):
                 if source := _public_source(annotation):
                     sources.setdefault(source.url, source)
+                    if draft:
+                        draft.found_web(source)
     except httpx.HTTPError as error:
         log_provider_failure("web", error)
         return None, Resolution(Outcome.ERROR, ("provider_error",))

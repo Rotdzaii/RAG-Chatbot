@@ -89,14 +89,20 @@ class QuestionRoutingTests(unittest.TestCase):
                 return httpx.Response(status, json={"error": "private detail"})
             annotations = [{"type": "url_citation", "url": WEB_URL, "title": "Nguồn công khai"}] if cite else []
             annotations.append({"type": "url_citation", "url": "http://127.0.0.1/private"})
-            return httpx.Response(200, json={"status": "completed", "output": [{
+            result = {"status": "completed", "output": [{
                 "type": "message", "role": "assistant",
                 "content": [{"type": "output_text", "text": WEB_TEXT, "annotations": annotations}],
-            }]})
+            }]}
+            if calls[-1].get("stream"):
+                event = {"type": "response.completed", "response": result}
+                return httpx.Response(200, content=f"data: {json.dumps(event)}\n\n")
+            return httpx.Response(200, json=result)
 
         client = httpx.Client(transport=httpx.MockTransport(respond))
         self.addCleanup(client.close)
         self.enterContext(patch("rag.external_answers.httpx.post", client.post))
+        self.enterContext(patch("rag.openrouter_streaming.httpx.AsyncClient", return_value=httpx.AsyncClient(
+            transport=httpx.MockTransport(respond))))
         from config import settings
 
         self.enterContext(patch.multiple(

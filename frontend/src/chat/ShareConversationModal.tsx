@@ -15,6 +15,7 @@ function createPlainTextTranscript(conversation: Conversation) {
 
     if (turn.status === 'complete') {
       lines.push(`Trợ lý:\n${turn.response.answer}`)
+      if (turn.response.status === 'stopped') lines.push('Đã ngưng')
       const groups = groupCitedSources(turn.response.answer, turn.response.sources)
       if (groups.length > 0) {
         const sources = groups.map((group) => (

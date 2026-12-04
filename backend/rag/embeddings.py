@@ -5,6 +5,8 @@ from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from ollama import Client
 
 from rag.ollama_models import DEFAULT_OLLAMA_URL, ollama_client_kwargs
+from rag.question_drafts import live_draft
+from rag.openrouter_streaming import cancellable
 from rag.openrouter_models import openrouter_embedding_model
 from rag.provider_errors import MODEL_CALL_ERRORS, OLLAMA_CALL_ERRORS, log_provider_failure, wrap_provider_error
 from rag.tracing import OLLAMA_DURATION_FIELDS, log_ollama_timing
@@ -32,6 +34,21 @@ def uses_openrouter_embeddings() -> bool:
 def _openrouter_embed(texts: list[str]) -> list[list[float]]:
     started = perf_counter()
     try:
+        if live_draft():
+            from config import settings
+            import httpx
+            from rag.openrouter_models import OPENROUTER_API_BASE, OPENROUTER_EMBEDDING_MODEL
+
+            async def embed():
+                headers = {"Authorization": f"Bearer {settings.openrouter_api_key.get_secret_value()}"}
+                async with httpx.AsyncClient(timeout=settings.openrouter_timeout_seconds) as client:
+                    response = await client.post(f"{OPENROUTER_API_BASE}/embeddings", headers=headers,
+                        json={"model": OPENROUTER_EMBEDDING_MODEL, "input": texts,
+                              "dimensions": OUTPUT_DIMENSIONALITY, "encoding_format": "float"})
+                    response.raise_for_status()
+                    rows = sorted(response.json()["data"], key=lambda row: row["index"])
+                    return [row["embedding"] for row in rows]
+            return cancellable(embed)
         return openrouter_embedding_model(OUTPUT_DIMENSIONALITY).embed_documents(texts)
     except MODEL_CALL_ERRORS as error:
         log_provider_failure("embedding", error)

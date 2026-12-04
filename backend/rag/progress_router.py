@@ -1,4 +1,4 @@
-"""POST SSE: stage events and one committed, validated result, never draft text."""
+"""POST SSE with public draft snapshots and one committed terminal result."""
 import asyncio
 import json
 import logging
@@ -49,12 +49,15 @@ async def stream_question(request: ProgressQuestionRequest,
                     put("progress", stage=value)
                     previous = value
 
-            token = current.set(ProgressContext(request.request_id, fingerprint, cancelled, stage))
+            token = current.set(ProgressContext(request.request_id, fingerprint, cancelled, stage,
+                                                partial=lambda snapshot: put("partial", **snapshot)))
             try:
                 response = answer_question_request(payload, user)
                 put("result", response=response.model_dump(mode="json"))
             except QuestionCancelled:
-                pass
+                # A disconnected browser cannot receive events. A connected
+                # client still needs a terminal event if its draft disappeared.
+                put("error", status=409, detail="Question is no longer running")
             except HTTPException as error:
                 put("error", status=error.status_code, detail=error.detail)
             except Exception:

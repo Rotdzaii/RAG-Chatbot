@@ -12,6 +12,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import ValidationError
 
 from rag.chat_models import chat_model
+from rag.openrouter_streaming import structured_output
 from rag.query_contract import (
     QUERY_PROCESSING_MODEL,
     QUERY_PROCESSING_SYSTEM_INSTRUCTION,
@@ -121,7 +122,7 @@ def process_query(
         )
     history_used = bool(history)
     try:
-        structured_model = _get_query_model().with_structured_output(QueryDecision, method="json_schema")
+        structured_model = structured_output(_get_query_model(), QueryDecision)
         prompt = QUERY_PROCESSING_PROMPT.invoke(
             {"history": _format_history(history), "question": question}
         )

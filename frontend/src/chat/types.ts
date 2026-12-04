@@ -1,4 +1,12 @@
-import type { QuestionResponse, QuestionStage } from '../api'
+import type { PartialAnswer, QuestionResponse, QuestionStage } from '../api'
+
+export type PendingTurn = {
+  status: 'pending'
+  stage: QuestionStage | 'sending'
+  partial?: PartialAnswer
+  stopping?: boolean
+  stopError?: string
+}
 
 export type ChatTurn = {
   id: string
@@ -8,7 +16,7 @@ export type ChatTurn = {
   diverseAnswers?: boolean
   webSearchEnabled?: boolean
 } & (
-  | { status: 'pending'; stage: QuestionStage | 'sending' }
+  | PendingTurn
   | { status: 'complete'; response: QuestionResponse }
   | { status: 'error'; message?: string }
 )
@@ -32,9 +40,8 @@ export type Conversation = {
 }
 
 export type PendingRequest = {
-  conversationId: string
-  turnId: string
   controller: AbortController
+  stop: () => void
 }
 
 export type ConversationActionKind = 'rename' | 'pin' | 'delete'

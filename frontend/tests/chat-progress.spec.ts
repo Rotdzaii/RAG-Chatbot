@@ -5,6 +5,7 @@ import type { ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { fixture } from './fixtures'
+import type { PartialAnswer, QuestionResponse, QuestionStage } from '../src/api'
 
 const conversationId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 const historyId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
@@ -32,6 +33,7 @@ async function streamingFixture(page: Page, history = false) {
   let saved = false
   let webSearchEnabled = false
   let savedWebAnswer: typeof webAnswer | undefined
+  let stopped: QuestionResponse | undefined
   const server = createServer(async (request, response) => {
     response.setHeader('Access-Control-Allow-Origin', '*')
     response.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept')
@@ -67,13 +69,25 @@ async function streamingFixture(page: Page, history = false) {
     const count = id === historyId ? 35 : 1
     return route.fulfill({ json: Array.from({ length: count }, (_, index) => [
       { id: `user-${index}`, conversation_id: id, role: 'user', content: id === historyId ? `Câu hỏi cũ ${index}` : 'Câu hỏi kiểm thử', citations: null, created_at: stamp },
-      { id: `assistant-${index}`, conversation_id: id, role: 'assistant', content: id === historyId ? `Nội dung lịch sử ${index}. `.repeat(12) : answer, citations: id === historyId ? [] : [source], created_at: stamp, web_answer: id === conversationId ? savedWebAnswer : undefined },
+      { id: `assistant-${index}`, conversation_id: id, role: 'assistant', content: id === historyId ? `Nội dung lịch sử ${index}. `.repeat(12) : stopped?.answer ?? answer, citations: id === historyId || stopped ? [] : [source], created_at: stamp, web_answer: id === conversationId ? savedWebAnswer : undefined, ...(id === conversationId && stopped) },
     ]).flat() })
   })
   return {
     requests,
     async received(index = 0) { await expect.poll(() => requests.length).toBeGreaterThan(index); return requests[index] },
     stage(index: number, stage: string) { requests[index].response.write(`event: progress\ndata: ${JSON.stringify({ request_id: requests[index].body.request_id, stage })}\n\n`) },
+    partial(index: number, partial: PartialAnswer) {
+      requests[index].response.write(`event: partial\ndata: ${JSON.stringify({ request_id: requests[index].body.request_id, ...partial })}\n\n`)
+    },
+    saveStopped(partial: PartialAnswer, stage: QuestionStage) {
+      saved = true
+      stopped = { ...partial, conversation_id: conversationId, sources: [], status: 'stopped', progress_stage: stage }
+      return stopped
+    },
+    saveCompleted() {
+      saved = true
+      return { answer, sources: [source], conversation_id: conversationId }
+    },
     success(index = 0, publicAnswer?: typeof webAnswer) {
       if (!requests[index].body.conversation_id) webSearchEnabled = requests[index].body.web_search_enabled
       if (publicAnswer) savedWebAnswer = publicAnswer
@@ -95,6 +109,82 @@ async function send(page: Page) {
   await input.fill('Câu hỏi kiểm thử')
   await input.press('Enter')
 }
+
+for (const stage of ['retrieval', 'generation', 'web_search'] as const) {
+  test(`stop during ${stage} preserves the partial turn and its sources after reload`, async ({ page }) => {
+    const mock = await streamingFixture(page)
+    const partial = {
+      answer: stage === 'generation' ? 'Đã nhận một phần [1]' : '',
+      retrieved_sources: stage === 'web_search' ? [] : [source],
+      retrieved_web_sources: stage === 'web_search' ? webAnswer.sources : [],
+    }
+    const stop = page.getByRole('button', { name: 'Ngưng trả lời' })
+    let stopCount = 0
+    try {
+      await page.goto('/chat')
+      await send(page)
+      const { body } = await mock.received()
+      await page.route(`**/questions/${body.request_id}/stop`, async route => {
+        expect(route.request().method()).toBe('POST')
+        expect(route.request().headers().authorization).toMatch(/^Bearer /)
+        stopCount++
+        await route.fulfill({ json: mock.saveStopped(partial, stage) })
+      })
+      if (stage === 'retrieval') {
+        // A stop clicked before registration must be delivered when the worker is ready.
+        await stop.click()
+        await expect(stop).toBeDisabled()
+      }
+      mock.stage(0, stage)
+      if (stage !== 'retrieval') {
+        mock.partial(0, partial)
+        if (partial.answer) await expect(page.locator('.answer-content')).toHaveText(partial.answer)
+        await stop.evaluate(button => { button.click(); button.click() })
+      }
+      await expect(page.locator('.turn-stop-status')).toContainText('Đã ngưng')
+      await expect.poll(() => mock.requests[0].closed).toBe(true)
+      expect(stopCount).toBe(1)
+      await page.reload()
+      await page.getByRole('button', { name: 'Hội thoại tiến trình' }).click()
+      await expect(page.locator('.chat-turn')).toHaveCount(1)
+      await expect(page.locator('.turn-stop-status')).toContainText('Đã ngưng')
+      if (partial.answer) await expect(page.locator('.answer-content')).toHaveText(partial.answer)
+      await page.getByText('Nguồn đã tìm thấy · chưa xác minh trích dẫn').click()
+      await expect(page.locator('.retrieved-sources')).toContainText(stage === 'web_search' ? 'Nguồn kiểm thử web' : 'fixture.txt')
+      await expect(page.locator('.answer-sources-toggle')).toHaveCount(0)
+      await send(page)
+      expect((await mock.received(1)).body.request_id).not.toBe(body.request_id)
+      mock.success(1)
+      await expect(page.locator('.answer-content').last()).toContainText(answer)
+    } finally { await mock.close() }
+  })
+}
+
+test('completed stop response wins a race while another conversation continues streaming', async ({ page }) => {
+  const mock = await streamingFixture(page, true)
+  try {
+    await page.goto('/chat')
+    await send(page)
+    const { body } = await mock.received()
+    mock.stage(0, 'generation')
+    await page.getByRole('button', { name: 'Lịch sử dài', exact: true }).click()
+    await expect(page.locator('.chat-turn')).toHaveCount(35)
+    await send(page)
+    await mock.received(1)
+    mock.stage(1, 'query')
+    await page.getByRole('button', { name: /Câu hỏi kiểm thử/ }).click()
+    await page.route(`**/questions/${body.request_id}/stop`, route => route.fulfill({
+      json: mock.saveCompleted(),
+    }))
+    await page.getByRole('button', { name: 'Ngưng trả lời' }).click()
+    await expect(page.locator('.answer-content')).toContainText(answer)
+    await expect(page.locator('.turn-stop-status')).toHaveCount(0)
+    await page.getByRole('button', { name: /Lịch sử dài/ }).click()
+    await expect(page.getByRole('button', { name: 'Ngưng trả lời' })).toBeVisible()
+    mock.success(1)
+    await expect(page.locator('.answer-content').last()).toContainText(answer)
+  } finally { await mock.close() }
+})
 
 for (const device of ['desktop', 'mobile'] as const) {
   test.describe(`account settings on ${device}`, () => {

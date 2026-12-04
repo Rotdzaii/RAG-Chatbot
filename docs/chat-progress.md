@@ -5,11 +5,14 @@ Chat dùng `POST /questions/stream`, cùng body với `POST /questions` và thê
 retrieval và citation validation dùng luồng đã có trên develop. Endpoint JSON cũ
 vẫn được giữ. Không thêm cuộc gọi model để ước lượng tiến trình.
 
-Endpoint stream trả `text/event-stream` với ba loại event:
+Endpoint stream trả `text/event-stream`. Mỗi sự kiện mang cùng `request_id`.
 
 ```text
 event: progress
 data: {"request_id":"…","stage":"query"}
+
+event: partial
+data: {"request_id":"…","answer":"Nội dung đang soạn","retrieved_sources":[],"retrieved_web_sources":[]}
 
 event: result
 data: {"request_id":"…","response":{"answer":"…","sources":[],"conversation_id":"…"}}
@@ -18,28 +21,35 @@ event: error
 data: {"request_id":"…","status":503,"detail":"Question answering is unavailable"}
 ```
 
-Stage là `query`, `retrieval`, `generation`, `validation`, phát tại ranh giới
-thực hiện bước. Clarify bỏ retrieval/generation; không có ngữ cảnh thì bỏ
-generation. Chỉ phát kết quả cuối sau validation và commit; không gửi token hay
-đáp án nháp. Keep-alive là comment SSE, không thay đổi stage. Request/auth không
-hợp lệ vẫn trả HTTP trước khi bắt đầu stream. Proxy cần tôn trọng các header
-`Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`.
+Stage là `query`, `retrieval`, `generation`, `web_search` hoặc `validation`.
+`partial` chứa toàn bộ phần trả lời công khai đã nhận và danh sách nguồn đã tìm.
+Client thay nội dung nháp bằng snapshot mới nhất. Sau khi kiểm citation và commit,
+`result` trả câu trả lời đã lưu cùng các trích dẫn đã xác minh.
+Keep-alive là comment SSE. Proxy cần tôn trọng các header
+`Cache-Control: no-store, no-cache, no-transform` và `X-Accel-Buffering: no`.
 
 ## Retry và hủy
 
-Mỗi lượt giữ nguyên UUID khi thử lại. UUID5 và fingerprint payload được lưu qua
-schema Conversation/Message hiện có: fingerprint nằm trong citations của message
-user, còn citations assistant giữ nguyên contract. POST JSON cũ vẫn ghi citations
-user là null. Không cần migration.
+Mỗi lượt giữ nguyên UUID khi thử lại. UUID5 của message được tạo từ user,
+request và role. Fingerprint của payload nằm trong citations của message user.
+Migration `872af61ce104` bổ sung bảng `question_drafts` và cột
+`messages.stop_details` cho lượt ngưng.
 
 Khóa trong process và PostgreSQL advisory transaction lock tuần tự hóa retry
 cùng user/request. Retry sau commit đọc kết quả cũ; cùng request ID nhưng payload
 khác trả 409. Quyền sở hữu được kiểm tra trước khi phát lại kết quả.
 
-Rời màn chat hủy fetch/reader và đánh dấu hủy ở backend. Checkpoint trước bước
-tiếp theo và trước commit ngăn ghi dữ liệu khi đã nhận hủy. Provider đồng bộ đang
-chạy không thể dừng ngay; nếu mất kết nối sát thời điểm commit, retry cùng UUID
-lấy kết quả đã lưu. Đổi hội thoại giữ request vào đúng lượt/hội thoại gốc.
+Nút **Ngưng trả lời** gọi `POST /questions/{request_id}/stop` bằng phiên của
+chủ lượt. Nếu người dùng bấm ngay sau khi gửi, client chuyển lệnh khi nhận sự
+kiện tiến độ đầu tiên. Hai đường lưu hoàn tất và ngưng cùng tranh quyền kết thúc
+lượt trong giao dịch DB. Bên ngưng thắng thì lưu câu hỏi, chữ đã nhận, nguồn đã
+tìm và bước đang chạy, kể cả khi câu trả lời còn trống. Lịch sử hiển thị
+**Đã ngưng**. Yêu cầu lặp lại trả kết quả đã lưu. Khi trả lời đã hoàn tất,
+nút Ngưng trả lại kết quả hoàn tất.
+
+Chuyển hội thoại vẫn cho phép gửi và ngưng từng lượt độc lập. Rời màn chat
+đóng kết nối SSE. Với OpenRouter, khả năng ngưng xử lý và tính phí phía model
+phụ thuộc provider thực tế đã định tuyến. [OpenRouter streaming](https://openrouter.ai/docs/api/reference/streaming)
 
 ## Trạng thái chờ
 

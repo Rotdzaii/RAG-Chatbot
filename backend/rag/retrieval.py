@@ -12,6 +12,7 @@ from rag.index_provenance import (
 from rag.models import Chunk, Document
 from rag.ollama_models import DEFAULT_OLLAMA_MAX_COSINE_DISTANCE
 from rag.qa_diagnostics import current_search
+from rag.question_drafts import cancellable_search
 from rag.source_metadata import RetrievalFilters
 
 
@@ -180,7 +181,8 @@ def _retrieve(
             statement = statement.where(cosine_distance <= max_distance)
         statement = statement.order_by(cosine_distance).limit(top_k)
 
-    rows = session.execute(statement).mappings()
+    with cancellable_search(session):
+        rows = list(session.execute(statement).mappings())
     chunks = [
         RetrievedChunk(
             chunk_id=row["chunk_id"],

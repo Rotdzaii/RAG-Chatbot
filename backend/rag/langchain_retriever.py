@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from rag.retrieval import retrieve_chunks
 from rag.progress import notify
+from rag.question_drafts import live_draft
 from rag.source_metadata import RetrievalFilters
 
 
@@ -31,6 +32,8 @@ class SQLAlchemyVectorRetriever(BaseRetriever):
             **({"filters": self.filters} if self.filters is not None else {}),
             **({"subject_headers": self.subject_headers} if self.subject_headers is not None else {}),
         )
+        if draft := live_draft():
+            draft.found_chunks(chunks)
         return [
             Document(
                 page_content=chunk.content,

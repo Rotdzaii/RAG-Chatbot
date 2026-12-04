@@ -35,7 +35,19 @@ export type WebAnswer = {
   sources: { title: string; url: string }[]
 }
 
-export type QuestionResponse = {
+type RetrievedEvidence = {
+  retrieved_sources?: QuestionSource[]
+  retrieved_web_sources?: WebAnswer['sources']
+}
+
+export type PartialAnswer = RetrievedEvidence & { answer: string }
+
+type TurnMetadata = RetrievedEvidence & {
+  status?: 'completed' | 'stopped'
+  progress_stage?: QuestionStage
+}
+
+export type QuestionResponse = TurnMetadata & {
   answer: string
   sources: QuestionSource[]
   conversation_id: string
@@ -53,7 +65,7 @@ export type ConversationApiItem = {
   updated_at: string
 }
 
-export type ConversationMessageApiItem = {
+export type ConversationMessageApiItem = TurnMetadata & {
   id: string
   conversation_id: string
   role: 'user' | 'assistant'
@@ -238,6 +250,19 @@ export async function askQuestion(
 
 export type QuestionStage = 'query' | 'retrieval' | 'generation' | 'web_search' | 'validation'
 
+function readQuestionResult(value: unknown): QuestionResponse {
+  const result = value as QuestionResponse | null
+  if (!result || typeof result.answer !== 'string' || typeof result.conversation_id !== 'string' || !Array.isArray(result.sources)) {
+    throw new ApiNetworkError()
+  }
+  return result
+}
+
+export async function stopQuestion(accessToken: string | undefined, requestId: string, signal: AbortSignal) {
+  const response = await authorizedRequest(`/questions/${encodeURIComponent(requestId)}/stop`, accessToken, { method: 'POST', signal })
+  return readQuestionResult(await response.json())
+}
+
 export async function getOriginalSourceFile(
   accessToken: string | undefined,
   versionId: string,
@@ -253,6 +278,7 @@ export async function askQuestionWithProgress(
   onProgress: (stage: QuestionStage) => void,
   diverseAnswers: boolean,
   webSearchEnabled: boolean,
+  onPartial: (partial: PartialAnswer) => void,
 ): Promise<QuestionResponse> {
   const response = await authorizedRequest('/questions/stream', accessToken, {
     method: 'POST', signal, headers: { Accept: 'text/event-stream' },
@@ -281,17 +307,21 @@ export async function askQuestionWithProgress(
         if (!payload) continue
         const data = JSON.parse(payload) as Record<string, unknown>
         if (data.request_id !== requestId) throw new ApiNetworkError()
+        if (event === 'partial') {
+          if (typeof data.answer !== 'string') throw new ApiNetworkError()
+          onPartial({
+            answer: data.answer,
+            retrieved_sources: Array.isArray(data.retrieved_sources) ? data.retrieved_sources : [],
+            retrieved_web_sources: Array.isArray(data.retrieved_web_sources) ? data.retrieved_web_sources : [],
+          })
+        }
         if (event === 'progress' && ['query', 'retrieval', 'generation', 'web_search', 'validation'].includes(String(data.stage))) onProgress(data.stage as QuestionStage)
         if (event === 'error') {
           const status = Number(data.status)
           if (status === 401) throw new QuestionAuthenticationError()
           throw new ApiRequestError(typeof data.detail === 'string' ? data.detail : 'Request failed', status, status === 404 ? 'not-found' : status >= 500 ? 'server' : 'request')
         }
-        if (event === 'result') {
-          const result = data.response as QuestionResponse | undefined
-          if (!result || typeof result.answer !== 'string' || typeof result.conversation_id !== 'string' || !Array.isArray(result.sources)) throw new ApiNetworkError()
-          return result
-        }
+        if (event === 'result') return readQuestionResult(data.response)
       }
     }
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }

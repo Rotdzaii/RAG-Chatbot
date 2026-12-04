@@ -242,6 +242,7 @@ class Message(Base):
     )
     web_answer: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
     pending_web_question: Mapped[str | None] = mapped_column(Text, nullable=True)
+    stop_details: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )
@@ -253,6 +254,17 @@ class Message(Base):
         if value not in {"user", "assistant"}:
             raise ValueError("Message role must be 'user' or 'assistant'")
         return value
+
+
+class QuestionDraft(Base):
+    """Public progress shared by workers until a stream reaches a terminal state."""
+    __tablename__ = "question_drafts"
+
+    user_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True)
+    attempt_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    payload: Mapped[dict] = mapped_column(JSONB)
+    snapshot: Mapped[dict] = mapped_column(JSONB)
 
 
 class QuestionTurn(Base):

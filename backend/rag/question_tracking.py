@@ -42,7 +42,7 @@ def begin_turn(
             if previous is not None:
                 if previous.fingerprint != fingerprint:
                     raise RequestFingerprintConflict()
-                if previous.state == "completed":
+                if previous.state == "completed" or "user_stopped" in previous.reasons:
                     raise PriorResponseDeleted()
                 previous.attempt_id = attempt.attempt_id
                 previous.state = "running"
@@ -82,6 +82,13 @@ def _finish(session: Session, attempt: QuestionAttempt, execution: QuestionExecu
                 planned_routes=sorted(execution.planned), executed_routes=sorted(execution.executed),
                 **response_fields)
     )
+
+
+def stop_turn(session, user_id, request_id, assistant_id):
+    session.execute(update(QuestionTurn).where(
+        QuestionTurn.user_id == user_id, QuestionTurn.request_id == request_id, QuestionTurn.state == "running",
+    ).values(state="cancelled", finished_at=datetime.now(timezone.utc),
+             reasons=["user_stopped"], assistant_message_id=assistant_id))
 
 
 def complete_turn(

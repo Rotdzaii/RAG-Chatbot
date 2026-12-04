@@ -20,6 +20,7 @@ from rag.chat_models import chat_model, generation_temperature
 from rag.ollama_models import DEFAULT_LLM_MODEL
 from rag.provider_errors import MODEL_CALL_ERRORS, log_provider_failure, wrap_provider_error
 from rag.progress import notify
+from rag.openrouter_streaming import structured_output
 from rag.question_outcomes import Outcome, Resolution
 from rag.source_metadata import RetrievalFilters
 
@@ -149,7 +150,7 @@ def _prompt_and_generate(model: Runnable, prompt: ChatPromptTemplate = ANSWER_PR
 
 def grounded_comparison_chain(*, diverse_answers: bool = False) -> Runnable:
     model = _get_chat_model(diverse_answers)
-    return _prompt_and_generate(model.with_structured_output(ComparisonColumn, method="json_schema"))
+    return _prompt_and_generate(structured_output(model, ComparisonColumn, public=True))
 
 
 def grounded_answer_chain(
@@ -162,7 +163,7 @@ def grounded_answer_chain(
 
     model = _get_chat_model(diverse_answers)
     return (
-        _prompt_and_generate(model.with_structured_output(GroundedAnswer, method="json_schema"), prompt)
+        _prompt_and_generate(structured_output(model, GroundedAnswer, public=True), prompt)
         | RunnableLambda(validate, name="parse_model_answer").with_config(tags=["rag", "generation"])
     ).with_config(run_name="generate_grounded_answer", tags=["rag", "generation"])
 

@@ -6,6 +6,8 @@ type ChatComposerProps = {
   draft: string
   conversationId: string
   isPending: boolean
+  stopping?: boolean
+  onStop?: () => void
   inputRef: RefObject<HTMLTextAreaElement | null>
   onDraftChange: (draft: string) => void
   onSubmit: () => void
@@ -20,6 +22,8 @@ export function ChatComposer({
   draft,
   conversationId,
   isPending,
+  stopping,
+  onStop,
   inputRef,
   onDraftChange,
   onSubmit,
@@ -95,12 +99,18 @@ export function ChatComposer({
             </svg>
           )}
         </button>
-        <button type="submit" className={submitLabel ? 'send-button send-button--labeled' : 'send-button'} aria-label={submitLabel ?? 'Gửi câu hỏi'} disabled={isPending || submitDisabled || !draft.trim()}>
+        {isPending && onStop ? (
+          <button type="button" className="send-button" aria-label="Ngưng trả lời" title="Ngưng trả lời" disabled={stopping} onClick={onStop}>
+            <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <rect x="5" y="5" width="10" height="10" rx="1.25" />
+            </svg>
+          </button>
+        ) : <button type="submit" className={submitLabel ? 'send-button send-button--labeled' : 'send-button'} aria-label={submitLabel ?? 'Gửi câu hỏi'} disabled={isPending || submitDisabled || !draft.trim()}>
           {submitLabel && <span>{submitLabel}</span>}
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
             <path d="M10 15V5m-4 4 4-4 4 4" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
-        </button>
+        </button>}
       </form>
       {speech.message && (
         <p

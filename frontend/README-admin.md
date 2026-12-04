@@ -39,6 +39,7 @@ Việc rà soát không đọc/in `.env`, sửa quyền hay thay cấu hình nà
 
 Các API được nối:
 
+- Trong **Quản trị → Tài khoản**, `GET /admin/accounts` nhận `page`, `per_page` và bộ lọc `email`, rồi trả danh sách cùng `has_next`. Backend dùng `SUPABASE_URL` và khóa project `SUPABASE_STORAGE_SECRET_KEY` để đọc Supabase Auth Admin. Trình duyệt chỉ gửi token đăng nhập của admin.
 - `GET /admin/knowledge-sources`: trả `{ items, total, limit, offset }`, lọc loại file/URL,
   `is_active`, `category` và `audience`.
 - `GET /admin/knowledge-sources/{id}`: thông tin chi tiết nguồn.

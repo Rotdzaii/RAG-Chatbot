@@ -116,6 +116,9 @@ def list_recent_owned_messages(
     for message in reversed(newest_first):
         if message.role not in {"user", "assistant"}:
             continue
+        # Incomplete model text stays visible in history but cannot ground a follow-up.
+        if getattr(message, "stop_details", None):
+            continue
         expire_legacy_grounding(message)
         content = message.content
         if message.role == "assistant" and content.endswith(GROUNDING_EXPIRED):

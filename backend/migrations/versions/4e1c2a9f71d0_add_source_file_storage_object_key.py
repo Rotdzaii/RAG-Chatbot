@@ -1,7 +1,6 @@
 """Record the immutable Supabase object key for each source file version."""
 
-import sqlalchemy as sa
-from alembic import op
+from migrations.storage_object_key import add_key, drop_key_unless_other_branch_owns_it
 
 
 revision = "4e1c2a9f71d0"
@@ -11,11 +10,8 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "source_file_versions",
-        sa.Column("storage_object_key", sa.String(length=138), nullable=True),
-    )
+    add_key()
 
 
 def downgrade() -> None:
-    op.drop_column("source_file_versions", "storage_object_key")
+    drop_key_unless_other_branch_owns_it(("bc75e83d4210",))

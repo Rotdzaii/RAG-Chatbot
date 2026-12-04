@@ -10,7 +10,7 @@ OpenRouter chạy cả model trả lời và embedding. Cặp thử nghiệm ban
 
 ## 2. Cài trên máy Windows
 
-Làm việc trong worktree của `feature/openrouter`. Tạo `backend/.env` từ `backend/.env.example` nếu chưa có. Nếu đã có, sửa các dòng sau trong VS Code.
+Chạy từ checkout gốc `RAG-Chatbot`. Tạo `backend/.env` từ `backend/.env.example` nếu chưa có. Nếu đã có, sửa các dòng sau trong VS Code.
 
 ```dotenv
 RAG_RUNTIME=local
@@ -22,6 +22,18 @@ OPENROUTER_MAX_COSINE_DISTANCE=0.56
 OPENROUTER_API_KEY=<key vừa tạo>
 DATABASE_URL=<DSN PostgreSQL thử riêng trên loopback>
 RAG_SOURCE_FILE_STORAGE=local
+```
+
+Sau khi cài dependencies và nâng cấp schema cho DB thử, bấm `start-dev.bat` ở root rồi mở `http://127.0.0.1:5173`. Backend lắng nghe tại cổng 8000. Launcher dùng lại tiến trình của checkout này nếu đã chạy và ghi log vào `data/dev-logs/`.
+
+Với PostgreSQL portable, đặt `data/start-dev-postgres.json` trên máy cần tự khởi động cluster. Hai đường dẫn dưới đây tính từ root và cổng phải khớp `DATABASE_URL`. Launcher gọi `pg_ctl` với địa chỉ loopback và chờ `pg_isready`. Với PostgreSQL chạy bằng Windows Service, bỏ qua tệp này.
+
+```json
+{
+  "bin": "data/postgres/bin",
+  "cluster": "data/postgres/cluster",
+  "port": 15439
+}
 ```
 
 Điền DSN của DB thử mới trên PostgreSQL có pgvector. Có thể dùng cùng máy chủ PostgreSQL đã dùng để thử Ollama với tên DB riêng, ví dụ `rag_openrouter_test`. Xem [README](../README.md) để chuẩn bị schema và role cho PostgreSQL thuần. Nếu kiểm giao diện đăng nhập, điền biến Supabase Auth phía backend và frontend theo hai tệp `.env.example` và dùng tài khoản thử.
@@ -41,6 +53,14 @@ Nếu cần giao diện, mở PowerShell khác tại worktree, chạy `cd fronte
 
 Đặt `RAG_WEB_SEARCH_ENABLED=true` trong môi trường backend thử nếu cần nghiệm thu tra web.
 Người dùng bật **Tài khoản → Cài đặt → Mở rộng tìm kiếm** cho từng cuộc trò chuyện.
+
+Để chỉnh độ đa dạng, đặt `RAG_GENERATION_TEMPERATURE` trong `backend/.env`
+rồi khởi động lại tiến trình backend. Mặc định là `0`; có thể thử `0.2` và
+`0.4`. Riêng lượt hoặc hội thoại đã lưu `diverse_answers=true` dùng
+`RAG_DIVERSE_GENERATION_TEMPERATURE` (mặc định `0.5`, phải lớn hơn mức
+thông thường và tối đa `2`). Bước phân tích câu hỏi luôn dùng `0`.
+Công tắc tìm kiếm lưu `web_search_enabled` và cấp quyền gọi công cụ web.
+
 Hỏi một câu cần nguồn công khai, thử lượt bổ sung địa điểm hoặc thời gian, rồi
 kiểm link nguồn sau khi tải lại. OpenRouter tính phí theo lượt dùng công cụ và
 token. Chỉ dùng câu hỏi công khai trong smoke test.
@@ -53,6 +73,30 @@ OpenRouter có profile embedding riêng `openrouter:openai/text-embedding-3-smal
 Lần thử đầu dùng tài liệu giả lập. Khi chạy với tài liệu thật, thao tác embedding gửi văn bản đã tách từ tài liệu, còn phần sinh câu trả lời gửi câu hỏi, ngữ cảnh hội thoại phù hợp và các đoạn đã truy xuất. Dùng dữ liệu được phép gửi tới dịch vụ cloud.
 
 ## 4. Cấu hình Render sau khi duyệt
+
+### Biên bản local trên Windows, 04/12/2026
+
+Root chạy nhánh `feature/windows-chat-integration`, tích hợp từ `c75f0af`.
+Nhánh `develop` ở `af1fc91`. Công việc OpenAI trước đó được giữ trong
+`wip/preserve-root-openai@5108b96`. Thống kê admin đã có từ `d448f4b`;
+phần tên file dễ đọc đã có từ `9b2756f`. Bản phát hành tên file riêng ở
+`8263755`. Các worktree còn chứa công việc và dữ liệu local, gồm PostgreSQL
+portable tại `.worktrees/experiment-local-llm`.
+
+| Cấu hình trên máy nghiệm thu | Kết quả |
+|---|---|
+| `DATABASE_URL`, `RAG_RUNTIME`, `RAG_SOURCE_FILE_STORAGE` | Root dùng DB OpenRouter trên loopback và lưu tệp trong root. Đã khôi phục bản gốc của PDF trong DB thử theo SHA-256. Cấu hình root cũ có DB từ xa, bản sao ở `backend/.env.pre-openrouter.local` ngoài Git. |
+| `RAG_CHAT_PROVIDER`, `RAG_EMBEDDING_PROVIDER`, `RAG_QUERY_MODEL`, `RAG_GENERATION_MODEL`, `OPENROUTER_API_KEY`, `RAG_WEB_SEARCH_ENABLED` | Backend đọc từ `backend/.env`. Hai provider đều là OpenRouter; quyền web cấp hệ thống đã bật. |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `ADMIN_USER_ID`, `SUPABASE_STORAGE_SECRET_KEY` | Backend và frontend trỏ cùng project. Đã đối chiếu ID tài khoản admin qua Auth Admin, đọc thử danh sách và kiểm bucket private. Secret chỉ ở backend. |
+| `VITE_API_BASE_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` | `frontend/.env` cho local, `frontend/.env.staging.local` cho chế độ staging. Kiểm tra ở cấp tiến trình, user và machine không thấy biến Windows ghi đè các tên trong dotenv đang dùng. |
+
+- Mở launcher hai lần đã dùng lại đúng hai tiến trình ở root; frontend, `/health` và `/health/db` đều trả 200.
+- Đã nâng DB thử từ từng revision `8d9636d1c45e`, `3fb38ea85c14`, `4e1c2a9f71d0`, `71cb85df093e` và `bc75e83d4210` tới `872af61ce104`, so schema và thử hạ về `8d9636d1c45e`. DB chạy local ở `872af61ce104`, có RLS cho bảng nháp. Cloud được kiểm trong transaction chỉ đọc ở `8d9636d1c45e`; một PDF cũ dùng tên UUID trả 200, khớp độ dài và SHA-256.
+- 422 test backend và 95 test Edge/Playwright đạt, gồm test preview admin có sẵn trên máy. Build và lint frontend đạt. Hai giá trị temperature `0.2` và `0.4` đến đúng payload sinh đáp án trong test HTTP. Mức đa dạng mặc định `0.5`.
+- Ca live dùng danh tính giả lập trên loopback, PostgreSQL riêng và OpenRouter thật. Stream của OpenAI đóng trước tín hiệu hoàn tất, một ký tự đã nhận được giữ lại. Bấm ngưng lần hai và replay trả cùng kết quả; lịch sử có hai tin nhắn. Lượt tra thời tiết trả hai nguồn. Lượt thử trước hỏi phiên bản Python mới nhất kết thúc ở bước xác minh và không gọi web. Phí cuối cùng của lượt ngưng chưa xác nhận được từ metadata.
+- Log và kết quả máy này nằm tại `data/windows-acceptance/`. Cần hoàn tất phiên đăng nhập trình duyệt với tài khoản thử, đối chiếu cấu hình Render (nhánh, Auto-Deploy, root, instance, lệnh migration/start và log), rồi duyệt trước khi phát hành. Khi có staging riêng đã duyệt ghi, kiểm tra upload PDF tên mới và tải lại so SHA-256.
+
+### Phát hành staging
 
 Giữ PR có base `develop` ở draft trong giai đoạn kiểm local. Ghi SHA và deploy ID frontend/backend đang live, cùng cấu hình DB và bucket cần phục hồi. Sau khi được duyệt, nhập các biến sau ở **Environment của backend**.
 

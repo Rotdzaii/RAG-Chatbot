@@ -17,6 +17,7 @@ from rag.conversations import (
 )
 from rag.models import Conversation
 from rag.external_answers import WebAnswer
+from rag.progress import Stage
 
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
@@ -90,6 +91,10 @@ class MessageItem(BaseModel):
     content: str
     citations: list[dict[str, Any]] | None
     web_answer: WebAnswer | None = Field(default=None, exclude_if=lambda value: value is None)
+    status: Literal["stopped"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    progress_stage: Stage | None = Field(default=None, exclude_if=lambda value: value is None)
+    retrieved_sources: list[dict] | None = Field(default=None, exclude_if=lambda value: value is None)
+    retrieved_web_sources: list[dict] | None = Field(default=None, exclude_if=lambda value: value is None)
     created_at: datetime
 
 
@@ -212,7 +217,8 @@ def get_conversation_messages(
         cleaned = False
         for message in messages:
             cleaned |= expire_legacy_grounding(message)
-        result = [MessageItem.model_validate(item) for item in messages]
+        result = [MessageItem.model_validate(item).model_copy(update=getattr(item, "stop_details", None) or {})
+                  for item in messages]
         if cleaned:
             session.commit()
         return result

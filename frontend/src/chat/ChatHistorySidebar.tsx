@@ -10,7 +10,6 @@ import type { Conversation } from './types'
 type ChatHistorySidebarProps = {
   conversations: Conversation[]
   activeConversationId: string | null
-  pendingConversationId: string | null
   isHistoryLoading: boolean
   historyError?: string
   isCollapsed: boolean
@@ -25,7 +24,6 @@ type ChatHistorySidebarProps = {
 export function ChatHistorySidebar({
   conversations,
   activeConversationId,
-  pendingConversationId,
   isHistoryLoading,
   historyError,
   isCollapsed,
@@ -80,7 +78,6 @@ export function ChatHistorySidebar({
       {!isCollapsed && <ConversationList
         conversations={conversations}
         activeConversationId={activeConversationId}
-        pendingConversationId={pendingConversationId}
         isLoading={isHistoryLoading}
         loadError={historyError}
         onRetryLoad={onRetryHistory}

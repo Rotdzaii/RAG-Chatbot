@@ -18,6 +18,15 @@ export type KnowledgeSource = {
 
 export type SourcePage = { items: KnowledgeSource[]; total: number; limit: number; offset: number }
 
+export type AdminAccount = { id: string; email: string | null; status: 'active' | 'banned' | 'unconfirmed' | 'deleted' }
+export type AccountPage = { items: AdminAccount[]; has_next: boolean }
+
+export async function listAccounts(token: string, page: number, email: string, signal: AbortSignal): Promise<AccountPage> {
+  const params = new URLSearchParams({ page: String(page) })
+  if (email) params.set('email', email)
+  return (await authorizedRequest('/admin/accounts?' + params, token, { signal })).json()
+}
+
 export type StatisticsRange = { from: string; to: string }
 export type StatisticsOutcome = 'answered' | 'partial' | 'insufficient_evidence' | 'clarification' | 'unavailable' | 'error'
 export type StatisticsMeasure = { count: number | null; ratio: number | null }

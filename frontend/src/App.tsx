@@ -4,6 +4,8 @@ import {
   ApiRequestError,
   QuestionAuthenticationError,
   askQuestionWithProgress,
+  stopQuestion,
+  type QuestionResponse,
   deleteConversation as deleteConversationRequest,
   getConversationMessages,
   listConversations,
@@ -37,6 +39,7 @@ import type {
   Conversation,
   ConversationActionState,
   PendingRequest,
+  PendingTurn,
 } from './chat/types'
 
 const SESSION_EXPIRED_MESSAGE =
@@ -75,7 +78,6 @@ function App() {
     createConversation('workspace-0', consumePendingQuestion()),
   ])
   const [activeId, setActiveId] = useState('workspace-0')
-  const [pendingRequest, setPendingRequest] = useState<PendingRequest | null>(null)
   const [revealingTurn, setRevealingTurn] = useState<{ conversationId: string; turnId: string } | null>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -90,7 +92,7 @@ function App() {
   const mountedRef = useRef(false)
   const conversationsRef = useRef(conversations)
   const activeIdRef = useRef(activeId)
-  const requestRef = useRef<PendingRequest | null>(null)
+  const requestsRef = useRef(new Map<string, PendingRequest>())
   const savingWebSearchRef = useRef<string | null>(null)
   const historyVersionRef = useRef(0)
   const messageVersionsRef = useRef(new Map<string, number>())
@@ -110,9 +112,9 @@ function App() {
     () => conversations.find((item) => item.id === activeId) ?? conversations[0],
     [activeId, conversations],
   )
-  const persistedConversations = useMemo(
-    () => conversations.filter((item) => item.serverId !== null),
-    [conversations],
+  const listedConversations = useMemo(
+    () => conversations.filter(item => item.serverId || (item.id !== activeId && item.turns.some(turn => turn.status === 'pending'))),
+    [activeId, conversations],
   )
 
   const fetchHistory = useCallback(
@@ -148,11 +150,12 @@ function App() {
   )
 
   useEffect(() => {
+    const requests = requestsRef.current
     mountedRef.current = true
     finishPendingQuestionConsumption()
     return () => {
       mountedRef.current = false
-      requestRef.current?.controller.abort()
+      for (const request of requests.values()) request.controller.abort()
     }
   }, [])
 
@@ -243,7 +246,7 @@ function App() {
     setConversations((current) => [
       createConversation(id),
       ...current.filter((item) =>
-        item.serverId !== null || requestRef.current?.conversationId === item.id,
+        item.serverId !== null || requestsRef.current.has(item.id),
       ),
     ])
     setActiveId(id)
@@ -297,7 +300,7 @@ function App() {
     retryTurnId?: string,
   ) => {
     const question = text.trim()
-    if (!question || requestRef.current || savingWebSearchRef.current === conversationId) return
+    if (!question || requestsRef.current.has(conversationId) || savingWebSearchRef.current === conversationId) return
     const origin = conversationsRef.current.find((item) => item.id === conversationId)
     if (!origin || origin.messagesStatus === 'loading') return
     preserveComposerFocus.current = !origin.turns.length && document.activeElement === composerInputRef.current
@@ -308,14 +311,16 @@ function App() {
     const requestConversationId = previous?.requestId ? previous.requestConversationId : origin.serverId ?? undefined
     const diverseAnswers = previous?.diverseAnswers ?? origin.diverseAnswers
     const webSearchEnabled = previous?.webSearchEnabled ?? origin.webSearchEnabled
-    const request = { conversationId, turnId, controller: new AbortController() }
-    requestRef.current = request
-    setPendingRequest(request)
+    const request = { controller: new AbortController(), stop: requestStop }
+    requestsRef.current.set(conversationId, request)
+    let registered = false
+    let stopRequested = false
+    let stopInFlight: Promise<void> | undefined
     const pendingTurn: ChatTurn = {
       id: turnId, question, status: 'pending', stage: 'sending', requestId, requestConversationId,
       diverseAnswers, webSearchEnabled,
     }
-    setConversations((current) => current.map((item) => {
+    setConversations(current => current.map(item => {
       if (item.id !== conversationId) return item
       return {
         ...item,
@@ -323,66 +328,90 @@ function App() {
         title: item.titleKind === 'default' ? createConversationTitle(question) : item.title,
         titleKind: item.titleKind === 'default' ? 'generated' : item.titleKind,
         turns: retryTurnId
-          ? item.turns.map((turn) => turn.id === retryTurnId ? pendingTurn : turn)
+          ? item.turns.map(turn => turn.id === retryTurnId ? pendingTurn : turn)
           : [...item.turns, pendingTurn],
       }
     }))
 
-    try {
-      if (!accessToken) throw new QuestionAuthenticationError()
-      const response = await askQuestionWithProgress(
-        question,
-        accessToken,
-        requestId,
-        requestConversationId,
-        request.controller.signal,
-        stage => {
-          if (!mountedRef.current || requestRef.current !== request) return
-          setConversations(current => current.map(item => item.id !== conversationId ? item : {
-            ...item, turns: item.turns.map(turn => turn.id === turnId && turn.status === 'pending' && turn.stage !== stage ? { ...turn, stage } : turn),
-          }))
-        },
-        diverseAnswers,
-        webSearchEnabled,
-      )
-      if (!mountedRef.current) return
-      if (activeIdRef.current === conversationId && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) setRevealingTurn({ conversationId, turnId })
-      const completedAt = Date.now()
-      setConversations((current) => current.map((item) =>
-        item.id === conversationId
-          ? {
-              ...item,
-              serverId: origin.serverId ?? response.conversation_id,
-              messagesStatus: 'loaded',
-              updatedAt: completedAt,
-              turns: item.turns.map((turn) =>
-                turn.id === turnId ? { ...turn, status: 'complete', response } : turn,
-              ),
-            }
-          : item,
-      ))
-      if (!origin.serverId) void fetchHistory(undefined, false)
-    } catch (error) {
-      if (!mountedRef.current) return
-      const message = friendlyError(error, DEFAULT_REQUEST_ERROR)
-      setConversations((current) => current.map((item) =>
-        item.id === conversationId
-          ? {
-              ...item,
-              turns: item.turns.map((turn) =>
-                turn.id === turnId ? { ...turn, status: 'error', message } : turn,
-              ),
-            }
-          : item,
-      ))
-    } finally {
-      if (
-        requestRef.current?.conversationId === conversationId &&
-        requestRef.current.turnId === turnId
-      ) {
-        requestRef.current = null
-        if (mountedRef.current) setPendingRequest(null)
+    function isCurrent() {
+      return mountedRef.current && requestsRef.current.get(conversationId) === request
+    }
+
+    function updatePending(change: Partial<PendingTurn>) {
+      if (!isCurrent()) return
+      setConversations(current => current.map(item => item.id !== conversationId ? item : {
+        ...item, turns: item.turns.map(turn => turn.id === turnId && turn.status === 'pending' ? { ...turn, ...change } : turn),
+      }))
+    }
+
+    function finish(response: QuestionResponse) {
+      if (!isCurrent()) return
+      requestsRef.current.delete(conversationId)
+      if (response.status !== 'stopped' && activeIdRef.current === conversationId && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        setRevealingTurn({ conversationId, turnId })
       }
+      const completedAt = Date.now()
+      setConversations(current => current.map(item => item.id !== conversationId ? item : {
+        ...item,
+        serverId: response.conversation_id,
+        messagesStatus: 'loaded',
+        updatedAt: completedAt,
+        turns: item.turns.map(turn => turn.id === turnId ? { ...turn, status: 'complete', response } : turn),
+      }))
+      if (!requestConversationId) void fetchHistory(undefined, false)
+    }
+
+    async function postStop() {
+      try {
+        const response = await stopQuestion(accessToken, requestId, request.controller.signal)
+        finish(response)
+        request.controller.abort()
+      } catch (error) {
+        if (isCurrent()) {
+          stopRequested = false
+          updatePending({ stopping: false, stopError: friendlyError(error, 'Không thể ngưng lượt trả lời. Vui lòng thử lại.') })
+        }
+      } finally {
+        stopInFlight = undefined
+      }
+    }
+
+    function requestStop() {
+      if (stopRequested || !isCurrent()) return
+      stopRequested = true
+      updatePending({ stopping: true, stopError: undefined })
+      if (registered) stopInFlight = postStop()
+    }
+
+    function onRegistered() {
+      registered = true
+      if (stopRequested && !stopInFlight && isCurrent()) stopInFlight = postStop()
+    }
+
+    try {
+      const response = await askQuestionWithProgress(
+        question, accessToken, requestId, requestConversationId, request.controller.signal,
+        stage => {
+          onRegistered()
+          updatePending({ stage })
+        },
+        diverseAnswers, webSearchEnabled,
+        partial => {
+          onRegistered()
+          updatePending({ partial })
+        },
+      )
+      finish(response)
+    } catch (error) {
+      // A successful stop may close the stream before its HTTP response reaches this tab.
+      if (stopInFlight) await stopInFlight
+      if (!isCurrent()) return
+      requestsRef.current.delete(conversationId)
+      const message = friendlyError(error, DEFAULT_REQUEST_ERROR)
+      setConversations(current => current.map(item => item.id !== conversationId ? item : {
+        ...item,
+        turns: item.turns.map(turn => turn.id === turnId ? { ...turn, status: 'error', message } : turn),
+      }))
     }
   }, [accessToken, fetchHistory])
 
@@ -396,7 +425,7 @@ function App() {
 
   const changeWebSearch = useCallback(async (conversationId: string, enabled: boolean) => {
     const conversation = conversationsRef.current.find(item => item.id === conversationId)
-    if (!conversation || savingWebSearchRef.current || requestRef.current?.conversationId === conversationId) return
+    if (!conversation || savingWebSearchRef.current || requestsRef.current.has(conversationId)) return
     clearActionError(conversationId)
     if (!conversation.serverId) {
       setConversations(current => current.map(item =>
@@ -485,7 +514,7 @@ function App() {
 
   const deleteConversation = useCallback(async (conversationId: string) => {
     const conversation = conversationsRef.current.find((item) => item.id === conversationId)
-    if (!conversation?.serverId || requestRef.current?.conversationId === conversationId) return false
+    if (!conversation?.serverId || requestsRef.current.has(conversationId)) return false
     if (!accessToken) {
       setActionErrors((current) => ({ ...current, [conversationId]: SESSION_EXPIRED_MESSAGE }))
       return false
@@ -525,7 +554,8 @@ function App() {
     if (activeConversation) void sendQuestion(activeConversation.id, question)
   }, [activeConversation, sendQuestion])
 
-  const requestPending = pendingRequest?.conversationId === activeConversation?.id
+  const pendingTurn = activeConversation?.turns.find(turn => turn.status === 'pending')
+  const requestPending = Boolean(pendingTurn)
   const hasMessages = Boolean(activeConversation?.turns.length)
   const chatSettings = {
     webSearchEnabled: activeConversation?.webSearchEnabled ?? false,
@@ -542,6 +572,8 @@ function App() {
         draft={activeConversation.draft}
         conversationId={activeConversation.id}
         isPending={requestPending}
+        stopping={pendingTurn?.stopping}
+        onStop={() => requestsRef.current.get(activeConversation.id)?.stop()}
         inputRef={composerInputRef}
         onDraftChange={(draft) => updateDraft(activeConversation.id, draft)}
         onSubmit={() => submitActive(activeConversation.draft)}
@@ -556,9 +588,8 @@ function App() {
   return (
     <div className={hasMessages ? 'app-shell app-shell--history app-shell--chat' : 'app-shell app-shell--history'} lang="vi">
       <ChatHistorySidebar
-        conversations={persistedConversations}
+        conversations={listedConversations}
         activeConversationId={activeConversation?.id ?? null}
-        pendingConversationId={pendingRequest?.conversationId ?? null}
         isHistoryLoading={historyLoading}
         historyError={historyError}
         isCollapsed={sidebarCollapsed}
@@ -681,9 +712,8 @@ function App() {
       <MobileHistoryDrawer
         isOpen={mobileDrawerOpen}
         chatSettings={chatSettings}
-        conversations={persistedConversations}
+        conversations={listedConversations}
         activeConversationId={activeConversation?.id ?? null}
-        pendingConversationId={pendingRequest?.conversationId ?? null}
         isHistoryLoading={historyLoading}
         historyError={historyError}
         onClose={closeMobileDrawer}
@@ -693,7 +723,7 @@ function App() {
         onSelect={selectConversation}
       />
       {searchOpen && <ConversationSearchDialog
-        conversations={persistedConversations}
+        conversations={listedConversations}
         isLoading={historyLoading}
         loadError={historyError}
         onRetry={() => void fetchHistory()}
