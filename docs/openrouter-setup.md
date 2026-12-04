@@ -12,7 +12,9 @@ model chat và giữ Gemini embeddings để truy xuất chỉ mục Supabase hi
 
 ## 2. Cài trên máy Windows
 
-Chạy từ checkout gốc `RAG-Chatbot`. Tạo `backend/.env` từ `backend/.env.example` nếu chưa có. Nếu đã có, sửa các dòng sau trong VS Code.
+Bấm `start-dev.bat` ở thư mục gốc `RAG-Chatbot` rồi mở `http://127.0.0.1:5173`. Giao diện trên máy dùng backend Render, nên lịch sử chat và kho tài liệu dùng chung với bản online.
+
+Để kiểm thử bằng backend và kho dữ liệu riêng trên máy, tạo `backend/.env` từ `backend/.env.example` nếu chưa có. Nếu đã có, sửa các dòng sau trong VS Code.
 
 ```dotenv
 RAG_RUNTIME=local
@@ -26,7 +28,13 @@ DATABASE_URL=<DSN PostgreSQL thử riêng trên loopback>
 RAG_SOURCE_FILE_STORAGE=local
 ```
 
-Sau khi cài dependencies và nâng cấp schema cho DB thử, bấm `start-dev.bat` ở root rồi mở `http://127.0.0.1:5173`. Backend lắng nghe tại cổng 8000. Frontend và backend hiển thị log trực tiếp trong hai cửa sổ CMD riêng. Nhấn Ctrl+C trong cửa sổ tương ứng để dừng từng dịch vụ. Launcher dùng lại tiến trình của checkout này nếu đã chạy.
+Sau khi cài dependencies và nâng cấp schema cho DB thử, mở PowerShell tại thư mục gốc rồi chạy lệnh dưới đây. Nếu giao diện dùng chung Render đang chạy, dừng nó trước để giải phóng cổng 5173.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\start-dev.ps1
+```
+
+Mở `http://127.0.0.1:5173`. Backend local lắng nghe tại cổng 8000. Frontend và backend hiển thị log trực tiếp trong hai cửa sổ CMD riêng. Nhấn Ctrl+C trong cửa sổ tương ứng để dừng từng dịch vụ.
 
 Với PostgreSQL portable, đặt `data/start-dev-postgres.json` trên máy cần tự khởi động cluster. Hai đường dẫn dưới đây tính từ root và cổng phải khớp `DATABASE_URL`. Launcher gọi `pg_ctl` với địa chỉ loopback và chờ `pg_isready`. Với PostgreSQL chạy bằng Windows Service, bỏ qua tệp này.
 
