@@ -4,12 +4,15 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from threading import Event, Lock
-from typing import Callable, Literal
+from typing import TYPE_CHECKING, Callable, Literal
 from uuid import UUID, uuid5
 
 from sqlalchemy import text
 
 Stage = Literal["query", "retrieval", "generation", "web_search", "validation"]
+
+if TYPE_CHECKING:
+    from rag.question_drafts import LiveDraft
 
 
 class QuestionCancelled(Exception):
@@ -22,6 +25,8 @@ class ProgressContext:
     fingerprint: str
     cancelled: Event
     emit: Callable[[Stage], None]
+    partial: Callable[[dict], None] | None = None
+    draft: "LiveDraft | None" = None
 
 
 current: ContextVar[ProgressContext | None] = ContextVar("question_progress", default=None)
@@ -37,12 +42,18 @@ def notify(stage: Stage) -> None:
     check_connected()
     context = current.get()
     if context is not None:
+        if context.draft is not None:
+            context.draft.update(progress_stage=stage)
         context.emit(stage)
 
 
 def message_id(user_id: UUID, role: str) -> UUID | None:
     context = current.get()
-    return uuid5(user_id, f"question:{context.request_id}:{role}") if context else None
+    return turn_message_id(user_id, context.request_id, role) if context else None
+
+
+def turn_message_id(user_id: UUID, request_id: UUID, role: str) -> UUID:
+    return uuid5(user_id, f"question:{request_id}:{role}")
 
 
 # SQLite test fixtures need a process lock; PostgreSQL additionally serializes

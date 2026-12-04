@@ -134,6 +134,7 @@ def answer_by_major(
     config: RunnableConfig | None,
     diagnostics: QuestionDiagnostics | None = None,
     answer_language: str | None = None,
+    diverse_answers: bool = False,
 ) -> tuple[str, list[Document], Resolution]:
     # Reserve each subject's share before searching. Finish all reads before
     # generation so progress stages stay ordered and the same Session is used serially.
@@ -188,7 +189,8 @@ def answer_by_major(
         cells = evidence.missing.copy()
         if evidence.documents:
             if generation is None:
-                generation = grounded_comparison_chain() if criteria else grounded_answer_chain()
+                build_generation = grounded_comparison_chain if criteria else grounded_answer_chain
+                generation = build_generation(diverse_answers=diverse_answers)
             prompt = {
                 "question": (
                     f"Chỉ xét ngành {name}. {subquestion}\n"

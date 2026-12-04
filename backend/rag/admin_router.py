@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
+from google.genai.errors import APIError
 from langchain_google_genai._common import GoogleGenerativeAIError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
@@ -11,7 +12,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from auth import require_admin
 from database import SessionLocal
-from rag.ingestion import ingest_document
+from rag.ingestion import ingest_document, ingestion_error_detail
 from rag.ocr import OCRFailed, OCRUnavailable
 from rag.knowledge_sources import get_knowledge_source, list_knowledge_sources
 from rag.models import Document, SourceFileVersion
@@ -101,7 +102,11 @@ def _mutation_error(error: Exception) -> HTTPException:
         return HTTPException(status_code=409, detail="Source changed during re-index; retry")
     if isinstance(error, ValueError):
         return HTTPException(status_code=422, detail=str(error))
-    return HTTPException(status_code=503, detail="Source update is unavailable")
+    if isinstance(error, SQLAlchemyError):
+        return HTTPException(status_code=503, detail="Database unavailable")
+    return HTTPException(
+        status_code=503, detail=ingestion_error_detail(error) or "Source update is unavailable",
+    )
 
 
 @router.post("/knowledge-sources/url", status_code=status.HTTP_201_CREATED)
@@ -157,8 +162,10 @@ def upload_url_source(request: URLSourceRequest) -> dict[str, str | int]:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Database unavailable") from error
-    except (GoogleGenerativeAIError, RuntimeError) as error:
-        raise HTTPException(status_code=503, detail="Ingestion is unavailable") from error
+    except (APIError, GoogleGenerativeAIError, RuntimeError) as error:
+        raise HTTPException(
+            status_code=503, detail=ingestion_error_detail(error) or "Ingestion is unavailable",
+        ) from error
     finally:
         session.close()
 
@@ -200,7 +207,7 @@ def refresh_url_source(source_id: UUID) -> SourceMutationResponse:
         )
         return _replacement_response(result)
     except (SourceNotFound, SourceTypeMismatch, SourceChanged, ValueError,
-            SQLAlchemyError, GoogleGenerativeAIError, RuntimeError) as error:
+            SQLAlchemyError, APIError, GoogleGenerativeAIError, RuntimeError) as error:
         raise _mutation_error(error) from error
     finally:
         session.close()
@@ -256,7 +263,7 @@ def replace_file_source(
         )
         return _replacement_response(result)
     except (SourceNotFound, SourceTypeMismatch, SourceChanged, ValueError,
-            SQLAlchemyError, GoogleGenerativeAIError, RuntimeError, OSError) as error:
+            SQLAlchemyError, APIError, GoogleGenerativeAIError, RuntimeError, OSError) as error:
         raise _mutation_error(error) from error
     finally:
         session.close()

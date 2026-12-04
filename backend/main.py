@@ -1,12 +1,13 @@
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from auth import AuthenticatedUser, get_account_role, get_authenticated_user
 from database import engine
+from rag.admin_accounts import router as admin_accounts_router
 from rag.admin_router import router as admin_router
 from rag.admin_statistics import router as admin_statistics_router
 from rag.conversation_router import router as conversation_router
@@ -15,24 +16,10 @@ from rag.progress_router import router as progress_router
 from rag.source_file_router import router as source_file_router
 
 
-app = FastAPI(title="RAG Chatbot API")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://vlu-assistant.onrender.com" ,],
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Content-Type", "Authorization"],
-    expose_headers=["Content-Disposition"],
-)
-app.include_router(documents_router)
-app.include_router(progress_router)
-app.include_router(source_file_router)
-app.include_router(conversation_router)
-app.include_router(admin_router)
-app.include_router(admin_statistics_router)
+service_router = APIRouter()
 
 
-@app.get("/auth/session")
+@service_router.get("/auth/session")
 def session_access(
     response: Response,
     user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
@@ -41,12 +28,12 @@ def session_access(
     return {"role": get_account_role(user)}
 
 
-@app.get("/health")
+@service_router.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/health/db")
+@service_router.get("/health/db")
 def database_health() -> dict[str, str]:
     try:
         with engine.connect() as connection:
@@ -55,3 +42,27 @@ def database_health() -> dict[str, str]:
         raise HTTPException(status_code=503, detail="Database unavailable") from error
 
     return {"status": "ok"}
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="RAG Chatbot API")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://vlu-assistant.onrender.com"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Content-Type", "Authorization"],
+        expose_headers=["Content-Disposition"],
+    )
+    app.include_router(documents_router)
+    app.include_router(progress_router)
+    app.include_router(source_file_router)
+    app.include_router(conversation_router)
+    app.include_router(admin_router)
+    app.include_router(admin_accounts_router)
+    app.include_router(admin_statistics_router)
+    app.include_router(service_router)
+    return app
+
+
+app = create_app()

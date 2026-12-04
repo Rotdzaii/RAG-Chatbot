@@ -13,8 +13,9 @@ def migrate_version(version, *, apply: bool) -> str:
     from rag.source_files import read_version, store_version
 
     reference = (version.id, version.mime_type, version.content_hash, version.byte_size)
+    object_key = version.storage_object_key
     try:
-        read_version(*reference, storage="supabase")
+        read_version(*reference, storage="supabase", object_key=object_key)
     except FileNotFoundError:
         content = read_version(*reference, storage="local")
     else:
@@ -23,11 +24,11 @@ def migrate_version(version, *, apply: bool) -> str:
     if not apply:
         return "ready"
     try:
-        store_version(version.id, version.mime_type, content, storage="supabase")
+        store_version(version.id, version.mime_type, content, storage="supabase", object_key=object_key)
     except FileExistsError:
         # A concurrent copy may have created this key since we checked it.
         pass
-    read_version(*reference, storage="supabase")
+    read_version(*reference, storage="supabase", object_key=object_key)
     return "copied_and_verified"
 
 

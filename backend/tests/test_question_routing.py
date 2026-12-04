@@ -1,18 +1,23 @@
-"""Question routing through HTTP/SSE with SQLite and mocked Gemini SDK calls."""
+"""Question routing through HTTP/SSE with SQLite and mocked Ollama model calls."""
 
 import json
+import math
 import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
-from google.genai import errors, types
-from answer_fixture import GroundedModelStub
+import httpx
+from httpx import AsyncClient
+from ollama import ResponseError
 from pydantic import SecretStr
+from answer_fixture import GroundedModelStub
 from sqlalchemy import select
 
 import test_source_activation as fixture
-from rag.external_answers import GENERAL_UNAVAILABLE, WEB_UNAVAILABLE
+from rag.external_answers import GENERAL_UNAVAILABLE, WEB_INSUFFICIENT, WEB_UNAVAILABLE, GeneralAnswer
 from rag.conversations import GROUNDING_EXPIRED
+from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE
+from rag.langchain_pipeline import GroundedAnswer
 from rag.models import Chunk, Document, Message, QuestionTurn
 from rag.query_processing import process_query
 
@@ -23,33 +28,8 @@ WEB_TEXT = "TP.HCM có mưa rào cục bộ."
 SUGGESTIONS = '<a href="https://www.google.com/search?q=thoi+tiet" target="_blank">Thời tiết</a>'
 
 
-def reply(text):
-    return types.GenerateContentResponse(candidates=[
-        types.Candidate(content=types.Content(parts=[types.Part(text=text)]))
-    ])
-
-
 def general_reply(text):
-    return reply(json.dumps({"outcome": "answered", "answer": text}))
-
-
-def grounded(text=WEB_TEXT, supported=WEB_TEXT, url=WEB_URL, suggestions=SUGGESTIONS):
-    return types.GenerateContentResponse(candidates=[types.Candidate(
-        content=types.Content(parts=[
-            types.Part(thought=True, text="private thought"),
-            types.Part(text=text),
-        ]),
-        finish_reason=types.FinishReason.STOP,
-        grounding_metadata=types.GroundingMetadata(
-            grounding_chunks=[types.GroundingChunk(web=types.GroundingChunkWeb(uri=url, title="Bản tin thời tiết"))],
-            grounding_supports=[types.GroundingSupport(
-                segment=types.Segment(part_index=1, start_index=0, end_index=len(supported.encode()), text=supported),
-                grounding_chunk_indices=[0],
-            )],
-            web_search_queries=["provider-derived search query"],
-            search_entry_point=types.SearchEntryPoint(rendered_content=suggestions) if suggestions else None,
-        ),
-    )])
+    return GeneralAnswer(outcome="answered", answer=text)
 
 
 class QuestionRoutingTests(unittest.TestCase):
@@ -60,8 +40,6 @@ class QuestionRoutingTests(unittest.TestCase):
         self.query_model = Mock()
         self.plan = self.query_model.with_structured_output.return_value.invoke
         self.sdk = Mock()
-        self.sdk_context = Mock()
-        self.sdk_context.models.generate_content = self.sdk
         for target, value in (
             ("rag.qa.process_query", process_query),
             ("rag.query_processing._get_query_model", Mock(return_value=self.query_model)),
@@ -69,18 +47,11 @@ class QuestionRoutingTests(unittest.TestCase):
             p = patch(target, new=value)
             p.start()
             self.addCleanup(p.stop)
-        p = patch("rag.external_answers.genai.Client")
-        self.client_factory = p.start()
-        self.client_factory.return_value.__enter__.return_value = self.sdk_context
+
+        p = patch("rag.external_answers.chat_model")
+        self.model_factory = p.start()
+        self.model_factory.return_value.with_structured_output.return_value.invoke = self.sdk
         self.addCleanup(p.stop)
-        for name, value in (
-            ("gemini_api_key", SecretStr("offline")),
-            ("rag_generation_model", "gemini-3.6-flash"),
-            ("rag_google_search_enabled", True),
-        ):
-            p = patch.object(fixture.settings, name, value, create=True)
-            p.start()
-            self.addCleanup(p.stop)
 
     def choose(self, *, internal=None, routes=(), majors=()):
         self.plan.return_value = {
@@ -108,6 +79,184 @@ class QuestionRoutingTests(unittest.TestCase):
         response = self.db.client.post("/questions/stream", json=payload)
         self.assertEqual(response.status_code, 200, response.text)
         return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+    def web_transport(self, *, status=200, cite=True, stream_citation=None, action_sources=False,
+                      response_status="completed", answer=WEB_TEXT):
+        calls = []
+
+        def respond(request):
+            self.assertEqual(str(request.url), "https://openrouter.ai/api/v1/responses")
+            calls.append(json.loads(request.content))
+            if status != 200:
+                return httpx.Response(status, json={"error": "private detail"})
+            annotations = [{"type": "url_citation", "url": WEB_URL, "title": "Nguồn công khai"}] if cite else []
+            annotations.append({"type": "url_citation", "url": "http://127.0.0.1/private"})
+            item = {
+                "type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": answer, "annotations": annotations}],
+            }
+            result = {"status": response_status, "output": [item]}
+            if response_status == "incomplete":
+                result["incomplete_details"] = {"reason": "max_output_tokens"}
+            if calls[-1].get("stream"):
+                events = []
+                index = int(action_sources)
+                if action_sources:
+                    tool = {"type": "web_search_call", "action": {"sources": [{"url": "https://tool.example.test"}]}}
+                    result["output"].insert(0, tool)
+                    events.append({"type": "response.output_item.done", "output_index": 0, "item": tool})
+                citation = {"type": "url_citation", "url": WEB_URL, "title": "Nguồn công khai"}
+                if stream_citation == "added":
+                    events.append({"type": "response.output_text.annotation.added", "output_index": index,
+                                   "content_index": 0, "annotation": citation})
+                if stream_citation == "done":
+                    events.append({"type": "response.output_item.done", "output_index": index, "item": {
+                        **item, "content": [{**item["content"][0], "annotations": [citation]}],
+                    }})
+                events.append({"type": f"response.{response_status}", "response": result})
+                return httpx.Response(200, content="".join(f"data: {json.dumps(event)}\n\n" for event in events))
+            return httpx.Response(200, json=result)
+
+        client = httpx.Client(transport=httpx.MockTransport(respond))
+        self.addCleanup(client.close)
+        self.enterContext(patch("rag.external_answers.httpx.post", client.post))
+        self.enterContext(patch("rag.openrouter_streaming.httpx.AsyncClient", return_value=AsyncClient(
+            transport=httpx.MockTransport(respond))))
+        from config import settings
+
+        self.enterContext(patch.multiple(
+            settings, create=True,
+            rag_web_search_enabled=True, rag_chat_provider="openrouter",
+            rag_generation_model="openai/gpt-4.1-mini",
+            openrouter_api_key=SecretStr("offline-fixture"), openrouter_timeout_seconds=5,
+            rag_generation_temperature=0.15, rag_diverse_generation_temperature=0.8,
+        ))
+        return calls
+
+    def test_web_permission_is_owned_persisted_and_independent_of_temperature(self):
+        calls = self.web_transport()
+        question = "Tìm nguồn công khai giải thích cảm biến nhiệt độ hoạt động thế nào?"
+        self.choose(routes=[("web", question)])
+        first = self.ask(question)
+        conversation = first["conversation_id"]
+        self.assertIn(WEB_UNAVAILABLE, first["answer"])
+        self.assertEqual(calls, [])
+        self.assertIn(WEB_UNAVAILABLE, self.ask(
+            question, conversation_id=conversation, web_search_enabled=True,
+        )["answer"])
+        self.assertEqual(calls, [])
+        path = f"/conversations/{conversation}"
+        self.assertEqual(self.db.client.patch(path, json={"web_search_enabled": None}).status_code, 422)
+        patch_response = self.db.client.patch(path, json={"web_search_enabled": True})
+        self.assertEqual(patch_response.status_code, 200)
+        self.assertTrue(patch_response.json()["web_search_enabled"])
+        payload = {"question": question, "conversation_id": conversation, "request_id": str(uuid4())}
+        frames = self.stream(payload)
+        self.assertEqual([frame["stage"] for frame in frames if "stage" in frame], ["query", "web_search", "validation"])
+        result = frames[-1]["response"]
+        self.assertEqual(result["web_answer"], {"text": WEB_TEXT, "sources": [{"title": "Nguồn công khai", "url": WEB_URL}]})
+        self.assertEqual(calls[0]["input"][-1]["content"], question)
+        self.assertEqual(calls[0]["tools"][0]["type"], "openrouter:web_search")
+        self.assertEqual(calls[0]["temperature"], 0.15)
+        self.assertEqual(self.stream(payload)[-1]["response"], result)
+        self.assertEqual(len(calls), 1)
+        history = self.db.client.get(f"{path}/messages").json()
+        self.assertEqual(history[-1]["web_answer"], result["web_answer"])
+        switched = self.ask(question, diverse_answers=True)
+        self.assertIn(WEB_UNAVAILABLE, switched["answer"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.db.client.patch(path, json={"web_search_enabled": False}).status_code, 200)
+        self.assertIn(WEB_UNAVAILABLE, self.ask(question, conversation_id=conversation)["answer"])
+        self.assertEqual(len(calls), 1)
+
+    def test_web_clarification_uses_only_saved_public_question_and_new_detail(self):
+        calls = self.web_transport()
+        question = "Thời tiết hôm nay?"
+        self.choose(routes=[("web", question)])
+        self.plan.return_value["external_parts"][0]["clarification"] = "Bạn muốn xem thời tiết ở đâu?"
+        first = self.ask(question, web_search_enabled=True)
+        self.assertEqual(first["answer"], "Bạn muốn xem thời tiết ở đâu?")
+        self.assertEqual(calls, [])
+        detail = "TP.HCM"
+        self.choose(routes=[("web", detail)])
+        self.plan.return_value["external_parts"][0]["use_web_context"] = True
+        self.assertIn("nêu riêng", self.ask(detail, web_search_enabled=True)["answer"])
+        self.assertEqual(calls, [])
+        result = self.ask(detail, conversation_id=first["conversation_id"])
+        self.assertIn("web_answer", result)
+        self.assertEqual(calls[0]["input"][-1]["content"], "Thời tiết hôm nay?\nChi tiết người dùng vừa xác nhận: TP.HCM")
+
+    def test_web_provider_failure_does_not_replace_internal_evidence(self):
+        calls = self.web_transport(status=503)
+        internal = "Quy định nghỉ học VLU"
+        self.seed("Quy định nghỉ học VLU: xin phép trước buổi học.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Xin phép trước buổi học [1].")
+        self.choose(internal=internal, routes=[("web", PUBLIC)])
+        result = self.ask(f"{internal} và {PUBLIC}", web_search_enabled=True)
+        self.assertIn("Xin phép trước buổi học [1]", result["answer"])
+        self.assertIn(WEB_UNAVAILABLE, result["answer"])
+        self.assertNotIn("private detail", result["answer"])
+        self.assertEqual(calls[0]["input"][-1]["content"], PUBLIC)
+        self.choose(routes=[("web", internal)])
+        self.assertIn("[1]", self.ask(internal, web_search_enabled=True)["answer"])
+        self.assertEqual(len(calls), 1)
+
+    def test_web_answer_without_public_citations_reports_insufficient_evidence(self):
+        self.web_transport(cite=False)
+        self.choose(routes=[("web", PUBLIC)])
+        result = self.ask(PUBLIC, web_search_enabled=True)
+        self.assertIn(WEB_INSUFFICIENT, result["answer"])
+        self.assertNotIn("web_answer", result)
+
+    def test_stream_keeps_answer_citations_missing_from_completed_payload(self):
+        for event in ("added", "done"):
+            with self.subTest(event=event):
+                self.web_transport(cite=False, action_sources=True, stream_citation=event)
+                self.choose(routes=[("web", PUBLIC)])
+                request_id = uuid4()
+                frames = self.stream({"request_id": str(request_id), "question": PUBLIC, "web_search_enabled": True})
+                result = frames[-1]["response"]
+                self.assertEqual([source["url"] for source in result["web_answer"]["sources"]], [WEB_URL])
+                with self.db.sessions() as session:
+                    self.assertEqual(session.scalar(select(QuestionTurn).where(
+                        QuestionTurn.request_id == request_id)).outcome, "answered")
+
+    def test_tool_results_do_not_count_as_citations(self):
+        self.web_transport(cite=False, action_sources=True)
+        self.choose(routes=[("web", PUBLIC)])
+        frames = self.stream({"request_id": str(uuid4()), "question": PUBLIC, "web_search_enabled": True})
+        self.assertIn(WEB_INSUFFICIENT, frames[-1]["response"]["answer"])
+        self.assertNotIn("web_answer", frames[-1]["response"])
+        self.assertTrue(any(
+            frame.get("retrieved_web_sources", [{}])[0].get("url") == "https://tool.example.test"
+            for frame in frames if frame.get("retrieved_web_sources")
+        ))
+
+    def test_web_insufficiency_records_specific_reasons(self):
+        cases = [
+            ({"response_status": "incomplete"}, "web_output_token_limit"),
+            ({"answer": ""}, "web_empty_answer"),
+            ({"answer": "NO_EVIDENCE"}, "web_model_no_evidence"),
+            ({"cite": False}, "web_citations_filtered"),
+        ]
+        for params, reason in cases:
+            with self.subTest(reason=reason):
+                self.web_transport(**params)
+                self.choose(routes=[("web", PUBLIC)])
+                request_id = uuid4()
+                frames = self.stream({"request_id": str(request_id), "question": PUBLIC, "web_search_enabled": True})
+                self.assertIn(WEB_INSUFFICIENT, frames[-1]["response"]["answer"])
+                with self.db.sessions() as session:
+                    self.assertEqual(session.scalar(select(QuestionTurn).where(
+                        QuestionTurn.request_id == request_id)).reasons, [reason])
+
+    def test_deployment_can_disable_web_search_for_all_conversations(self):
+        calls = self.web_transport()
+        self.choose(routes=[("web", PUBLIC)])
+        with patch("config.settings.rag_web_search_enabled", False):
+            result = self.ask(PUBLIC, web_search_enabled=True)
+        self.assertIn(WEB_UNAVAILABLE, result["answer"])
+        self.assertEqual(calls, [])
 
     def test_internal_missing_stays_internal_even_with_freshness_request(self):
         question = "Quy định nghỉ học mới nhất của VLU?"
@@ -141,82 +290,18 @@ class QuestionRoutingTests(unittest.TestCase):
         general = self.ask(question, conversation_id=first["conversation_id"])
         self.assertIn("Kiến thức chung", general["answer"])
         self.assertEqual(general["sources"], [])
-        request = self.sdk.call_args.kwargs
-        self.assertEqual(request["contents"], question)
-        self.assertIsNone(request["config"].tools)
+        messages = self.sdk.call_args.args[0]
+        self.assertEqual(messages[-1], ("human", question))
+        self.model_factory.assert_called_once_with("qwen3.5:4b", temperature=0)
+        self.model_factory.return_value.with_structured_output.assert_called_once_with(
+            GeneralAnswer, method="json_schema",
+        )
 
         self.choose(internal="Ngôn ngữ Nhật học gì?", majors=("Ngôn ngữ Nhật",))
         last = self.ask("Còn ngành Ngôn ngữ Nhật?", conversation_id=first["conversation_id"])
         self.assertIn("Ngữ âm [1]", last["answer"])
         self.assertNotEqual(last["sources"][0]["document_id"], first["sources"][0]["document_id"])
         self.sdk.assert_called_once()
-
-    def test_mixed_stream_displays_original_text_and_expires_grounding_on_save(self):
-        self.seed("Quy định VLU: xin phép nghỉ học trước buổi học.")
-        internal = "Quy định nghỉ học VLU"
-        self.choose(internal=internal, routes=[("web", PUBLIC)])
-        self.db.model.return_value = GroundedModelStub(lambda _: "Cần xin phép trước buổi học [1].")
-        original = f"  {WEB_TEXT}\n"
-        self.sdk.return_value = grounded(text=original, supported=original)
-        payload = {"question": f"{internal} và {PUBLIC}", "request_id": str(uuid4())}
-        frames = self.stream(payload)
-        self.assertEqual([f["stage"] for f in frames if "stage" in f],
-                         ["query", "retrieval", "generation", "web_search", "validation"])
-        result = frames[-1]["response"]
-        self.assertIn("Tài liệu nội bộ VLU", result["answer"])
-        self.assertIn("Cần xin phép trước buổi học [1]", result["answer"])
-        self.assertNotIn(WEB_TEXT, result["answer"])
-        self.assertNotIn("private thought", json.dumps(result))
-        self.assertEqual(result["grounding"], {
-            "text": original, "search_suggestions_html": SUGGESTIONS,
-            "sources": [{"url": WEB_URL, "title": "Bản tin thời tiết"}],
-        })
-        self.assertIn("document_id", result["sources"][0])
-        request = self.sdk.call_args.kwargs
-        self.assertEqual(request["contents"], PUBLIC)
-        self.assertEqual(request["model"], "gemini-3.6-flash")
-        self.assertIsNotNone(request["config"].tools[0].google_search)
-        options = self.client_factory.call_args.kwargs["http_options"]
-        self.assertEqual((options.timeout, options.retry_options.attempts), (12_000, 1))
-
-        history = self.db.client.get(f"/conversations/{result['conversation_id']}/messages")
-        self.assertEqual(history.status_code, 200)
-        saved = history.json()
-        self.assertEqual(saved[-1]["citations"], result["sources"])
-        self.assertEqual(saved[-1]["content"], result["answer"] + "\n\n" + GROUNDING_EXPIRED)
-        with self.db.sessions() as session:
-            assistant = session.scalar(select(Message).where(Message.role == "assistant"))
-            persisted = json.dumps({"content": assistant.content, "citations": assistant.citations}, ensure_ascii=False)
-        for secret in ("private thought", WEB_URL, "provider-derived search query", SUGGESTIONS, WEB_TEXT):
-            self.assertNotIn(secret, persisted)
-        replay = self.stream(payload)[-1]["response"]
-        self.assertEqual(replay["sources"], result["sources"])
-        self.assertEqual(replay["answer"], saved[-1]["content"])
-        self.assertNotIn("grounding", replay)
-        self.sdk.assert_called_once()
-        self.assertEqual(len(saved), 2)
-
-        followup = "Chuyện khác là gì?"
-        self.choose(routes=[("general", followup)])
-        self.sdk.return_value = general_reply("Một câu trả lời chung.")
-        self.ask(followup, conversation_id=result["conversation_id"])
-        query_input = self.plan.call_args.args[0].to_string()
-        self.assertIn(payload["question"], query_input)
-        self.assertIn("Cần xin phép trước buổi học [1]", query_input)
-        self.assertNotIn(WEB_TEXT, query_input)
-        self.assertEqual(self.sdk.call_args.kwargs["contents"], followup)
-
-    def test_http_grounding_no_store_and_history_keeps_only_expiry_notice(self):
-        self.choose(routes=[("web", PUBLIC)])
-        self.sdk.return_value = grounded()
-        response = self.db.client.post("/questions", json={"question": PUBLIC})
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.headers["Cache-Control"], "no-store")
-        result = response.json()
-        self.assertEqual(result["answer"], "")
-        self.assertEqual(result["grounding"]["text"], WEB_TEXT)
-        history = self.db.client.get(f"/conversations/{result['conversation_id']}/messages").json()
-        self.assertEqual((history[-1]["content"], history[-1]["citations"]), (GROUNDING_EXPIRED, []))
 
     def test_history_and_replay_remove_legacy_grounding_from_storage(self):
         self.seed("Quy định VLU: xin phép nghỉ học trước buổi học.")
@@ -249,29 +334,6 @@ class QuestionRoutingTests(unittest.TestCase):
                     self.assertEqual((row.content, row.citations), (content, citations))
         self.sdk.assert_not_called()
 
-    def test_web_without_valid_attribution_or_on_provider_error_never_guesses(self):
-        self.choose(routes=[("web", PUBLIC)])
-        for response in (
-            errors.ServerError(503, {"error": {"message": "provider private"}}),
-            reply("Dự báo không có nguồn."),
-            grounded(text=WEB_TEXT + " Buổi tối bão lớn."),
-            grounded(suggestions=None),
-            grounded(url="javascript:alert(1)"),
-            grounded(text=WEB_TEXT + " https://invented.example.test"),
-        ):
-            with self.subTest(response=type(response).__name__):
-                self.sdk.side_effect = response if isinstance(response, errors.APIError) else None
-                self.sdk.return_value = response
-                result = self.ask(PUBLIC)
-                self.assertIn(WEB_UNAVAILABLE, result["answer"])
-                self.assertEqual(result["sources"], [])
-                self.assertNotIn("provider private", result["answer"])
-
-        with patch.object(fixture.settings, "rag_google_search_enabled", False):
-            self.sdk.reset_mock()
-            self.assertIn(WEB_UNAVAILABLE, self.ask(PUBLIC)["answer"])
-            self.sdk.assert_not_called()
-
     def test_mixed_general_and_partial_clarification_keep_the_internal_section(self):
         self.seed("Quy định VLU: xin phép trước khi nghỉ học.")
         self.db.model.return_value = GroundedModelStub(lambda _: "Hãy xin phép trước [1].")
@@ -283,7 +345,7 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertIn("Hãy xin phép trước [1]", result["answer"])
         self.assertIn("Kiến thức chung", result["answer"])
         self.assertEqual(len(result["sources"]), 1)
-        self.assertEqual(self.sdk.call_args.kwargs["contents"], question)
+        self.assertEqual(self.sdk.call_args.args[0][-1], ("human", question))
 
         weather = "Thời tiết hôm nay?"
         self.choose(internal=internal, routes=[("clarify", weather)])
@@ -304,28 +366,6 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertIn("Không có ngữ cảnh", self.ask(internal)["answer"])
         self.sdk.assert_not_called()
 
-    def test_search_disabled_provider_failure_and_missing_grounding_have_distinct_outcomes(self):
-        self.choose(routes=[("web", PUBLIC)])
-        disabled_id, error_id, no_evidence_id = uuid4(), uuid4(), uuid4()
-        with patch.object(fixture.settings, "rag_google_search_enabled", False):
-            self.ask(PUBLIC, request_id=str(disabled_id))
-        self.sdk.assert_not_called()
-        self.sdk.side_effect = errors.ServerError(503, {"error": {"message": "unlogged private error"}})
-        self.ask(PUBLIC, request_id=str(error_id))
-        self.sdk.side_effect = None
-        self.sdk.return_value = reply("Unverifiable weather.")
-        self.ask(PUBLIC, request_id=str(no_evidence_id))
-        with self.db.sessions() as session:
-            for request_id, outcome, executed, reason in (
-                (disabled_id, "unavailable", [], "search_disabled"),
-                (error_id, "error", ["web"], "provider_error"),
-                (no_evidence_id, "insufficient_evidence", ["web"], "missing_grounding"),
-            ):
-                with self.subTest(outcome=outcome):
-                    turn = session.get(QuestionTurn, (self.db.admin, request_id))
-                    self.assertEqual((turn.outcome, turn.planned_routes, turn.executed_routes, turn.reasons),
-                                     (outcome, ["web"], executed, [reason]))
-
     def test_general_provider_failure_and_planner_failure_do_not_change_route(self):
         question = "Vì sao trời xanh?"
         self.choose(routes=[("general", question)])
@@ -335,8 +375,311 @@ class QuestionRoutingTests(unittest.TestCase):
         self.db.model.assert_not_called()
 
         self.sdk.reset_mock()
-        self.plan.side_effect = errors.ServerError(503, {"error": {"message": "classification provider private"}})
+        self.plan.side_effect = ResponseError("classification provider private", status_code=503)
         result = self.db.client.post("/questions", json={"question": question})
         self.assertEqual(result.status_code, 503)
         self.assertNotIn("provider private", result.text)
         self.sdk.assert_not_called()
+
+    def test_mixed_sse_keeps_internal_evidence_when_web_is_unavailable(self):
+        self.seed("Quy định VLU: xin phép nghỉ học trước buổi học.")
+        internal = "Quy định nghỉ học VLU"
+        self.choose(internal=internal, routes=[("web", PUBLIC)])
+        self.db.model.return_value = GroundedModelStub(lambda _: "Cần xin phép trước buổi học [1].")
+        request_id = uuid4()
+        payload = {"question": f"{internal} và {PUBLIC}", "request_id": str(request_id)}
+        frames = self.stream(payload)
+        self.assertEqual([f["stage"] for f in frames if "stage" in f],
+                         ["query", "retrieval", "generation", "validation"])
+        response = frames[-1]["response"]
+        self.assertIn("Cần xin phép trước buổi học [1]", response["answer"])
+        self.assertIn(WEB_UNAVAILABLE, response["answer"])
+        self.assertNotIn("grounding", response)
+        self.assertEqual(len(response["sources"]), 1)
+        self.model_factory.assert_not_called()
+        with self.db.sessions() as session:
+            turn = session.get(QuestionTurn, (self.db.admin, request_id))
+            self.assertIn("search_disabled", turn.reasons)
+            self.assertNotIn("web", turn.executed_routes)
+
+    def test_local_duplicate_of_internal_clause_is_not_answered_as_general_knowledge(self):
+        question = "WEB-RAG-01 học kỳ mấy và cần hoàn thành môn nào trước?"
+        self.seed("WEB-RAG-01 học vào học kỳ 5, sau học phần Cơ sở dữ liệu.")
+        self.choose(internal=question, routes=[("general", "cần hoàn thành môn nào trước?")])
+        self.db.model.return_value = GroundedModelStub(lambda _: "Học kỳ 5, sau môn Cơ sở dữ liệu [1].")
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+        self.assertEqual(result["answer"], "Học kỳ 5, sau môn Cơ sở dữ liệu [1].")
+        self.assertEqual(len(result["sources"]), 1)
+        self.model_factory.assert_not_called()
+
+    def test_local_course_and_its_followup_stay_in_rag_after_an_incorrect_public_plan(self):
+        initial = "WEB-RAG-01 học vào học kỳ mấy và cần hoàn thành môn nào trước?"
+        followup = "Theo tài liệu hiện hành, học phần này học vào kỳ mấy?"
+        self.seed("WEB-RAG-01 học vào học kỳ 5, sau học phần Cơ sở dữ liệu.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Học kỳ 5 [1].")
+        self.choose(routes=[("web", initial)])
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            first = self.ask(initial)
+            self.choose(internal=initial, routes=[("general", followup)])
+            result = self.ask(followup, conversation_id=first["conversation_id"])
+        self.assertEqual(first["answer"], "Học kỳ 5 [1].")
+        self.assertEqual(result["answer"], "Học kỳ 5 [1].")
+        self.model_factory.assert_not_called()
+
+    def test_short_course_code_keeps_the_lab_question_in_its_pdf(self):
+        question = "NET-214 chạy lab buổi nào, phòng mấy ạ?"
+        rewritten = "NET-214 chạy lab buổi nào, phòng mấy?"
+        self.seed("Buổi thực hành NET-214 diễn ra tại phòng K320 vào chiều thứ Năm.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Chiều thứ Năm tại K320 [1].")
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            for internal in (rewritten, None):
+                with self.subTest(internal=internal):
+                    self.choose(internal=internal, routes=[("general", question)])
+                    result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+                    self.assertEqual(result["answer"], "Chiều thứ Năm tại K320 [1].")
+                    self.assertEqual(len(result["sources"]), 1)
+        self.model_factory.assert_not_called()
+
+    def test_openrouter_course_misclassified_as_major_searches_course_documents(self):
+        question = "Học phí của WEB-RAG-01 là bao nhiêu?"
+        self.seed("WEB-RAG-01 học vào học kỳ 5, sau học phần Cơ sở dữ liệu.")
+        self.choose(internal=question, majors=("WEB-RAG-01",))
+        self.db.model.return_value = GroundedModelStub(
+            lambda _: GroundedAnswer(outcome="insufficient_evidence", answer="")
+        )
+        with patch("rag.qa.uses_openrouter_embeddings", return_value=True):
+            result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+        self.assertIn(question, result["answer"])
+        self.assertIn("không có đủ thông tin", result["answer"])
+        self.assertEqual(result["sources"], [])
+        self.model_factory.assert_not_called()
+
+    def test_short_public_identifier_does_not_turn_into_a_course(self):
+        question = "ISO-9001 là tiêu chuẩn gì?"
+        self.choose(routes=[("general", question)])
+        self.sdk.return_value = general_reply("Đây là tiêu chuẩn về hệ thống quản lý chất lượng.")
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            result = self.ask(question)
+        self.assertIn("Kiến thức chung", result["answer"])
+        self.assertEqual(result["sources"], [])
+        self.sdk.assert_called_once()
+
+    def test_course_lab_clause_does_not_become_general_after_rewriting(self):
+        question = "NET-214 chạy lab buổi nào, phòng mấy ạ?"
+        self.seed("Buổi thực hành NET-214 diễn ra tại phòng K320 vào chiều thứ Năm.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Chiều thứ Năm tại K320 [1].")
+        self.sdk.return_value = general_reply("Không có lịch cố định.")
+        for rewritten, excerpt in (
+            ("NET-214 chạy lab buổi nào, phòng mấy?", "chạy lab buổi nào, phòng mấy ạ?"),
+            ("Lịch thực hành và phòng học của NET-214?", "chạy lab buổi nào, phòng mấy ạ?"),
+            ("NET-214 chạy lab buổi nào, phòng mấy?", "phòng mấy ạ?"),
+        ):
+            with self.subTest(rewritten=rewritten, excerpt=excerpt):
+                self.choose(internal=rewritten, routes=[("general", excerpt)])
+                with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+                    result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+                self.assertEqual(result["answer"], "Chiều thứ Năm tại K320 [1].")
+                self.assertEqual([row["citation"] for row in result["sources"]], [1])
+        self.model_factory.assert_not_called()
+
+    def test_mixed_course_preserves_the_public_excerpt_from_the_user(self):
+        internal = "NET-214 thực hành ở phòng nào?"
+        public = "tại sao bầu trời có màu xanh?"
+        question = f"{internal} Ngoài ra, {public}"
+        self.seed("Buổi thực hành NET-214 diễn ra tại phòng K320.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Phòng K320 [1].")
+        self.choose(internal=internal, routes=[("general", public.capitalize())])
+        self.sdk.return_value = general_reply("Do tán xạ ánh sáng.")
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+        self.assertIn("Phòng K320 [1].", result["answer"])
+        self.assertIn("Do tán xạ ánh sáng.", result["answer"])
+        self.assertEqual(len(result["sources"]), 1)
+        self.assertEqual(self.sdk.call_args.args[0][-1], ("human", public))
+
+    def test_mixed_course_keeps_an_independent_academic_question(self):
+        internal = "Cho mình biết lịch thực hành NET-214"
+        public = "và một học kỳ ở Mỹ thường dài bao lâu?"
+        self.seed("Buổi thực hành NET-214 diễn ra tại phòng K320.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Phòng K320 [1].")
+        self.choose(internal=internal, routes=[("general", public)])
+        self.sdk.return_value = general_reply("Tùy trường.")
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            result = self.stream({"question": f"{internal} {public}", "request_id": str(uuid4())})[-1]["response"]
+        self.assertIn("Phòng K320 [1].", result["answer"])
+        self.assertIn("Tùy trường.", result["answer"])
+        self.sdk.assert_called_once()
+
+    def test_openrouter_recovers_a_clear_mixed_question_from_clarify(self):
+        internal = "NET-214 thực hành ở phòng nào?"
+        public = "Ngoài ra, tại sao bầu trời có màu xanh?"
+        self.seed("Buổi thực hành NET-214 diễn ra tại phòng K320.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Phòng K320 [1].")
+        self.plan.return_value = {
+            "action": "clarify", "clarification": "Bạn muốn hỏi về phần nào?",
+            "external_parts": [{"route": "general", "question": public}],
+        }
+        self.sdk.return_value = general_reply("Do tán xạ ánh sáng.")
+        with patch("rag.qa.uses_openrouter_embeddings", return_value=True):
+            result = self.stream({"question": f"{internal} {public}", "request_id": str(uuid4())})[-1]["response"]
+        self.assertIn("Phòng K320 [1].", result["answer"])
+        self.assertIn("Do tán xạ ánh sáng.", result["answer"])
+        self.assertEqual(len(result["sources"]), 1)
+
+    def seed_ranked_pdf(
+        self, filename, text, distance, *, active=True, profile=OLLAMA_EMBEDDING_PROFILE, category="planning",
+    ):
+        similarity = 1 - distance
+        with self.db.sessions() as session:
+            session.add(Document(
+                filename=filename, mime_type="application/pdf", is_active=active,
+                embedding_profile=profile, category=category,
+                chunks=[Chunk(
+                    chunk_index=0, content=text, page_start=1, page_end=1,
+                    embedding=[similarity, math.sqrt(1 - similarity**2)] + [0.] * 766,
+                )],
+            ))
+            session.commit()
+
+    def test_multi_course_semester_lookup_keeps_one_match_per_course(self):
+        self.seed_ranked_pdf("a-v2.pdf", "Sinh viên học NET-241 vào học kỳ 6.", 0.54)
+        self.seed_ranked_pdf("c-v1.pdf", "NET-214 được bố trí vào học kỳ 3.", 0.53306)
+        self.seed_ranked_pdf("a-v1.pdf", "NET-241 học kỳ 4.", 0.01, active=False)
+        self.seed_ranked_pdf("legacy.pdf", "NET-214 học kỳ 7.", 0.01, profile=BASELINE_EMBEDDING_PROFILE)
+        self.seed_ranked_pdf("other.pdf", "NET-214 học kỳ 9.", 0.01, category="other")
+        for index in range(5):
+            self.seed_ranked_pdf(f"near-{index}.pdf", "NET-214 và NET-241 có phòng lab.", 0.1 + 0.01 * index)
+
+        question = "Sau đợt cập nhật đề cương, NET-241 và NET-214 lần lượt học vào kỳ mấy?"
+        self.choose(internal=question)
+        prompts = []
+        self.db.model.return_value = GroundedModelStub(
+            lambda prompt: prompts.append(prompt.to_string()) or "NET-241 học kỳ 6 [1]. NET-214 học kỳ 3 [2]."
+        )
+        with (
+            patch("rag.retrieval.current_embedding_profile", return_value=OLLAMA_EMBEDDING_PROFILE),
+            patch("rag.retrieval.configured_max_cosine_distance", return_value=0.48),
+        ):
+            result = self.stream({
+                "question": question, "request_id": str(uuid4()), "filters": {"category": "planning"},
+            })[-1]["response"]
+        self.assertEqual([(row["filename"], row["page_start"]) for row in result["sources"]],
+                         [("a-v2.pdf", 1), ("c-v1.pdf", 1)])
+        self.assertEqual(prompts[0].count("Filename:"), 5)
+        for filename in ("a-v1.pdf", "legacy.pdf", "other.pdf"):
+            self.assertNotIn(filename, prompts[0])
+
+    def test_room_lookup_uses_the_exact_code_above_the_vector_cutoff(self):
+        self.seed_ranked_pdf("correct.pdf", "NET-241 thực hành tại phòng K302.", 0.55)
+        self.seed_ranked_pdf("different-room.pdf", "NET-214 thực hành tại phòng K3020.", 0.20)
+        question = "Phòng K302 thuộc học phần nào?"
+        self.choose(internal=question)
+        self.db.model.return_value = GroundedModelStub(lambda _: "NET-241 [1].")
+        with (
+            patch("rag.retrieval.current_embedding_profile", return_value=OLLAMA_EMBEDDING_PROFILE),
+            patch("rag.retrieval.configured_max_cosine_distance", return_value=0.48),
+        ):
+            result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+            self.assertEqual(result["answer"], "NET-241 [1].")
+            self.assertEqual([(row["filename"], row["page_start"]) for row in result["sources"]],
+                             [("correct.pdf", 1)])
+            missing = "Phòng K30 thuộc học phần nào?"
+            self.choose(internal=missing)
+            result = self.stream({"question": missing, "request_id": str(uuid4())})[-1]["response"]
+            self.assertEqual(result["sources"], [])
+            self.assertNotIn("NET-241", result["answer"])
+
+    def test_openrouter_single_course_semester_survives_the_retrieval_cutoff(self):
+        profile = OPENROUTER_EMBEDDING_PROFILE
+        self.seed_ranked_pdf("current.pdf", "NET-241 học vào học kỳ 6.", 0.59, profile=profile)
+        self.seed_ranked_pdf("retired.pdf", "NET-241 học vào học kỳ 4.", 0.01, profile=profile, active=False)
+        self.seed_ranked_pdf("other.pdf", "NET-214 học vào học kỳ 3.", 0.10, profile=profile)
+        for index in range(5):
+            self.seed_ranked_pdf(f"near-{index}.pdf", "NET-241 có lịch lab.", 0.20, profile=profile)
+
+        question = "NET-241 học kỳ mấy, nhóm thực hành giới hạn bao nhiêu người?"
+        self.choose(internal=question)
+        self.db.model.return_value = GroundedModelStub(lambda _: GroundedAnswer(
+            outcome="partial", answer="Học kỳ 6 [1]. Không có đủ thông tin về giới hạn nhóm.",
+        ))
+        with (
+            patch("rag.retrieval.current_embedding_profile", return_value=profile),
+            patch("rag.retrieval.configured_max_cosine_distance", return_value=0.48),
+        ):
+            result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+        self.assertEqual([(row["filename"], row["page_start"]) for row in result["sources"]], [("current.pdf", 1)])
+        self.assertIn("giới hạn nhóm", result["answer"])
+
+    def test_course_followup_uses_latest_user_subject_instead_of_requesting_it_again(self):
+        previous = "Thế môn NET-241 thì sao?"
+        followup = "Còn phòng lab của môn vừa hỏi?"
+        self.seed("Buổi thực hành NET-241 diễn ra tại phòng K302 vào sáng thứ Ba.")
+        prompts = []
+
+        def answer(prompt):
+            prompts.append(prompt.to_string())
+            return "Phòng K302 [1]."
+
+        self.db.model.return_value = GroundedModelStub(answer)
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            self.choose(internal="Điều kiện học NET-214 là gì?")
+            first = self.ask("Môn NET-214 học gì trước?")
+            self.choose(internal="Điều kiện học NET-241 là gì?")
+            self.ask(previous, conversation_id=first["conversation_id"])
+            self.plan.return_value = {"action": "clarify", "clarification": "Bạn hỏi môn nào?"}
+            result = self.ask(followup, conversation_id=first["conversation_id"])
+        self.assertIn("Còn phòng lab của học phần NET-241?", prompts[-1])
+        self.assertEqual(result["answer"], "Phòng K302 [1].")
+        self.model_factory.assert_not_called()
+
+    def test_lab_equipment_followup_keeps_the_prior_course_and_clarifies_two_candidates(self):
+        self.seed("Dụng cụ NET-214 hỏng thì ghi vào sổ Trạm đo.")
+        prompts = []
+
+        def answer(prompt):
+            prompts.append(prompt.to_string())
+            return "Ghi vào sổ Trạm đo [1]."
+
+        self.db.model.return_value = GroundedModelStub(answer)
+        first_question = "Cho mình biết lịch phòng NET-214."
+        with patch("rag.qa.uses_ollama_embeddings", return_value=True):
+            self.plan.return_value = {"action": "clarify", "clarification": "Bạn muốn biết lịch nào?"}
+            first = self.ask(first_question)
+            self.plan.return_value = {"action": "clarify", "clarification": "Dụng cụ nào?"}
+            result = self.ask("Nếu dụng cụ bị lỗi thì báo bằng cách nào?", conversation_id=first["conversation_id"])
+            self.assertIn("Trong buổi thực hành của NET-214", prompts[-1])
+            self.assertEqual(result["answer"], "Ghi vào sổ Trạm đo [1].")
+
+            both = "So sánh phòng thực hành của NET-241 và NET-214."
+            self.choose(internal=both)
+            compared = self.ask(both)
+            self.choose(internal="Môn NET-214 cần học gì trước?")
+            ambiguous = self.ask("Môn đó cần học gì trước?", conversation_id=compared["conversation_id"])
+        self.assertIn("NET-241, NET-214", ambiguous["answer"])
+        self.assertEqual(ambiguous["sources"], [])
+        self.model_factory.assert_not_called()
+
+    def test_missing_citation_retries_once_on_the_same_numbered_evidence(self):
+        question = "NET-214 cho tối đa mấy bạn chung nhóm?"
+        self.seed("Mỗi nhóm NET-214 có tối đa 18 sinh viên.")
+        self.choose(internal=question)
+        for recovered in (True, False):
+            with self.subTest(recovered=recovered):
+                prompts = []
+
+                def answer(prompt):
+                    prompts.append(prompt.to_string())
+                    return "Tối đa 18 sinh viên [1]." if recovered and len(prompts) == 2 else "Tối đa 18 sinh viên."
+
+                self.db.model.return_value = GroundedModelStub(answer)
+                result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
+                self.assertEqual(len(prompts), 2)
+                self.assertIn("previous answer omitted citation numbers", prompts[1])
+                self.assertTrue(all("[1]\nFilename: guide.txt" in prompt for prompt in prompts))
+                if recovered:
+                    self.assertEqual(result["answer"], "Tối đa 18 sinh viên [1].")
+                    self.assertEqual([row["citation"] for row in result["sources"]], [1])
+                else:
+                    self.assertEqual(result["sources"], [])
+                    self.assertNotIn("18 sinh viên", result["answer"])

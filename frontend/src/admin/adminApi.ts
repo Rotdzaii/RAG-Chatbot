@@ -18,6 +18,15 @@ export type KnowledgeSource = {
 
 export type SourcePage = { items: KnowledgeSource[]; total: number; limit: number; offset: number }
 
+export type AdminAccount = { id: string; email: string | null; status: 'active' | 'banned' | 'unconfirmed' | 'deleted' }
+export type AccountPage = { items: AdminAccount[]; has_next: boolean }
+
+export async function listAccounts(token: string, page: number, email: string, signal: AbortSignal): Promise<AccountPage> {
+  const params = new URLSearchParams({ page: String(page) })
+  if (email) params.set('email', email)
+  return (await authorizedRequest('/admin/accounts?' + params, token, { signal })).json()
+}
+
 export type StatisticsRange = { from: string; to: string }
 export type StatisticsOutcome = 'answered' | 'partial' | 'insufficient_evidence' | 'clarification' | 'unavailable' | 'error'
 export type StatisticsMeasure = { count: number | null; ratio: number | null }
@@ -79,7 +88,7 @@ export async function listSources(token: string, offset = 0, sourceType = '', si
   if (sourceType) params.set('source_type', sourceType)
   if (filters.category != null) params.set('category', filters.category)
   if (filters.audience != null) params.set('audience', filters.audience)
-  return (await authorizedRequest(`/admin/knowledge-sources?${params}`, token, { signal })).json()
+  return (await authorizedRequest(`/admin/knowledge-sources?${params}`, token, { signal, cache: 'no-store' })).json()
 }
 
 export async function importSourceURL(token: string, url: string, metadata: SourceMetadataInput = {}) {
@@ -118,6 +127,16 @@ export function sourceFile(file: File): File {
 export function adminError(error: unknown): string {
   if (error instanceof ApiNetworkError) return 'Không kết nối được máy chủ. Kiểm tra kết nối rồi thử lại.'
   if (error instanceof ApiRequestError) {
+    if (error.status === 503) {
+      const ingestionMessages: Record<string, string> = {
+        'Embedding rate limited': 'Dịch vụ tạo chỉ mục đã chạm giới hạn. Hãy kiểm tra hạn mức trước khi thử lại.',
+        'Embedding unavailable': 'Không thể tạo chỉ mục cho tài liệu. Hãy kiểm tra dịch vụ embedding.',
+        'Source file storage is read-only': 'Kho tệp đang ở chế độ chỉ đọc. Admin chưa thể thêm hoặc thay tệp.',
+        'Source file storage write failed': 'Không thể lưu tệp gốc. Hãy kiểm tra cấu hình kho tệp.',
+        'Database unavailable': 'Không kết nối hoặc ghi được vào cơ sở dữ liệu.',
+      }
+      if (Object.hasOwn(ingestionMessages, error.message)) return ingestionMessages[error.message]
+    }
     const messages: Record<number, string> = {
       400: 'Dữ liệu chưa hợp lệ. Kiểm tra tài liệu hoặc địa chỉ liên kết.',
       404: 'Tài liệu không còn tồn tại. Hãy tải lại danh sách.',

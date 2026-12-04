@@ -1,5 +1,6 @@
 import logging
 import time
+from collections.abc import Mapping
 from threading import Lock
 from typing import Any, Sequence
 from uuid import UUID
@@ -8,6 +9,8 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.documents import Document
 from langchain_core.messages import BaseMessage
 from langchain_core.outputs import LLMResult
+
+from rag.progress import current
 
 
 LOGGER = logging.getLogger("uvicorn.error")
@@ -29,10 +32,23 @@ _COMPLETION_STAGES = {
     "prompt formatting",
     "output parsing",
 }
+OLLAMA_DURATION_FIELDS = ("total_duration", "load_duration", "prompt_eval_duration", "eval_duration")
+
+
+def log_ollama_timing(stage: str, elapsed_ms: float, metadata: Mapping[str, object]) -> None:
+    durations = {}
+    for key in OLLAMA_DURATION_FIELDS:
+        value = metadata.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            durations[f"{key}_ms"] = round(value / 1_000_000, 2)
+    progress = current.get()
+    LOGGER.info("[RAG] ollama timing request_id=%s stage=%s elapsed_ms=%.2f provider_ms=%s",
+                progress.request_id if progress else None, stage, elapsed_ms, durations)
 
 
 class LangChainTraceHandler(BaseCallbackHandler):
-    def __init__(self) -> None:
+    def __init__(self, ollama_stage: str = "generation") -> None:
+        self._ollama_stage = ollama_stage
         self._runs: dict[UUID, tuple[str, float]] = {}
         self._lock = Lock()
 
@@ -201,6 +217,9 @@ class LangChainTraceHandler(BaseCallbackHandler):
             self._short_run_id(run_id),
             elapsed_ms,
         )
+        metadata = next((item.generation_info for items in response.generations for item in items
+                         if item.generation_info), {})
+        log_ollama_timing(self._ollama_stage, elapsed_ms, metadata)
 
     def on_llm_error(
         self,

@@ -30,33 +30,56 @@ export type GroundedResult = {
   search_suggestions_html: string
 }
 
-export type QuestionResponse = {
+export type WebAnswer = {
+  text: string
+  sources: { title: string; url: string }[]
+}
+
+type RetrievedEvidence = {
+  retrieved_sources?: QuestionSource[]
+  retrieved_web_sources?: WebAnswer['sources']
+}
+
+export type PartialAnswer = RetrievedEvidence & { answer: string }
+
+type TurnMetadata = RetrievedEvidence & {
+  status?: 'completed' | 'stopped'
+  progress_stage?: QuestionStage
+}
+
+export type QuestionResponse = TurnMetadata & {
   answer: string
   sources: QuestionSource[]
   conversation_id: string
   grounding?: GroundedResult
+  web_answer?: WebAnswer
 }
 
 export type ConversationApiItem = {
   id: string
   title: string
   is_pinned: boolean
+  diverse_answers?: boolean
+  web_search_enabled?: boolean
   created_at: string
   updated_at: string
 }
 
-export type ConversationMessageApiItem = {
+export type ConversationMessageApiItem = TurnMetadata & {
   id: string
   conversation_id: string
   role: 'user' | 'assistant'
   content: string
   citations: unknown[] | null
+  web_answer?: WebAnswer
   created_at: string
 }
 
 export type ConversationPatch = {
   title?: string
   is_pinned?: boolean
+  diverse_answers?: boolean
+  web_search_enabled?: boolean
 }
 
 export type ApiErrorKind = 'validation' | 'not-found' | 'server' | 'request'
@@ -227,6 +250,19 @@ export async function askQuestion(
 
 export type QuestionStage = 'query' | 'retrieval' | 'generation' | 'web_search' | 'validation'
 
+function readQuestionResult(value: unknown): QuestionResponse {
+  const result = value as QuestionResponse | null
+  if (!result || typeof result.answer !== 'string' || typeof result.conversation_id !== 'string' || !Array.isArray(result.sources)) {
+    throw new ApiNetworkError()
+  }
+  return result
+}
+
+export async function stopQuestion(accessToken: string | undefined, requestId: string, signal: AbortSignal) {
+  const response = await authorizedRequest(`/questions/${encodeURIComponent(requestId)}/stop`, accessToken, { method: 'POST', signal })
+  return readQuestionResult(await response.json())
+}
+
 export async function getOriginalSourceFile(
   accessToken: string | undefined,
   versionId: string,
@@ -240,10 +276,17 @@ export async function askQuestionWithProgress(
   question: string, accessToken: string | undefined, requestId: string,
   conversationId: string | undefined, signal: AbortSignal,
   onProgress: (stage: QuestionStage) => void,
+  diverseAnswers: boolean,
+  webSearchEnabled: boolean,
+  onPartial: (partial: PartialAnswer) => void,
 ): Promise<QuestionResponse> {
   const response = await authorizedRequest('/questions/stream', accessToken, {
     method: 'POST', signal, headers: { Accept: 'text/event-stream' },
-    body: JSON.stringify({ question, top_k: 5, request_id: requestId, ...(conversationId ? { conversation_id: conversationId } : {}) }),
+    body: JSON.stringify({
+      question, top_k: 5, request_id: requestId, diverse_answers: diverseAnswers,
+      web_search_enabled: webSearchEnabled,
+      ...(conversationId ? { conversation_id: conversationId } : {}),
+    }),
   })
   if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new ApiNetworkError()
   const reader = response.body.getReader()
@@ -264,17 +307,21 @@ export async function askQuestionWithProgress(
         if (!payload) continue
         const data = JSON.parse(payload) as Record<string, unknown>
         if (data.request_id !== requestId) throw new ApiNetworkError()
+        if (event === 'partial') {
+          if (typeof data.answer !== 'string') throw new ApiNetworkError()
+          onPartial({
+            answer: data.answer,
+            retrieved_sources: Array.isArray(data.retrieved_sources) ? data.retrieved_sources : [],
+            retrieved_web_sources: Array.isArray(data.retrieved_web_sources) ? data.retrieved_web_sources : [],
+          })
+        }
         if (event === 'progress' && ['query', 'retrieval', 'generation', 'web_search', 'validation'].includes(String(data.stage))) onProgress(data.stage as QuestionStage)
         if (event === 'error') {
           const status = Number(data.status)
           if (status === 401) throw new QuestionAuthenticationError()
           throw new ApiRequestError(typeof data.detail === 'string' ? data.detail : 'Request failed', status, status === 404 ? 'not-found' : status >= 500 ? 'server' : 'request')
         }
-        if (event === 'result') {
-          const result = data.response as QuestionResponse | undefined
-          if (!result || typeof result.answer !== 'string' || typeof result.conversation_id !== 'string' || !Array.isArray(result.sources)) throw new ApiNetworkError()
-          return result
-        }
+        if (event === 'result') return readQuestionResult(data.response)
       }
     }
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }

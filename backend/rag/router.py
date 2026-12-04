@@ -1,14 +1,15 @@
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from threading import Event
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from google.genai.errors import APIError
 from langchain_google_genai._common import GoogleGenerativeAIError
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from sqlalchemy import delete
 from sqlalchemy.exc import SQLAlchemyError
 
 from auth import AuthenticatedUser, get_authenticated_user, require_admin
@@ -19,22 +20,24 @@ from rag.conversations import (
     expire_legacy_grounding,
     get_owned_conversation,
     list_recent_owned_messages,
+    recall_previous_user_message,
     update_owned_conversation,
 )
-from rag.external_answers import GroundedResult
-from rag.ingestion import ingest_document
+from rag.external_answers import GroundedResult, WebAnswer, WebSource
+from rag.ingestion import ingest_document, ingestion_error_detail
 from rag.ocr import OCRFailed, OCRUnavailable
-from rag.models import Conversation, Message
-from rag.qa import answer_question
+from rag.models import Conversation, Message, QuestionDraft
+from rag.qa import QuestionAnswer, answer_question
 from rag.provider_errors import ProviderCallError
 from rag.query_processing import QueryProcessingError
-from rag.question_outcomes import QuestionExecution, current_execution
+from rag.question_outcomes import Outcome, QuestionExecution, Resolution, current_execution
 from rag.question_tracking import (
-    PriorResponseDeleted, RequestFingerprintConflict, begin_turn, complete_turn, finish_rolled_back_turn,
+    PriorResponseDeleted, RequestFingerprintConflict, begin_turn, complete_turn, finish_rolled_back_turn, stop_turn,
 )
+from rag.question_drafts import LiveDraft, draft_key
 from rag.source_metadata import MetadataValue, RetrievalFilters
 from rag.progress import (
-    ProgressContext, QuestionCancelled, check_connected, current, message_id, notify, request_guard,
+    ProgressContext, QuestionCancelled, check_connected, current, message_id, notify, request_guard, Stage, turn_message_id,
 )
 
 
@@ -51,6 +54,8 @@ class QuestionRequest(BaseModel):
     conversation_id: UUID | None = None
     filters: RetrievalFilters | None = None
     request_id: UUID | None = None
+    diverse_answers: StrictBool | None = None
+    web_search_enabled: StrictBool | None = None
 
     @field_validator("question")
     @classmethod
@@ -81,13 +86,29 @@ class QuestionResponse(BaseModel):
     sources: list[QuestionSource]
     conversation_id: UUID
     grounding: GroundedResult | None = Field(default=None, exclude_if=lambda value: value is None)
+    web_answer: WebAnswer | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    status: Literal["stopped"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    retrieved_sources: list[QuestionSource] | None = Field(default=None, exclude_if=lambda value: value is None)
+    retrieved_web_sources: list[WebSource] | None = Field(default=None, exclude_if=lambda value: value is None)
+    progress_stage: Stage | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+def saved_response(message: Message) -> QuestionResponse:
+    return QuestionResponse(answer=message.content, sources=message.citations or [],
+                            conversation_id=message.conversation_id, web_answer=getattr(message, "web_answer", None),
+                            **(getattr(message, "stop_details", None) or {}))
 
 
 def question_fingerprint(request: QuestionRequest) -> str:
-    # Preserve fingerprints written before request_id and metadata filters were added.
+    # Preserve fingerprints for legacy clients and distinguish an explicit per-turn choice.
     excluded = {"request_id"}
     if request.filters is None or not request.filters.model_dump(exclude_none=True):
         excluded.add("filters")
+    if request.diverse_answers is None:
+        excluded.add("diverse_answers")
+    if request.web_search_enabled is None:
+        excluded.add("web_search_enabled")
     return sha256(request.model_dump_json(exclude=excluded).encode()).hexdigest()
 
 
@@ -102,6 +123,16 @@ def answer_question_request(
         token = current.set(ProgressContext(request.request_id, question_fingerprint(request), Event(), lambda _: None))
     try:
         return _answer_question_request(request, authenticated_user, http_response)
+    except HTTPException as error:
+        # A slow provider can fail after a different worker has already saved
+        # the stop. The terminal event must agree with the committed history.
+        progress = current.get()
+        if error.status_code >= 500 and progress and progress.partial:
+            with suppress(SQLAlchemyError), SessionLocal() as session:
+                saved = session.get(Message, message_id(authenticated_user.id, "assistant"))
+                if saved is not None and saved.stop_details:
+                    return saved_response(saved)
+        raise
     finally:
         if token is not None:
             current.reset(token)
@@ -116,6 +147,7 @@ def _answer_question_request(
     execution = QuestionExecution()
     execution_token = current_execution.set(execution)
     attempt = None
+    progress = current.get()
     try:
         guard.enter_context(request_guard(session, authenticated_user.id))
         progress = current.get()
@@ -129,11 +161,7 @@ def _answer_question_request(
                     raise HTTPException(status_code=409, detail="Question request does not match")
                 notify("validation")
                 cleaned = expire_legacy_grounding(saved)
-                replay = QuestionResponse(
-                    answer=saved.content,
-                    sources=saved.citations or [],
-                    conversation_id=saved.conversation_id,
-                )
+                replay = saved_response(saved)
                 if cleaned:
                     check_connected()
                     session.commit()
@@ -156,25 +184,34 @@ def _answer_question_request(
         except PriorResponseDeleted as error:
             raise HTTPException(status_code=410, detail="Question response was deleted") from error
 
-        if conversation is None:
-            result = answer_question(
-                session,
-                request.question,
-                top_k=request.top_k,
-                **({"filters": request.filters} if request.filters is not None else {}),
-            )
+        diverse_answers = request.diverse_answers
+        if diverse_answers is None and conversation is not None:
+            diverse_answers = getattr(conversation, "diverse_answers", False)
+        # Only PATCH changes permission on an existing conversation. The question
+        # may supply an initial choice when it creates a conversation.
+        web_search_enabled = (
+            getattr(conversation, "web_search_enabled", False)
+            if conversation is not None else bool(request.web_search_enabled)
+        )
+        if progress and progress.partial is not None:
+            progress.draft = LiveDraft(session, authenticated_user.id, progress.request_id,
+                                       request.model_dump(mode="json"), progress.partial)
+        recalled = recall_previous_user_message(
+            session, request.question, request.conversation_id, authenticated_user.id,
+        )
+        if recalled is not None:
+            notify("query")
+            result = QuestionAnswer(recalled, [], cited_source_indices=(), resolution=Resolution(Outcome.ANSWERED))
         else:
-            history = list_recent_owned_messages(
-                session,
-                conversation.id,
-                authenticated_user.id,
-            )
             result = answer_question(
                 session,
                 request.question,
                 top_k=request.top_k,
-                history=history,
+                **({"history": list_recent_owned_messages(session, conversation.id, authenticated_user.id)}
+                   if conversation is not None else {}),
                 **({"filters": request.filters} if request.filters is not None else {}),
+                **({"diverse_answers": True} if diverse_answers else {}),
+                **({"web_search_enabled": True} if web_search_enabled else {}),
             )
         notify("validation")
         sources = [
@@ -198,57 +235,22 @@ def _answer_question_request(
                 or citation in result.cited_source_indices
             )
         ]
-        user_message_time = datetime.now(timezone.utc)
-        assistant_message_time = user_message_time + timedelta(microseconds=1)
-        if conversation is None:
-            conversation = Conversation(
-                id=message_id(authenticated_user.id, "conversation") or uuid4(),
-                user_id=authenticated_user.id,
-                title=create_title_from_question(request.question),
-                is_pinned=False,
-                created_at=user_message_time,
-                updated_at=assistant_message_time,
-            )
-            session.add(conversation)
-        else:
-            conversation = update_owned_conversation(
-                session,
-                conversation.id,
-                authenticated_user.id,
-                updated_at=assistant_message_time,
-            )
-            if conversation is None:
-                session.rollback()
-                finish_rolled_back_turn(session, attempt, execution)
-                attempt = None
-                raise HTTPException(status_code=404, detail="Conversation not found")
-
-        assistant_id = message_id(authenticated_user.id, "assistant") or uuid4()
-        session.add_all(
-            [
-                Message(
-                    id=message_id(authenticated_user.id, "user") or uuid4(),
-                    conversation_id=conversation.id,
-                    role="user",
-                    content=request.question,
-                    citations=[{"request_fingerprint": progress.fingerprint}] if progress else None,
-                    created_at=user_message_time,
-                ),
-                Message(
-                    id=assistant_id,
-                    conversation_id=conversation.id,
-                    role="assistant",
-                    content=expire_grounded_text(result.answer) if result.grounding else result.answer,
-                    citations=[source.model_dump(mode="json") for source in sources],
-                    created_at=assistant_message_time,
-                ),
-            ]
+        if progress and progress.draft is not None:
+            progress.draft.claim(session)
+        conversation, assistant_id = _save_pair(
+            session, authenticated_user.id, request, conversation, diverse_answers, web_search_enabled,
+            progress.request_id if progress else None, progress.fingerprint if progress else None,
+            content=expire_grounded_text(result.answer) if result.grounding else result.answer,
+            citations=[source.model_dump(mode="json") for source in sources],
+            web_answer=result.web_answer.model_dump(mode="json") if result.web_answer else None,
+            pending_web_question=result.pending_web_question,
         )
         response = QuestionResponse(
             answer=result.answer,
             sources=sources,
             conversation_id=conversation.id,
             grounding=result.grounding,
+            web_answer=result.web_answer,
         )
         if http_response is not None and result.grounding:
             http_response.headers["Cache-Control"] = "no-store"
@@ -257,9 +259,16 @@ def _answer_question_request(
                       citations_validated=result.cited_source_indices is not None)
         check_connected()
         session.commit()
+        if progress:
+            progress.draft = None
         return response
     except QuestionCancelled:
         session.rollback()
+        if progress and not progress.cancelled.is_set():
+            saved = session.get(Message, message_id(authenticated_user.id, "assistant"))
+            if saved is not None:
+                progress.draft = None
+                return saved_response(saved)
         finish_rolled_back_turn(session, attempt, execution)
         raise
     except HTTPException:
@@ -301,8 +310,103 @@ def _answer_question_request(
         current_execution.reset(execution_token)
         try:
             session.close()
+            if progress and progress.draft is not None:
+                progress.draft.discard()
+                progress.draft = None
         finally:
             guard.close()
+
+
+def _save_pair(session, user_id, request, conversation, diverse_answers, web_search_enabled,
+               request_id, fingerprint, *, content, citations, web_answer=None,
+               pending_web_question=None, stop_details=None):
+    def identifier(role):
+        return turn_message_id(user_id, request_id, role) if request_id else uuid4()
+
+    user_message_time = datetime.now(timezone.utc)
+    assistant_message_time = user_message_time + timedelta(microseconds=1)
+    if conversation is None:
+        conversation = Conversation(
+            id=identifier("conversation"),
+            user_id=user_id,
+            title=create_title_from_question(request.question),
+            is_pinned=False,
+            diverse_answers=bool(diverse_answers),
+            web_search_enabled=web_search_enabled,
+            created_at=user_message_time,
+            updated_at=assistant_message_time,
+        )
+        session.add(conversation)
+    else:
+        conversation = update_owned_conversation(
+            session,
+            conversation.id,
+            user_id,
+            updated_at=assistant_message_time,
+        )
+        if conversation is None:
+            session.rollback()
+            raise HTTPException(status_code=404, detail="Conversation not found")
+
+    assistant_id = identifier("assistant")
+    session.add_all(
+        [
+            Message(
+                id=identifier("user"),
+                conversation_id=conversation.id,
+                role="user",
+                content=request.question,
+                citations=[{"request_fingerprint": fingerprint}] if fingerprint else None,
+                created_at=user_message_time,
+            ),
+            Message(
+                id=assistant_id,
+                conversation_id=conversation.id,
+                role="assistant",
+                content=content,
+                citations=citations,
+                web_answer=web_answer,
+                stop_details=stop_details,
+                pending_web_question=pending_web_question,
+                created_at=assistant_message_time,
+            ),
+        ]
+    )
+    return conversation, assistant_id
+
+
+@router.post("/questions/{request_id}/stop", response_model=QuestionResponse)
+def stop_question(request_id: UUID, user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)]):
+    with SessionLocal() as session, session.begin():
+        # Competing DELETEs serialize across backend processes. Only the winner
+        # may create the message pair, and its commit publishes both together.
+        draft = session.scalar(delete(QuestionDraft).where(*draft_key(user.id, request_id)).returning(QuestionDraft))
+        if draft is None:
+            saved = session.get(Message, turn_message_id(user.id, request_id, "assistant"))
+            if saved is None or get_owned_conversation(session, saved.conversation_id, user.id) is None:
+                raise HTTPException(status_code=404, detail="Question not found")
+            return saved_response(saved)
+        request = QuestionRequest.model_validate(draft.payload)
+        conversation = None
+        if request.conversation_id:
+            conversation = get_owned_conversation(session, request.conversation_id, user.id)
+            if conversation is None:
+                raise HTTPException(status_code=404, detail="Conversation not found")
+        content = draft.snapshot["answer"]
+        details = {key: draft.snapshot[key] for key in ("retrieved_sources", "retrieved_web_sources", "progress_stage")
+                   if key in draft.snapshot}
+        details["status"] = "stopped"
+        citations = draft.snapshot.get("sources", [])
+        web_answer = draft.snapshot.get("web_answer")
+        conversation, assistant_id = _save_pair(
+            session, user.id, request, conversation, request.diverse_answers, bool(request.web_search_enabled),
+            request_id, question_fingerprint(request), content=content, citations=citations,
+            web_answer=web_answer, stop_details=details,
+        )
+        session.flush()
+        stop_turn(session, user.id, request_id, assistant_id)
+        return QuestionResponse(answer=content, sources=citations, conversation_id=conversation.id,
+                                web_answer=web_answer, **details)
 
 
 @router.post(
@@ -341,7 +445,9 @@ def upload_document(
         raise HTTPException(status_code=400, detail=str(error)) from error
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Database unavailable") from error
-    except (GoogleGenerativeAIError, RuntimeError, OSError) as error:
-        raise HTTPException(status_code=503, detail="Ingestion is unavailable") from error
+    except (APIError, GoogleGenerativeAIError, RuntimeError, OSError) as error:
+        raise HTTPException(
+            status_code=503, detail=ingestion_error_detail(error) or "Ingestion is unavailable",
+        ) from error
     finally:
         session.close()

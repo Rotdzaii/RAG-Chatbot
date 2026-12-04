@@ -3,6 +3,7 @@ import type { ChatTurn } from './types'
 import { GoogleGrounding } from './GoogleGrounding'
 import type { QuestionStage } from '../api'
 import { AnswerSources } from './AnswerSources'
+import { RetrievedSources } from './RetrievedSources'
 import { citationFileError, useCitationFile } from './useCitationFile'
 import { SourceFilePreview } from '../SourceFilePreview'
 
@@ -13,6 +14,11 @@ const progressLabels: Record<QuestionStage | 'sending', string> = {
 }
 
 const AnswerMarkdown = lazy(() => import('./AnswerMarkdown'))
+
+const stageNames: Record<QuestionStage, string> = {
+  query: 'Xử lý câu hỏi', retrieval: 'Tìm tài liệu', generation: 'Soạn câu trả lời',
+  web_search: 'Tra cứu web', validation: 'Kiểm tra câu trả lời',
+}
 
 type ChatTranscriptProps = {
   turns: ChatTurn[]
@@ -41,23 +47,47 @@ export function ChatTranscript({ turns, isRequestPending, accessToken, container
             <div className="assistant-message">
               <span className="message-label assistant-identity"><span className="account-avatar assistant-avatar" aria-hidden="true">V</span>Trợ lý</span>
               {turn.status === 'pending' && (
-                <p className="message-text waiting-message" role="status" aria-atomic="true">
-                  <span className="waiting-dot" aria-hidden="true" />
-                  <span className="waiting-label">
-                    {progressLabels[turn.stage]}
-                    <span className="waiting-shine" data-text={progressLabels[turn.stage]} aria-hidden="true" />
-                  </span>
-                </p>
+                <>
+                  {turn.partial?.answer && <p className="message-text answer-content partial-answer">{turn.partial.answer}</p>}
+                  <RetrievedSources documents={turn.partial?.retrieved_sources} websites={turn.partial?.retrieved_web_sources} />
+                  {turn.stopError && <p role="alert" className="message-error">{turn.stopError}</p>}
+                  <p className="message-text waiting-message" role="status" aria-atomic="true">
+                    <span className="waiting-dot" aria-hidden="true" />
+                    <span className="waiting-label">
+                      {turn.stopping ? 'Đang ngưng trả lời…' : progressLabels[turn.stage]}
+                      <span className="waiting-shine" data-text={turn.stopping ? 'Đang ngưng trả lời…' : progressLabels[turn.stage]} aria-hidden="true" />
+                    </span>
+                  </p>
+                </>
               )}
               {turn.status === 'complete' && (
                 <div className={revealTurnId === turn.id ? 'answer-reveal' : undefined} onAnimationEnd={onRevealEnd}>
-                  {turn.response.answer && <div className="message-text answer-content">
+                  {turn.response.answer && (turn.response.status === 'stopped'
+                    ? <p className="message-text answer-content partial-answer">{turn.response.answer}</p>
+                    : <div className="message-text answer-content">
                     <Suspense fallback={<p>{turn.response.answer}</p>}>
                       <AnswerMarkdown answer={turn.response.answer} sources={turn.response.sources} onOpenFile={openFile} />
                     </Suspense>
-                  </div>}
+                  </div>)}
                   <AnswerSources answer={turn.response.answer} sources={turn.response.sources} onOpenFile={openFile} />
+                  {turn.response.status === 'stopped' && <>
+                    <RetrievedSources documents={turn.response.retrieved_sources} websites={turn.response.retrieved_web_sources} />
+                    <p className="turn-stop-status" role="status">Đã ngưng{turn.response.progress_stage && ` · ${stageNames[turn.response.progress_stage]}`}</p>
+                  </>}
                   {turn.response.grounding && <GoogleGrounding result={turn.response.grounding} />}
+                  {turn.response.web_answer && (
+                    <section className="web-answer" aria-label="Thông tin cập nhật từ web">
+                      <strong>Thông tin cập nhật từ web</strong>
+                      <p>{turn.response.web_answer.text}</p>
+                      <ul aria-label="Nguồn web">
+                        {turn.response.web_answer.sources.map(source => (
+                          <li key={source.url}>
+                            <a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
                 </div>
               )}
               {turn.status === 'error' && (

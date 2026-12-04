@@ -6,6 +6,35 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { fixture, file, urlSource, longFilename } from './admin-fixtures'
 const reviewDir = process.env.ADMIN_REVIEW_DIR ?? '../data/admin-review'
 
+test('account directory searches by email and resets pagination', async ({ page }) => {
+  await fixture(page)
+  const requests: URL[] = []
+  await page.route('**/admin/accounts?*', async route => {
+    const url = new URL(route.request().url())
+    requests.push(url)
+    expect(route.request().headers().authorization).toMatch(/^Bearer /)
+    const filtered = url.searchParams.has('email')
+    const second = url.searchParams.get('page') === '2'
+    await route.fulfill({ json: {
+      items: [{ id: 'fixture', email: filtered ? 'find@example.test' : `page${second ? '2' : '1'}@example.test`, status: filtered ? 'banned' : 'active' }],
+      has_next: !filtered && !second,
+    } })
+  })
+  await page.goto('/admin')
+  await page.getByRole('link', { name: 'Tài khoản', exact: true }).click()
+  await expect(page.getByText('page1@example.test')).toBeVisible()
+  await expect(page.getByText('Đã xác thực')).toBeVisible()
+  await page.getByRole('button', { name: 'Trang sau' }).click()
+  await expect(page.getByText('page2@example.test')).toBeVisible()
+  await page.getByRole('searchbox', { name: 'Tìm theo email' }).fill('find@')
+  await page.getByRole('button', { name: 'Tìm kiếm' }).click()
+  await expect(page.getByText('find@example.test')).toBeVisible()
+  await expect(page.getByText('Đã khóa')).toBeVisible()
+  expect(requests.at(-1)?.searchParams.get('email')).toBe('find@')
+  expect(requests.at(-1)?.searchParams.get('page')).toBe('1')
+  await expect(page.getByRole('button', { name: 'Trang sau' })).toBeDisabled()
+})
+
 async function signIn(page: Page) {
   await page.getByLabel('Email', { exact: true }).fill('admin@gmail.com')
   await page.getByLabel('Mật khẩu', { exact: true }).fill('fixture-password')

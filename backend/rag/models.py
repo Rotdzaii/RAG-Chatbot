@@ -94,6 +94,7 @@ class SourceFileVersion(Base):
     mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    storage_object_key: Mapped[str | None] = mapped_column(String(138), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False,
     )
@@ -190,6 +191,12 @@ class Conversation(Base):
     is_pinned: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False
     )
+    diverse_answers: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    web_search_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )
@@ -233,6 +240,9 @@ class Message(Base):
     citations: Mapped[list[dict[str, object]] | None] = mapped_column(
         JSONB, nullable=True
     )
+    web_answer: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
+    pending_web_question: Mapped[str | None] = mapped_column(Text, nullable=True)
+    stop_details: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )
@@ -244,6 +254,17 @@ class Message(Base):
         if value not in {"user", "assistant"}:
             raise ValueError("Message role must be 'user' or 'assistant'")
         return value
+
+
+class QuestionDraft(Base):
+    """Public progress shared by workers until a stream reaches a terminal state."""
+    __tablename__ = "question_drafts"
+
+    user_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True)
+    attempt_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    payload: Mapped[dict] = mapped_column(JSONB)
+    snapshot: Mapped[dict] = mapped_column(JSONB)
 
 
 class QuestionTurn(Base):

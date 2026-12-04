@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import vluLogo from '../assets/vlu-logo.svg'
 import { AccountControl } from '../auth/AccountControl'
+import type { ChatSettingsProps } from '../auth/ChatSettings'
 import { ConversationList } from './ConversationList'
 import { ConversationSearchButton } from './ConversationSearchButton'
 import { NewConversationIcon } from './NewConversationIcon'
@@ -10,9 +11,9 @@ type MobileHistoryDrawerProps = {
   isOpen: boolean
   conversations: Conversation[]
   activeConversationId: string | null
-  pendingConversationId: string | null
   isHistoryLoading: boolean
   historyError?: string
+  chatSettings: ChatSettingsProps
   onClose: () => void
   onSearch: () => void
   onCreate: () => void
@@ -24,9 +25,9 @@ export function MobileHistoryDrawer({
   isOpen,
   conversations,
   activeConversationId,
-  pendingConversationId,
   isHistoryLoading,
   historyError,
+  chatSettings,
   onClose,
   onSearch,
   onCreate,
@@ -126,7 +127,6 @@ export function MobileHistoryDrawer({
         <ConversationList
           conversations={conversations}
           activeConversationId={activeConversationId}
-          pendingConversationId={pendingConversationId}
           isLoading={isHistoryLoading}
           loadError={historyError}
           onRetryLoad={onRetryHistory}
@@ -137,7 +137,7 @@ export function MobileHistoryDrawer({
         />
 
         <div className="history-drawer__footer">
-          <AccountControl />
+          <AccountControl chatSettings={chatSettings} />
         </div>
       </aside>
     </div>

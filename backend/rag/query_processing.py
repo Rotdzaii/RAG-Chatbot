@@ -6,12 +6,13 @@ import time
 import unicodedata
 from typing import Sequence
 
-from google.genai.errors import APIError
+from langchain_core.exceptions import OutputParserException
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_google_genai._common import GoogleGenerativeAIError
-from pydantic import SecretStr, ValidationError
+from langchain_core.language_models.chat_models import BaseChatModel
+from pydantic import ValidationError
 
+from rag.chat_models import chat_model
+from rag.openrouter_streaming import structured_output
 from rag.query_contract import (
     QUERY_PROCESSING_MODEL,
     QUERY_PROCESSING_SYSTEM_INSTRUCTION,
@@ -20,10 +21,12 @@ from rag.query_contract import (
     QueryProcessingResult,
 )
 from rag.provider_errors import (
+    MODEL_CALL_ERRORS,
     exception_chain,
     provider_error_kind,
     provider_status_code,
 )
+from rag.tracing import LangChainTraceHandler
 
 
 LOGGER = logging.getLogger("uvicorn.error")
@@ -80,36 +83,36 @@ class QueryProcessingError(RuntimeError):
 
 def _error_category(error: BaseException) -> str:
     chain = exception_chain(error)
-    if any(isinstance(item, TimeoutError) for item in chain):
+    if provider_error_kind(error) == "timeout":
         return "timeout"
-    if any(isinstance(item, ValidationError) for item in chain):
+    if any(isinstance(item, (ValidationError, OutputParserException)) for item in chain):
         return "schema_validation"
-    if any(isinstance(item, (APIError, GoogleGenerativeAIError)) for item in chain):
+    if any(isinstance(item, MODEL_CALL_ERRORS) for item in chain):
         return "provider"
     return "unknown"
 
 
-def _get_query_model() -> ChatGoogleGenerativeAI:
+def _get_query_model() -> BaseChatModel:
     from config import settings
 
-    api_key: SecretStr | None = settings.gemini_api_key
-    if api_key is None or not api_key.get_secret_value():
-        raise RuntimeError("GEMINI_API_KEY is required for query processing")
-    return ChatGoogleGenerativeAI(
-        model=getattr(settings, "rag_query_model", QUERY_PROCESSING_MODEL), api_key=api_key
-    )
+    return chat_model(getattr(settings, "rag_query_model", QUERY_PROCESSING_MODEL))
 
 
 def _format_history(history: Sequence[HistoryMessage]) -> str:
     if not history:
         return "(empty)"
-    return "\n".join(f"{message.role}: {message.content}" for message in history)
+    formatted = "\n".join(f"{message.role}: {message.content}" for message in history)
+    if history[-1].role == "assistant" and history[-1].pending_web_question:
+        formatted += f"\nImmediately preceding pending public web question: {history[-1].pending_web_question}"
+    return formatted
 
 
 def process_query(
     question: str,
     history: Sequence[HistoryMessage] = (),
 ) -> QueryProcessingResult:
+    from config import settings
+
     started_at = time.perf_counter()
     normalized = unicodedata.normalize("NFC", " ".join(question.split()))
     if _VLU_INVENTORY.fullmatch(normalized) or _ASSISTANT_INVENTORY.fullmatch(normalized):
@@ -119,17 +122,18 @@ def process_query(
         )
     history_used = bool(history)
     try:
-        structured_model = _get_query_model().with_structured_output(QueryDecision)
+        structured_model = structured_output(_get_query_model(), QueryDecision)
         prompt = QUERY_PROCESSING_PROMPT.invoke(
             {"history": _format_history(history), "question": question}
         )
-        raw_decision = structured_model.invoke(prompt)
+        config = {"callbacks": [LangChainTraceHandler("query")]} if getattr(settings, "rag_trace_enabled", False) else None
+        raw_decision = structured_model.invoke(prompt, **({"config": config} if config else {}))
         decision = (
             raw_decision
             if isinstance(raw_decision, QueryDecision)
             else QueryDecision.model_validate(raw_decision)
         )
-    except (APIError, GoogleGenerativeAIError, RuntimeError, ValueError, TimeoutError) as error:
+    except (*MODEL_CALL_ERRORS, RuntimeError, ValueError) as error:
         elapsed_ms = (time.perf_counter() - started_at) * 1000
         category = _error_category(error)
         error_kind = provider_error_kind(error)
@@ -152,7 +156,7 @@ def process_query(
             provider_error_kind=error_kind,
             provider_status_code=status_code,
             elapsed_ms=elapsed_ms,
-        ) from error
+        ) from None
 
     elapsed_ms = (time.perf_counter() - started_at) * 1000
     LOGGER.info(

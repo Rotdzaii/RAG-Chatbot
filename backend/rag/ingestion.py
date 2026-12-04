@@ -1,18 +1,46 @@
+import logging
 from hashlib import sha256
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from google.genai.errors import APIError
+from langchain_google_genai._common import GoogleGenerativeAIError
 from sqlalchemy.orm import Session
 
 from rag.chunking import TextChunk, chunk_text_with_offsets
 from rag.embeddings import embed_documents
 from rag.extraction import PageSpan, extract_content
-from rag.index_provenance import CHUNKING_PROFILE, current_embedding_profile
+from rag.index_provenance import OLLAMA_PDF_CHUNKING_PROFILE, current_chunking_profile, current_embedding_profile
 from rag.models import Chunk, Document, SourceFileVersion
-from rag.source_files import cleanup_version, store_version
+from rag.provider_errors import MODEL_CALL_ERRORS, ProviderCallError, provider_error_kind, provider_status_code
+from rag.source_files import (
+    SourceFileWriteError, SourceFileWritesDisabled, check_source_file_write, cleanup_version,
+    make_supabase_object_key, store_source_file,
+)
 from rag.source_metadata import normalize_metadata
 
 
 MAX_URL_CHUNKS = 50
+logger = logging.getLogger("uvicorn.error")
+
+
+class SourceEmbeddingError(RuntimeError):
+    pass
+
+
+def ingestion_error_detail(error: Exception) -> str | None:
+    cause = error.__cause__ or error
+    if isinstance(error, (SourceEmbeddingError, ProviderCallError, APIError, GoogleGenerativeAIError)):
+        kind = provider_error_kind(cause)
+        logger.warning("[RAG] ingestion stage=embedding exception=%s kind=%s status=%s",
+                       type(cause).__name__, kind, provider_status_code(cause))
+        return "Embedding rate limited" if kind == "rate_limit" else "Embedding unavailable"
+    if isinstance(error, SourceFileWritesDisabled):
+        logger.warning("[RAG] ingestion stage=storage reason=writes_disabled")
+        return "Source file storage is read-only"
+    if isinstance(error, SourceFileWriteError):
+        logger.warning("[RAG] ingestion stage=storage exception=%s", type(cause).__name__)
+        return "Source file storage write failed"
+    return None
 
 
 def _chunk_page_range(
@@ -49,13 +77,38 @@ def _prepare_chunks(
     content: bytes, mime_type: str, *, is_url: bool
 ) -> tuple[list[TextChunk], tuple[PageSpan, ...], list[list[float]]]:
     extracted = extract_content(content, mime_type)
-    chunks = chunk_text_with_offsets(extracted.text)
+    if extracted.page_spans and current_chunking_profile(mime_type) == OLLAMA_PDF_CHUNKING_PROFILE:
+        chunks = [
+            TextChunk(chunk.content, span.start_offset + chunk.start_offset, span.start_offset + chunk.end_offset)
+            for span in extracted.page_spans
+            for chunk in chunk_text_with_offsets(extracted.text[span.start_offset:span.end_offset])
+        ]
+    else:
+        chunks = chunk_text_with_offsets(extracted.text)
     if is_url and len(chunks) > MAX_URL_CHUNKS:
         raise ValueError("URL source exceeds 50 chunks")
-    embeddings = embed_documents([chunk.content for chunk in chunks])
-    if len(embeddings) != len(chunks):
-        raise ValueError("Chunk and embedding counts must match")
+    try:
+        embeddings = embed_documents([chunk.content for chunk in chunks])
+        if len(embeddings) != len(chunks):
+            raise ValueError("Chunk and embedding counts must match")
+    except (*MODEL_CALL_ERRORS, APIError, GoogleGenerativeAIError, RuntimeError, ValueError) as error:
+        raise SourceEmbeddingError("Could not create the document embeddings") from error
     return chunks, extracted.page_spans, embeddings
+
+
+def create_source_file_version(
+    filename: str, mime_type: str, content_hash: str, byte_size: int,
+    *, document_id: UUID | None = None,
+) -> SourceFileVersion:
+    version_id = uuid4()
+    return SourceFileVersion(
+        id=version_id,
+        document_id=document_id,
+        mime_type=mime_type,
+        content_hash=content_hash,
+        byte_size=byte_size,
+        storage_object_key=make_supabase_object_key(filename, version_id, mime_type),
+    )
 
 
 def ingest_document(
@@ -73,16 +126,16 @@ def ingest_document(
 
     category = normalize_metadata(category)
     audience = normalize_metadata(audience)
+    if source_url is None:
+        check_source_file_write()
     chunks, page_spans, embeddings = _prepare_chunks(
         content, mime_type, is_url=source_url is not None
     )
 
     digest = sha256(content).hexdigest()
     file_version = (
-        SourceFileVersion(
-            id=uuid4(), mime_type=mime_type, content_hash=digest,
-            byte_size=len(content),
-        ) if source_url is None else None
+        create_source_file_version(filename, mime_type, digest, len(content))
+        if source_url is None else None
     )
     document = Document(
         filename=filename,
@@ -93,7 +146,7 @@ def ingest_document(
         category=category,
         audience=audience,
         embedding_profile=current_embedding_profile(),
-        chunking_profile=CHUNKING_PROFILE,
+        chunking_profile=current_chunking_profile(mime_type),
         file_versions=[file_version] if file_version is not None else [],
         chunks=[
             _build_chunk(
@@ -113,14 +166,14 @@ def ingest_document(
     stored = False
     try:
         if file_version is not None:
-            store_version(file_version.id, mime_type, content)
+            store_source_file(file_version.id, mime_type, content, object_key=file_version.storage_object_key)
             stored = True
         session.add(document)
         session.commit()
     except Exception:
         session.rollback()
         if stored and file_version is not None:
-            cleanup_version(file_version.id, mime_type)
+            cleanup_version(file_version.id, mime_type, object_key=file_version.storage_object_key)
         raise
 
     return document

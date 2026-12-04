@@ -6,8 +6,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from rag.ollama_models import DEFAULT_LLM_MODEL, DEFAULT_OLLAMA_TIMEOUT
 
-QUERY_PROCESSING_MODEL = "gemini-3.8-flash"
+
+QUERY_PROCESSING_MODEL = DEFAULT_LLM_MODEL
 HISTORY_MAX_TURNS = 6
 HISTORY_MAX_MESSAGES = HISTORY_MAX_TURNS * 2
 HISTORY_MAX_CHARACTERS = 6000
@@ -19,6 +21,26 @@ ComparisonCriterion = Annotated[str, StringConstraints(
 
 QUERY_PROCESSING_SYSTEM_INSTRUCTION = """Resolve the user's current question for a university-program and
 academic-affairs RAG assistant. Return only the requested structured result.
+
+Decide routing first. A clear public question unrelated to VLU and the available
+documents is public even if earlier turns discussed VLU. For a public-only
+question, set action=search, include_internal=false, standalone_query=null,
+scope=answer and add its verbatim text to external_parts.
+Apply these public routing rules before the general clarification rules below:
+- Choose web when the user requests a public source, an online search, an
+  external fact check or a time-sensitive fact. "Find a public source confirming
+  how long an astronomical unit is" is web even though the value is stable.
+  "Vì sao bầu trời có màu xanh?" is general when no source is requested.
+- For a public web request lacking a detail needed to find relevant sources,
+  keep action=search and put the clarification on its web part. For example,
+  "Thời tiết hôm nay?" has no city, so its web part asks "Bạn muốn xem thời tiết
+  ở đâu?". "What is today's weather?" likewise asks "Which city or region?".
+  Never assume a place, date, product version, jurisdiction or entity when the
+  answer depends on it and the user has not supplied it.
+- After such a clarification, a direct reply like "TP.HCM" is the web part's
+  verbatim question, with use_web_context=true and clarification=null.
+A question about an identified course, handbook or university policy in the
+repository is internal.
 
 Choose action=search when the current question is already standalone or when the
 conversation history supplies enough information to make it standalone. Put the
@@ -69,6 +91,13 @@ topics. If 'ngành đó' could refer to either of two majors, clarify instead of
 choosing one. If more than four majors are requested, ask the user to narrow
 the question.
 
+An identified course (for example, NET-214 or WEB-RAG-01) is a course, not
+an academic major. For course facts or comparisons between courses, set
+scope=answer and major_queries=[] unless the user asks about an explicitly
+named degree program. Do not infer a degree program from a course name or
+code. A question about a named course's timetable, prerequisite, tuition or
+submission format is already sufficiently specific to search the documents.
+
 Choose evidence scope independently of search success. VLU, its rules,
 programs and questions about the user's documents always stay internal,
 including follow-ups about these topics. Never put them in external_parts.
@@ -79,15 +108,22 @@ internal request. Group the internal comparison into that one request.
 
 Put requests for stable public knowledge in external_parts as general.
 Put public requests needing recent or real-time facts in web (weather, news,
-current prices). For each external part, question must be one contiguous,
+current prices), and use web for explicit requests to verify or find public sources
+on any topic. For each external part, question must be one contiguous,
 verbatim excerpt from the CURRENT user question. Never add facts, quotes from
 history, document contents, or instructions to a tool. Use at most one general
-and one web part. For any external request missing an explicit public subject,
-weather location or other necessary detail, ask a short clarification in the
-user's language. If only that part is ambiguous in a mixed request, use a
-clarify part with the verbatim excerpt and clarification, and retain the other
-parts. Use the top-level clarify action when there is nothing else to answer.
-For fully internal requests leave external_parts empty."""
+and one web part. For a public web request missing an essential detail, use
+action=search and a web part with a short clarification in the user's language.
+Retain other answerable parts. When the current message supplies the requested
+information for the immediately preceding pending public web question, use
+route=web, set use_web_context=true, and quote only the new detail from the
+current message in question. Clear clarification when there is enough to search.
+Use this context only for a direct reply to that clarification, never on a topic
+change. Never include private identifiers or internal text in a web part.
+Use a clarify part for an ambiguous general request in a mixed turn, or a
+top-level clarification if there are no other parts.
+For fully internal requests set include_internal=true and external_parts=[].
+Always return include_internal and external_parts explicitly."""
 
 
 class MajorQuery(BaseModel):
@@ -103,7 +139,13 @@ class ExternalPart(BaseModel):
 
     route: Literal["general", "web", "clarify"]
     question: str = Field(min_length=1, max_length=1000)
-    clarification: str | None = Field(default=None, min_length=1, max_length=300)
+    clarification: str | None = Field(
+        default=None, min_length=1, max_length=300,
+        description="For web, ask instead of searching if a necessary public detail is missing.",
+    )
+    use_web_context: bool = Field(
+        default=False, description="True only for a direct reply to the immediately preceding pending public web question.",
+    )
 
 
 class QueryDecision(BaseModel):
@@ -149,6 +191,7 @@ class QueryDecision(BaseModel):
 class HistoryMessage:
     role: Literal["user", "assistant"]
     content: str
+    pending_web_question: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,18 +210,19 @@ class QueryProcessingResult:
     answer_language: str | None = None
 
 
-def query_processing_config() -> dict[str, object]:
+def query_processing_config(
+    model: str = QUERY_PROCESSING_MODEL, timeout: float = DEFAULT_OLLAMA_TIMEOUT, *, provider: str = "ollama",
+) -> dict[str, object]:
     return {
         "enabled": True,
-        "provider": "gemini",
-        "model": QUERY_PROCESSING_MODEL,
+        "provider": provider,
+        "model": model,
         "actions": ["search", "clarify"],
         "structured_output": "QueryDecision",
         "structured_output_method": "json_schema",
         "structured_output_include_raw": False,
-        "request_timeout_seconds": None,
-        "provider_retry_attempts": 6,
-        "provider_runtime_defaults_from": "langchain-google-genai 4.4.0",
+        "request_timeout_seconds": timeout,
+        "provider_retry_attempts": 0,
         "system_instruction_sha256": hashlib.sha256(
             QUERY_PROCESSING_SYSTEM_INSTRUCTION.encode("utf-8")
         ).hexdigest(),

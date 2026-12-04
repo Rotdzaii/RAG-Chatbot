@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 import tempfile
 from threading import Event
+from threading import Thread
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -26,7 +28,7 @@ from database import Base
 from main import app
 from rag.models import Chunk, Document, Message
 from rag.progress_router import ProgressQuestionRequest, stream_question
-from rag.query_contract import QueryProcessingResult
+from rag.query_contract import ExternalPart, QueryProcessingResult
 from rag.retrieval import RetrievedChunk
 
 
@@ -217,6 +219,148 @@ class QuestionProgressTests(unittest.TestCase):
             self.assertEqual(first.result(timeout=5)[-1], second.result(timeout=5)[-1])
         self.query.assert_called_once()
         self.assertEqual(self.count(), 2)
+
+    def test_stop_before_first_token_replays_and_other_user_cannot_stop(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from rag.router import stop_question
+        from fastapi import HTTPException
+        from uuid import UUID
+
+        entered, release = Event(), Event()
+        def retrieve(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return [self.chunk]
+        self.retrieval.side_effect = retrieve
+        payload = self.payload(question="xin chào?")
+        path = f"/questions/{payload['request_id']}/stop"
+        with ThreadPoolExecutor() as pool:
+            streaming = pool.submit(self.stream, payload)
+            try:
+                self.assertTrue(entered.wait(5))
+                with self.assertRaises(HTTPException) as denied:
+                    stop_question(UUID(payload["request_id"]), AuthenticatedUser(uuid4()))
+                self.assertEqual(denied.exception.status_code, 404)
+                stopped = self.client.post(path).json()
+                self.assertEqual((stopped["status"], stopped["answer"], stopped["progress_stage"]),
+                                 ("stopped", "", "retrieval"))
+                self.assertEqual(self.client.post(path).json(), stopped)
+            finally:
+                release.set()
+            self.assertEqual(streaming.result(timeout=5)[-1][1]["response"], stopped)
+        self.model.assert_not_called()
+        self.assertEqual(self.stream(payload)[-1][1]["response"], stopped)
+        self.assertEqual(self.count(), 2)
+        with patch("rag.conversation_router.SessionLocal", new=self.sessions):
+            history = self.client.get(f"/conversations/{stopped['conversation_id']}/messages").json()
+        self.assertEqual((history[-2]["role"], history[-2]["content"]), ("user", "xin chào?"))
+        self.assertEqual(history[-1]["status"], "stopped")
+        with patch("rag.qa.process_query", side_effect=AssertionError("Recall uses saved messages")):
+            recall = self.stream(self.payload(
+                question="Tớ vừa chat cái gì?", conversation_id=stopped["conversation_id"],
+            ))
+        self.assertEqual(recall[-1][0], "result")
+        self.assertEqual(recall[-1][1]["response"]["answer"], "Cậu vừa gửi “xin chào?”.")
+        following = self.stream(self.payload(conversation_id=stopped["conversation_id"]))
+        self.assertEqual(following[-1][0], "result")
+        completed = self.client.post(f"/questions/{following[-1][1]['request_id']}/stop").json()
+        self.assertEqual(completed, following[-1][1]["response"])
+        self.assertEqual(self.count(), 6)
+
+    def test_recall_quotes_latest_user_message_in_its_own_conversation(self):
+        previous = "Xin chào?\n" + "Nội dung có  hai khoảng trắng. " * 210 + "Hết!"
+        self.answers = iter(["Validated answer [1]."] * 3)
+        first = self.stream(self.payload(question="Tin nhắn cũ"))[-1][1]["response"]
+        conversation_id = first["conversation_id"]
+        self.stream(self.payload(question=previous, conversation_id=conversation_id))
+        self.stream(self.payload(question="Tin nhắn mới hơn ở cuộc trò chuyện khác"))
+        with patch("rag.qa.process_query", side_effect=AssertionError("Recall uses saved messages")):
+            result = self.client.post("/questions", json=self.payload(
+                question="Tin nhắn trước câu này tớ gửi là gì?", conversation_id=conversation_id,
+            ))
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["answer"], f"Cậu vừa gửi “{previous}”.")
+        self.assertEqual(result.json()["sources"], [])
+
+    def test_recall_as_first_message_reports_no_previous_message(self):
+        with patch("rag.qa.process_query", side_effect=AssertionError("Recall uses saved messages")):
+            for question in ("Tớ vừa chat cái gì?", "Tin nhắn trước câu này tớ gửi là gì?"):
+                with self.subTest(question=question):
+                    event, frame = self.stream(self.payload(question=question))[-1]
+                    self.assertEqual(event, "result", frame)
+                    self.assertEqual(frame["response"]["answer"],
+                                     "Cậu chưa gửi tin nhắn nào trước đó trong cuộc trò chuyện này.")
+
+    def test_stop_closes_upstream_socket_and_retains_public_partial_for_rag_and_web(self):
+        from config import settings
+        from langchain_openai import ChatOpenAI
+        from pydantic import SecretStr
+
+        for route in ("rag", "web"):
+            with self.subTest(route=route):
+                closed = Event()
+                requests = []
+                class Provider(BaseHTTPRequestHandler):
+                    def log_message(self, *args):
+                        pass
+
+                    def do_POST(self):
+                        requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+                        if route == "rag":
+                            events = [{"choices": [{"delta": {"content": '{"outcome":"answered","answer":"Draft',
+                                                             "reasoning": "private-thinking"}}]}]
+                        else:
+                            events = [{"type": "response.output_text.annotation.added", "annotation": {
+                                          "type": "url_citation", "url": "https://example.org/a", "title": "Found"}},
+                                      {"type": "response.output_text.delta", "delta": "Draft"}]
+                        for frame in events:
+                            self.wfile.write(f"data: {json.dumps(frame)}\n\n".encode())
+                        self.wfile.flush()
+                        self.connection.settimeout(5)
+                        if not self.connection.recv(1):
+                            closed.set()
+
+                with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+                    thread = Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    base = f"http://127.0.0.1:{server.server_port}"
+                    payload = self.payload(web_search_enabled=True)
+                    self.model.return_value = ChatOpenAI(model="fixture", api_key="local", base_url=base)
+                    if route == "web":
+                        self.query.return_value = QueryProcessingResult("search", None, None, False, 0,
+                            include_internal=False, external_parts=(ExternalPart(route="web", question="Question"),))
+
+                    async def run():
+                        response = await stream_question(ProgressQuestionRequest(**payload), AuthenticatedUser(self.user))
+                        frames = []
+                        async for frame in response.body_iterator:
+                            frames.append(frame)
+                            data = json.loads(frame.split("data: ", 1)[1])
+                            if frame.startswith("event: partial") and data["answer"] == "Draft":
+                                stopped = await asyncio.to_thread(self.client.post, f"/questions/{payload['request_id']}/stop")
+                                self.assertEqual(stopped.status_code, 200, stopped.text)
+                        self.assertNotIn("private-thinking", "".join(frames))
+                        return json.loads(frames[-1].split("data: ", 1)[1])["response"]
+
+                    try:
+                        with patch("rag.openrouter_streaming.OPENROUTER_API_BASE", base), patch.multiple(settings,
+                            create=True, rag_web_search_enabled=True, rag_chat_provider="openrouter",
+                            rag_generation_model="fixture", openrouter_api_key=SecretStr("offline"), openrouter_timeout_seconds=5):
+                            result = asyncio.run(asyncio.wait_for(run(), timeout=10))
+                    finally:
+                        server.shutdown()
+                        thread.join(timeout=2)
+                self.assertTrue(closed.wait(1), "the upstream TCP connection remained open")
+                self.assertTrue(requests[0]["stream"])
+                self.assertEqual((result["status"], result["answer"], result["sources"]), ("stopped", "Draft", []))
+                if route == "rag":
+                    self.assertEqual(result["retrieved_sources"][0]["chunk_id"], str(self.chunk.chunk_id))
+                else:
+                    self.assertEqual(result["retrieved_web_sources"][0]["title"], "Found")
+                self.assertEqual(self.stream(payload)[-1][1]["response"], result)
 
 
 if __name__ == "__main__":

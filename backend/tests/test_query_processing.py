@@ -5,7 +5,7 @@ import unittest
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
-from langchain_google_genai.chat_models import GoogleRateLimitError
+from ollama import ResponseError
 
 
 fake_config = ModuleType("config")
@@ -65,7 +65,7 @@ class QueryProcessingTests(unittest.TestCase):
         )
         self.assertTrue(result.history_used)
         self.assertAlmostEqual(result.elapsed_ms, 12.0)
-        model.with_structured_output.assert_called_once_with(QueryDecision)
+        model.with_structured_output.assert_called_once_with(QueryDecision, method="json_schema")
 
         rendered = "\n".join(
             str(message.content)
@@ -122,8 +122,8 @@ class QueryProcessingTests(unittest.TestCase):
 
     def test_provider_failure_is_distinct_and_logs_no_content(self) -> None:
         model, structured = query_model_returning({})
-        provider_error = GoogleRateLimitError(
-            "private provider detail https://provider.invalid secret-key"
+        provider_error = ResponseError(
+            "private provider detail https://provider.invalid secret-key", status_code=429
         )
         structured.invoke.side_effect = provider_error
         question = "sensitive current question"
@@ -141,12 +141,12 @@ class QueryProcessingTests(unittest.TestCase):
                 process_query(question, history)
 
         error = captured_error.exception
-        self.assertIs(error.__cause__, provider_error)
+        self.assertIsNone(error.__cause__)
         self.assertEqual(error.error_stage, "query_processing")
-        self.assertEqual(error.cause_type, "GoogleRateLimitError")
+        self.assertEqual(error.cause_type, "ResponseError")
         self.assertEqual(error.category, "provider")
         self.assertEqual(error.provider_error_kind, "rate_limit")
-        self.assertIsNone(error.provider_status_code)
+        self.assertEqual(error.provider_status_code, 429)
         self.assertAlmostEqual(error.elapsed_ms or 0, 25.0)
         self.assertEqual(str(error), "Query processing failed")
         logs = "\n".join(captured.output)

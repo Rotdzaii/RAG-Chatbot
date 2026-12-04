@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
 from answer_fixture import GroundedModelStub
 from sqlalchemy.orm import Session
 
@@ -206,7 +207,10 @@ class TraceHandlerLoggingTests(unittest.TestCase):
         handler = LangChainTraceHandler()
         run_id = uuid4()
         messages = [[HumanMessage(content=f"{QUESTION} {FAKE_API_KEY}")]]
-        response = Mock(answer=MODEL_ANSWER)
+        response = LLMResult(generations=[[ChatGeneration(
+            message=AIMessage(content=MODEL_ANSWER),
+            generation_info={"load_duration": 2_000_000, "secret": FAKE_API_KEY},
+        )]])
 
         with (
             patch("rag.tracing.time.perf_counter", side_effect=[20.0, 20.01]),
@@ -219,6 +223,7 @@ class TraceHandlerLoggingTests(unittest.TestCase):
         self.assertIn("[LangChain] chat model start", logs)
         self.assertIn("[LangChain] chat model end", logs)
         self.assertIn("elapsed_ms=10.00", logs)
+        self.assertIn("'load_duration_ms': 2.0", logs)
         self.assert_sanitized(logs)
 
     def test_chain_completion_and_errors_are_sanitized(self) -> None:

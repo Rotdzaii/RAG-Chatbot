@@ -162,7 +162,7 @@ class DocumentUploadTests(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "Database unavailable"})
         session.close.assert_called_once_with()
 
-    def test_maps_embedding_provider_error_to_generic_service_unavailable(self) -> None:
+    def test_maps_embedding_error_to_safe_service_unavailable(self) -> None:
         session = Mock()
         with (
             patch("rag.router.SessionLocal", return_value=session),
@@ -177,7 +177,7 @@ class DocumentUploadTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json(), {"detail": "Ingestion is unavailable"})
+        self.assertEqual(response.json(), {"detail": "Embedding unavailable"})
         self.assertNotIn("private provider response", response.text)
         session.close.assert_called_once_with()
 

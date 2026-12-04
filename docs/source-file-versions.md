@@ -22,10 +22,16 @@ tuyệt đối tới thư mục riêng mà backend có quyền đọc/ghi. Mặc
 `<repo>/data/source_files`. Thư mục này nằm ngoài các static/public files và Git.
 Storage local cần filesystem hỗ trợ hard link để lưu file bất biến.
 
-Tên file storage dùng UUID phiên bản và đuôi `.pdf`/`.txt`. Cả hai backend đều giữ
-file bất biến. Nếu transaction upload/thay file thất bại, backend rollback DB và
-thử dọn file vừa tạo. Khi dọn lỗi, log ghi UUID để đối chiếu sau. Nguồn URL lưu
-link gốc trong citation.
+Trên Supabase, phiên bản mới có tên `ten-tai-lieu--<UUID>.pdf` hoặc
+`ten-tai-lieu--<UUID>.txt`. Phần tên được viết thường, bỏ dấu và ngăn từ
+bằng dấu gạch ngang. Bảng `source_file_versions` lưu tên object cố định trong
+cột `storage_object_key`. Các phiên bản cũ có giá trị `NULL` dùng tên UUID
+hiện tại. Storage trên ổ đĩa dùng tên UUID. Admin hiển thị tên tài liệu và
+cho tải file bằng tên gốc.
+
+Cả hai kho đều giữ file bất biến. Nếu transaction upload hoặc thay file thất
+bại, backend rollback DB và thử dọn file vừa tạo. Khi dọn lỗi, log ghi UUID
+để đối chiếu sau. Nguồn URL lưu link gốc trong citation.
 
 Khi mở, API kiểm tra hash và kích thước (tối đa 10 MiB). Thiếu/hỏng bytes trả
 503 an toàn, không trả bytes lỗi hoặc đường dẫn storage.
@@ -44,7 +50,9 @@ RAG_SOURCE_FILE_BUCKET=rag-source-files
 SUPABASE_STORAGE_SECRET_KEY=sb_secret_replace-with-your-server-key
 ```
 
-3. Nếu DB đã có phiên bản file, chuyển dữ liệu theo hướng dẫn dưới đây. Sau đó
+3. Áp dụng migration `4e1c2a9f71d0` và cập nhật các backend dùng chung bucket
+   trước lượt upload theo quy ước mới. Nếu DB đã có phiên bản file cần chuyển,
+   chuyển dữ liệu theo hướng dẫn dưới đây. Sau đó
    đặt `RAG_SOURCE_FILE_STORAGE=supabase` cho các backend dùng chung DB. API mở
    file vẫn kiểm tra quyền như trước và trả bytes qua backend.
 

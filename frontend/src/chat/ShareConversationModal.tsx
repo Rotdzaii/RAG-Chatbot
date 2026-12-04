@@ -15,12 +15,17 @@ function createPlainTextTranscript(conversation: Conversation) {
 
     if (turn.status === 'complete') {
       lines.push(`Trợ lý:\n${turn.response.answer}`)
+      if (turn.response.status === 'stopped') lines.push('Đã ngưng')
       const groups = groupCitedSources(turn.response.answer, turn.response.sources)
       if (groups.length > 0) {
         const sources = groups.map((group) => (
           `${group.filename}\n${group.sources.map((source) => `  [${source.citation}] ${formatSourceLocator(source)}`).join('\n')}`
         ))
         lines.push(`Nguồn tham chiếu:\n${sources.join('\n')}`)
+      }
+      if (turn.response.web_answer) {
+        const { text, sources } = turn.response.web_answer
+        lines.push(`Thông tin cập nhật từ web:\n${text}\n${sources.map(source => `${source.title} — ${source.url}`).join('\n')}`)
       }
     } else if (turn.status === 'pending') {
       lines.push('Trợ lý:\nĐang chờ câu trả lời.')

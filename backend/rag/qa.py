@@ -7,7 +7,8 @@ from langchain_core.documents import Document
 from sqlalchemy.orm import Session
 
 from rag.citations import cited_source_indices
-from rag.external_answers import WEB_UNAVAILABLE, GroundedResult, general_answer, web_answer
+from rag.embeddings import uses_ollama_embeddings, uses_openrouter_embeddings
+from rag.external_answers import WEB_INSUFFICIENT, WEB_UNAVAILABLE, GroundedResult, WebAnswer, general_answer, web_answer
 from rag.langchain_pipeline import build_rag_pipeline, no_context_message
 from rag.major_answers import answer_by_major
 from rag.major_catalog import MajorCatalog, major_key, read_major_catalog
@@ -16,15 +17,30 @@ from rag.query_contract import WEB_ANSWER_LABEL, HistoryMessage, MajorQuery, Que
 from rag.query_processing import process_query
 from rag.retrieval import RetrievedChunk
 from rag.tracing import LangChainTraceHandler
-from rag.progress import notify
+from rag.progress import notify, check_connected
+from rag.question_drafts import live_draft
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions, current_execution, mark_executed
 from rag.source_metadata import RetrievalFilters
 
 _INTERNAL_REFERENCE = re.compile(
-    r"\b(?:vlu|(?:đại học )?văn lang|trường (?:mình|ta|em|tôi)|"
-    r"(?:kho|tài liệu) (?:nội bộ|đã tải lên|của tôi)|(?:tài liệu|ngành) (?:này|đó|ấy|trên))\b", re.I,
+    r"\b(?:vlu|(?:đại học )?văn lang|van lang university|trường (?:mình|ta|em|tôi)|"
+    r"(?:kho|tài liệu) (?:nội bộ|đã tải lên|của tôi)|(?:tài liệu|ngành) (?:này|đó|ấy|trên)|"
+    r"(?:internal|uploaded) (?:documents?|files?))\b", re.I,
 )
 _EXTERNAL_CLARIFICATION = "Bạn có thể nêu riêng câu hỏi ngoài kho và cho biết rõ đối tượng cần tra cứu không?"
+_COURSE_CODE = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+-\d{2,}\b")
+_SHORT_COURSE_CODE = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]*-\d{2,}(?![\w-])")
+_COURSE_CONTEXT = re.compile(
+    r"\b(?:môn|học phần|học kỳ|lộ trình|tiên quyết|đăng ký|lab|thực hành|lịch phòng|"
+    r"giảng dạy|cuối kỳ|chung nhóm|học phí|nhật ký đo|nộp (?:bài|sản phẩm)|course|semester|prerequisite)\b", re.I,
+)
+_PROGRAM_CONTEXT = re.compile(r"\b(?:ngành|major|degree program)\b", re.I)
+_QUESTION_CONNECTOR = re.compile(r"^(?:và|còn|ngoài ra|thêm nữa|and|also)\b", re.I)
+_COURSE_FOLLOWUP = re.compile(r"\b(?:học phần|môn) (?:vừa hỏi|này|đó|ấy|kia)\b", re.I)
+_LAB_CONTEXT = re.compile(r"\b(?:lab|thực hành|lịch phòng)\b", re.I)
+_LAB_EQUIPMENT_FOLLOWUP = re.compile(
+    r"^(?:nếu|khi) (?:dụng cụ|thiết bị)(?: thực hành)? (?:bị lỗi|gặp (?:sự cố|trục trặc))\b", re.I,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,14 +56,19 @@ class QuestionAnswer:
     cited_source_indices: tuple[int, ...] | None = None
     grounding: GroundedResult | None = None
     resolution: Resolution | None = None
+    web_answer: WebAnswer | None = None
+    pending_web_question: str | None = None
 
 
-def _clarification(result: QueryProcessingResult, text: str) -> QuestionAnswer:
+def _clarification(
+    result: QueryProcessingResult, text: str, *, pending_web_question: str | None = None,
+) -> QuestionAnswer:
     return QuestionAnswer(
         answer=text, sources=[], history_used=result.history_used,
         query_processing_action="clarify", query_processing_elapsed_ms=result.elapsed_ms,
         cited_source_indices=(),
         resolution=Resolution(Outcome.CLARIFY, ("missing_input",)),
+        pending_web_question=pending_web_question,
     )
 
 
@@ -74,6 +95,78 @@ def _resolve_major_followup(
     return planned
 
 
+def _course_codes(text: str) -> tuple[str, ...]:
+    matches = _COURSE_CODE.findall(text.upper())
+    if _COURSE_CONTEXT.search(text):
+        matches.extend(_SHORT_COURSE_CODE.findall(text.upper()))
+    return tuple(dict.fromkeys(matches))
+
+
+def _normalize_question_fragment(text: str) -> str:
+    return " ".join(text.casefold().split()).rstrip(" ?.!").removesuffix(" ạ")
+
+
+def _qualifies_course_code(question: str, fragment: str, codes: tuple[str, ...]) -> bool:
+    # The original wording still attaches the clause to its course when the plan paraphrases it.
+    if not _COURSE_CONTEXT.search(fragment) or _QUESTION_CONNECTOR.match(fragment):
+        return False
+    return any(
+        re.search(rf"(?<![\w-]){re.escape(code)}\s+{re.escape(fragment)}(?!\w)", question, re.I)
+        for code in codes
+    )
+
+
+def _keep_local_course_context(
+    plan: QueryProcessingResult, question: str, history: Sequence[HistoryMessage],
+) -> QueryProcessingResult:
+    """Keep a course ID and an unambiguous reference to it within local evidence."""
+    codes = _course_codes(question)
+    followup = _COURSE_FOLLOWUP.search(question)
+    grounded_question = question if codes else None
+    prior_codes = ()
+    if not codes and (followup or _LAB_EQUIPMENT_FOLLOWUP.search(question)):
+        previous = next((message.content for message in reversed(history) if message.role == "user"), "")
+        prior_codes = _course_codes(previous) if followup or _LAB_CONTEXT.search(previous) else ()
+        if len(prior_codes) == 1:
+            code = prior_codes[0]
+            if followup:
+                grounded_question = _COURSE_FOLLOWUP.sub(f"học phần {code}", question)
+            else:
+                grounded_question = f"Trong buổi thực hành của {code}, {question[0].lower()}{question[1:]}"
+
+    internal_text = _normalize_question_fragment(plan.standalone_query or "")
+    external = tuple(
+        part for part in plan.external_parts
+        if not (plan.include_internal and _normalize_question_fragment(part.question) in internal_text)
+        and not ((grounded_question is not None or prior_codes) and (
+            part.question == question or _course_codes(part.question) or _COURSE_FOLLOWUP.search(part.question)
+            or _qualifies_course_code(question, part.question, codes)
+        ))
+    )
+    if len(prior_codes) > 1 and not external:
+        return replace(plan, action="clarify", standalone_query=None, search_query=None, scope="answer",
+                       clarification=f"Bạn đang hỏi về học phần nào ({', '.join(prior_codes)})?",
+                       include_internal=True, major_queries=(), comparison_criteria=(), external_parts=())
+    if external and (plan.action == "clarify" or not plan.include_internal):
+        direct, delimiter, remaining = question.partition("?")
+        if delimiter and codes and codes == _course_codes(direct) and all(
+            part.question.casefold() in remaining.casefold() for part in external
+        ):
+            return replace(plan, action="search", standalone_query=direct + delimiter, search_query=None,
+                           clarification=None, include_internal=True, scope="answer", major_queries=(),
+                           comparison_criteria=(), external_parts=external)
+    if grounded_question is not None and not external and (
+        grounded_question != question or not plan.include_internal or plan.action == "clarify"
+        or not set(codes).issubset(_course_codes(plan.standalone_query or ""))
+    ):
+        return replace(plan, action="search", standalone_query=grounded_question, search_query=None,
+                       clarification=None, include_internal=True, scope="answer", major_queries=(),
+                       comparison_criteria=(), external_parts=())
+    if codes and plan.major_queries and not _PROGRAM_CONTEXT.search(question):
+        return replace(plan, scope="answer", major_queries=(), comparison_criteria=(), external_parts=external)
+    return replace(plan, external_parts=external)
+
+
 def answer_question(
     session: Session,
     question: str,
@@ -82,9 +175,13 @@ def answer_question(
     history: Sequence[HistoryMessage] = (),
     filters: RetrievalFilters | None = None,
     diagnostics: QuestionDiagnostics | None = None,
+    diverse_answers: bool = False,
+    web_search_enabled: bool = False,
 ) -> QuestionAnswer:
     notify("query")
     query_result = process_query(question, history)
+    if uses_ollama_embeddings() or uses_openrouter_embeddings():
+        query_result = _keep_local_course_context(query_result, question, history)
     execution = current_execution.get()
     if execution is not None and query_result.action == "search":
         if query_result.include_internal:
@@ -109,9 +206,12 @@ def answer_question(
             raise ValueError("Clarification result is missing clarification text")
         result = _clarification(query_result, query_result.clarification)
     elif query_result.external_parts:
-        result = _answer_routed(session, question, query_result, top_k, history, filters, diagnostics)
+        result = _answer_routed(
+            session, question, query_result, top_k, history, filters, diagnostics, diverse_answers,
+            web_search_enabled=web_search_enabled,
+        )
     else:
-        result = _answer_internal(session, question, query_result, top_k, history, filters, diagnostics)
+        result = _answer_internal(session, question, query_result, top_k, history, filters, diagnostics, diverse_answers)
     notify("validation")
     return result
 
@@ -120,6 +220,7 @@ def _answer_routed(
     session: Session, question: str, plan: QueryProcessingResult, top_k: int,
     history: Sequence[HistoryMessage], filters: RetrievalFilters | None,
     diagnostics: QuestionDiagnostics | None,
+    diverse_answers: bool, *, web_search_enabled: bool,
 ) -> QuestionAnswer:
     # Public routing is only allowed for verbatim excerpts of the current turn.
     # An internal reference in a purportedly public-only turn stays inside RAG.
@@ -127,23 +228,30 @@ def _answer_routed(
         _INTERNAL_REFERENCE.search(question) or plan.major_queries or plan.scope != "answer"
     ):
         return _answer_internal(session, question, replace(plan, standalone_query=question, search_query=None),
-                                top_k, history, filters, diagnostics)
+                                top_k, history, filters, diagnostics, diverse_answers)
 
     internal = None
     sections = []
     outcomes = []
     if plan.include_internal:
-        internal = _answer_internal(session, question, plan, top_k, history, filters, diagnostics)
+        internal = _answer_internal(session, question, plan, top_k, history, filters, diagnostics, diverse_answers)
         sections.append(f"**Tài liệu nội bộ VLU**\n\n{internal.answer}")
         if internal.resolution is not None:
             outcomes.append(internal.resolution)
     base = internal or QuestionAnswer("", [], history_used=plan.history_used,
                                       query_processing_elapsed_ms=plan.elapsed_ms, cited_source_indices=())
-    grounding = None
+    public_answer = None
+    pending_web_question = None
     for part in plan.external_parts:
-        valid_excerpt = part.question in question and not _INTERNAL_REFERENCE.search(part.question)
-        if not valid_excerpt or part.route == "clarify":
-            answer = (part.clarification if valid_excerpt else None) or _EXTERNAL_CLARIFICATION
+        check_connected()
+        if draft := live_draft():
+            draft.keep_sections(sections)
+        match = re.search(re.escape(part.question), question, re.I)
+        excerpt = match.group() if match else None
+        if excerpt is not None and _INTERNAL_REFERENCE.search(excerpt):
+            excerpt = None
+        if excerpt is None or part.route == "clarify":
+            answer = (part.clarification if excerpt is not None else None) or _EXTERNAL_CLARIFICATION
             try:
                 cited_source_indices(answer, 0)
             except ValueError:
@@ -154,24 +262,54 @@ def _answer_routed(
             resolution = Resolution(Outcome.CLARIFY, ("missing_input",))
         elif part.route == "general":
             label = "Kiến thức chung"
-            answer, resolution = general_answer(part.question)
+            answer, resolution = general_answer(excerpt, diverse_answers=diverse_answers)
         else:
-            grounding, resolution = web_answer(part.question)
-            if grounding is not None:
-                outcomes.append(resolution)
-                continue
             label = WEB_ANSWER_LABEL
-            answer = WEB_UNAVAILABLE
+            search_question = excerpt
+            if part.use_web_context:
+                last = history[-1] if history else None
+                pending = last.pending_web_question if last and last.role == "assistant" else None
+                search_question = f"{pending}\nChi tiết người dùng vừa xác nhận: {excerpt}" if pending else None
+            if search_question is not None and (
+                _INTERNAL_REFERENCE.search(search_question) or _course_codes(search_question) or len(search_question) > 2000
+            ):
+                search_question = None
+            if not web_search_enabled:
+                answer = WEB_UNAVAILABLE
+                resolution = Resolution(Outcome.UNAVAILABLE, ("search_disabled",))
+            elif part.clarification or search_question is None:
+                answer = part.clarification if search_question is not None else _EXTERNAL_CLARIFICATION
+                try:
+                    cited_source_indices(answer, 0)
+                except ValueError:
+                    answer = _EXTERNAL_CLARIFICATION
+                if len(plan.external_parts) == 1 and internal is None:
+                    return _clarification(plan, answer, pending_web_question=search_question)
+                pending_web_question = search_question
+                label = "Cần làm rõ"
+                resolution = Resolution(Outcome.CLARIFY, ("missing_input",))
+            else:
+                public_answer, resolution = web_answer(search_question, diverse_answers=diverse_answers)
+                if public_answer is not None:
+                    if draft:
+                        draft.update(answer="\n\n".join(sections), web_answer=public_answer.model_dump())
+                    outcomes.append(resolution)
+                    continue
+                answer = WEB_INSUFFICIENT if resolution.outcome == Outcome.INSUFFICIENT else WEB_UNAVAILABLE
         sections.append(f"**{label}**\n\n{answer}")
         outcomes.append(resolution)
     merged = combine_resolutions(outcomes) if internal is None or internal.resolution is not None else None
-    return replace(base, answer="\n\n".join(sections), grounding=grounding, resolution=merged)
+    return replace(
+        base, answer="\n\n".join(sections), resolution=merged,
+        web_answer=public_answer, pending_web_question=pending_web_question,
+    )
 
 
 def _answer_internal(
     session: Session, question: str, query_result: QueryProcessingResult, top_k: int,
     history: Sequence[HistoryMessage], filters: RetrievalFilters | None,
     diagnostics: QuestionDiagnostics | None,
+    diverse_answers: bool,
 ) -> QuestionAnswer:
     from config import settings
 
@@ -213,6 +351,7 @@ def _answer_internal(
                 top_k=top_k, filters=filters, config=config,
                 diagnostics=diagnostics,
                 answer_language=query_result.answer_language,
+                diverse_answers=diverse_answers,
             )
             sources = _as_sources(documents)
     else:
@@ -222,6 +361,8 @@ def _answer_internal(
         )
         search_query = query_result.search_query or standalone
         pipeline_input = {"question": standalone}
+        if diverse_answers:
+            pipeline_input["diverse_answers"] = True
         if query_result.search_query:
             pipeline_input["search_query"] = search_query
         if query_result.answer_language is not None:
@@ -237,9 +378,18 @@ def _answer_internal(
     citations = cited_source_indices(answer, len(sources))
     if not citations and query_result.scope == "answer" and not parts:
         answer = no_context_message(query_result.answer_language)
+        if (
+            resolution and resolution.outcome == Outcome.INSUFFICIENT
+            and query_result.answer_language in (None, "vi")
+            and (uses_ollama_embeddings() or uses_openrouter_embeddings())
+        ):
+            asked = " ".join(standalone.split()).translate(str.maketrans("[]", "［］"))
+            answer = f"Tài liệu hiện hành không có đủ thông tin để trả lời câu hỏi “{asked}”."
         if resolution and resolution.outcome in (Outcome.ANSWERED, Outcome.PARTIAL):
             # The generation claimed coverage but failed the evidence contract.
             resolution = Resolution(Outcome.ERROR, ("unverified_answer",))
+    if draft := live_draft():
+        draft.checked_answer(answer, sources, citations)
     return QuestionAnswer(
         answer=answer, sources=sources, history_used=query_result.history_used,
         query_processing_elapsed_ms=query_result.elapsed_ms, rewritten_query=standalone,

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from rag.models import Chunk, Document
 from rag.retrieval import RetrievedChunk, active_document_scope
 from rag.source_metadata import RetrievalFilters
+from rag.question_drafts import cancellable_search
 
 
 # Recognize the structured header of a program sheet and the opening definition
@@ -103,28 +104,30 @@ def read_major_catalog(session: Session, filters: RetrievalFilters | None, *,
         .execution_options(yield_per=256)
     )
     catalog = MajorCatalog()
-    for row in session.execute(statement):
-        name, reason = _identify_subject(row.content or "")
-        if inventory is not None:
-            inventory.append({
-                "document_id": str(row.id), "filename": row.filename, "major": name,
-                "recognition": reason if row.chunk_id is not None else "missing_opening_chunk",
-                "chunk_id": str(row.chunk_id) if row.chunk_id is not None else None,
-                "chunk_index": 0 if row.chunk_id is not None else None, "content": row.content,
-                "page_start": row.page_start, "page_end": row.page_end,
-            })
-        if name is None:
-            catalog.incomplete = True
-            continue
-        key = major_key(name)
-        if key not in catalog.majors:
-            source = RetrievedChunk(
-                chunk_id=row.chunk_id, document_id=row.id, filename=row.filename,
-                chunk_index=0, content=row.content, cosine_distance=None,
-                mime_type=row.mime_type, source_url=row.source_url, title=name,
-                source_file_version_id=row.source_file_version_id,
-                page_start=row.page_start, page_end=row.page_end,
-            )
-            catalog.majors[key] = MajorEvidence(name, source)
-        catalog.majors[key].header_ids.append(row.chunk_id)
+    with cancellable_search(session):
+        rows = session.execute(statement)
+        for row in rows:
+            name, reason = _identify_subject(row.content or "")
+            if inventory is not None:
+                inventory.append({
+                    "document_id": str(row.id), "filename": row.filename, "major": name,
+                    "recognition": reason if row.chunk_id is not None else "missing_opening_chunk",
+                    "chunk_id": str(row.chunk_id) if row.chunk_id is not None else None,
+                    "chunk_index": 0 if row.chunk_id is not None else None, "content": row.content,
+                    "page_start": row.page_start, "page_end": row.page_end,
+                })
+            if name is None:
+                catalog.incomplete = True
+                continue
+            key = major_key(name)
+            if key not in catalog.majors:
+                source = RetrievedChunk(
+                    chunk_id=row.chunk_id, document_id=row.id, filename=row.filename,
+                    chunk_index=0, content=row.content, cosine_distance=None,
+                    mime_type=row.mime_type, source_url=row.source_url, title=name,
+                    source_file_version_id=row.source_file_version_id,
+                    page_start=row.page_start, page_end=row.page_end,
+                )
+                catalog.majors[key] = MajorEvidence(name, source)
+            catalog.majors[key].header_ids.append(row.chunk_id)
     return catalog

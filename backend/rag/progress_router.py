@@ -1,7 +1,9 @@
-"""POST SSE: stage events and one committed, validated result, never draft text."""
+"""POST SSE with public draft snapshots and one committed terminal result."""
 import asyncio
 import json
+import logging
 from threading import Event
+from time import perf_counter
 from typing import Annotated
 from uuid import UUID
 
@@ -9,10 +11,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from auth import AuthenticatedUser, get_authenticated_user
+from config import settings
 from rag.progress import ProgressContext, QuestionCancelled, current
 from rag.router import QuestionRequest, answer_question_request, question_fingerprint
 
 router = APIRouter()
+LOGGER = logging.getLogger("uvicorn.error")
 
 
 class ProgressQuestionRequest(QuestionRequest):
@@ -25,6 +29,7 @@ async def stream_question(request: ProgressQuestionRequest,
 ) -> StreamingResponse:
     payload = QuestionRequest.model_validate(request.model_dump(exclude={"request_id"}))
     fingerprint = question_fingerprint(payload)
+    started = perf_counter()
 
     async def events():
         loop = asyncio.get_running_loop()
@@ -44,12 +49,15 @@ async def stream_question(request: ProgressQuestionRequest,
                     put("progress", stage=value)
                     previous = value
 
-            token = current.set(ProgressContext(request.request_id, fingerprint, cancelled, stage))
+            token = current.set(ProgressContext(request.request_id, fingerprint, cancelled, stage,
+                                                partial=lambda snapshot: put("partial", **snapshot)))
             try:
                 response = answer_question_request(payload, user)
                 put("result", response=response.model_dump(mode="json"))
             except QuestionCancelled:
-                pass
+                # A disconnected browser cannot receive events. A connected
+                # client still needs a terminal event if its draft disappeared.
+                put("error", status=409, detail="Question is no longer running")
             except HTTPException as error:
                 put("error", status=error.status_code, detail=error.detail)
             except Exception:
@@ -65,6 +73,9 @@ async def stream_question(request: ProgressQuestionRequest,
                 except asyncio.TimeoutError:
                     yield ": keep-alive\n\n"
                     continue
+                if event in {"result", "error"} and getattr(settings, "rag_trace_enabled", False):
+                    LOGGER.info("[RAG] sse request_id=%s terminal=%s elapsed_ms=%.2f",
+                                request.request_id, event, (perf_counter() - started) * 1000)
                 yield f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
                 if event in {"result", "error"}:
                     break

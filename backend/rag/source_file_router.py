@@ -36,7 +36,10 @@ def source_file_response(version: SourceFileVersion, *, download_filename: str |
         )
 
     try:
-        content = read_version(version.id, version.mime_type, version.content_hash, version.byte_size)
+        content = read_version(
+            version.id, version.mime_type, version.content_hash, version.byte_size,
+            object_key=version.storage_object_key,
+        )
     except OSError as error:
         raise HTTPException(status_code=503, detail="Source file is unavailable") from error
     return Response(

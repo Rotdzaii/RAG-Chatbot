@@ -3,7 +3,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from auth import AuthenticatedUser, get_authenticated_user
@@ -16,6 +16,8 @@ from rag.conversations import (
     update_owned_conversation,
 )
 from rag.models import Conversation
+from rag.external_answers import WebAnswer
+from rag.progress import Stage
 
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
@@ -44,6 +46,8 @@ class ConversationUpdate(BaseModel):
 
     title: str | None = None
     is_pinned: bool | None = None
+    diverse_answers: StrictBool | None = None
+    web_search_enabled: StrictBool | None = None
 
     @field_validator("title")
     @classmethod
@@ -52,11 +56,11 @@ class ConversationUpdate(BaseModel):
             raise ValueError("Title must not be null")
         return _validate_title(value)
 
-    @field_validator("is_pinned")
+    @field_validator("is_pinned", "diverse_answers", "web_search_enabled")
     @classmethod
-    def validate_is_pinned(cls, value: bool | None) -> bool:
+    def validate_flag(cls, value: bool | None) -> bool:
         if value is None:
-            raise ValueError("is_pinned must not be null")
+            raise ValueError("Expected a boolean")
         return value
 
     @model_validator(mode="after")
@@ -72,6 +76,8 @@ class ConversationItem(BaseModel):
     id: UUID
     title: str
     is_pinned: bool
+    diverse_answers: bool = False
+    web_search_enabled: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -84,6 +90,11 @@ class MessageItem(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     citations: list[dict[str, Any]] | None
+    web_answer: WebAnswer | None = Field(default=None, exclude_if=lambda value: value is None)
+    status: Literal["stopped"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    progress_stage: Stage | None = Field(default=None, exclude_if=lambda value: value is None)
+    retrieved_sources: list[dict] | None = Field(default=None, exclude_if=lambda value: value is None)
+    retrieved_web_sources: list[dict] | None = Field(default=None, exclude_if=lambda value: value is None)
     created_at: datetime
 
 
@@ -124,6 +135,8 @@ def create_conversation(
         user_id=authenticated_user.id,
         title=request.title,
         is_pinned=False,
+        diverse_answers=False,
+        web_search_enabled=False,
         created_at=now,
         updated_at=now,
     )
@@ -152,6 +165,8 @@ def patch_conversation(
             authenticated_user.id,
             title=request.title,
             is_pinned=request.is_pinned,
+            diverse_answers=request.diverse_answers,
+            web_search_enabled=request.web_search_enabled,
             updated_at=datetime.now(timezone.utc),
         )
         if conversation is None:
@@ -202,7 +217,8 @@ def get_conversation_messages(
         cleaned = False
         for message in messages:
             cleaned |= expire_legacy_grounding(message)
-        result = [MessageItem.model_validate(item) for item in messages]
+        result = [MessageItem.model_validate(item).model_copy(update=getattr(item, "stop_details", None) or {})
+                  for item in messages]
         if cleaned:
             session.commit()
         return result

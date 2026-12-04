@@ -76,6 +76,7 @@ export function AppRouter() {
       <Route path="/admin" element={<AuthGate access="protected"><AdminRoute /></AuthGate>}>
         <Route index element={<AdminPage section="overview" />} />
         <Route path="sources" element={<AdminPage section="sources" />} />
+        <Route path="accounts" element={<AdminPage section="accounts" />} />
         <Route path="notifications" element={<Navigate to="/admin/sources" replace />} />
         <Route path="*" element={<AdminNotFound />} />
       </Route>

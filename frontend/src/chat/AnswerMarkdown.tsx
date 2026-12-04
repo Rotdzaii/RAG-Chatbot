@@ -61,6 +61,11 @@ export default function AnswerMarkdown({ answer, sources, onOpenFile }: AnswerMa
     }
   }, [sources, onOpenFile])
 
+  // A history recall quotes the user's literal text, including any Markdown.
+  if (sources.length === 0 && answer.startsWith('Cậu vừa gửi “') && answer.endsWith('”.')) {
+    return <p className="verbatim-answer">{answer}</p>
+  }
+
   return (
     <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeCitations]} components={components} skipHtml>
       {answer}

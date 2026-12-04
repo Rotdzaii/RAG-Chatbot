@@ -5,7 +5,6 @@ import { sortConversations } from './conversationUtils'
 type ConversationListProps = {
   conversations: Conversation[]
   activeConversationId: string | null
-  pendingConversationId: string | null
   isLoading: boolean
   loadError?: string
   onRetryLoad: () => void
@@ -15,7 +14,6 @@ type ConversationListProps = {
 export function ConversationList({
   conversations,
   activeConversationId,
-  pendingConversationId,
   isLoading,
   loadError,
   onRetryLoad,
@@ -37,7 +35,7 @@ export function ConversationList({
         <ol className="conversation-list__items">
           {group.map((conversation) => {
             const isActive = conversation.id === activeConversationId
-            const isPending = conversation.id === pendingConversationId
+            const isPending = conversation.turns.some(turn => turn.status === 'pending')
 
             return (
               <li className={isActive ? 'conversation-list__item conversation-list__item--active' : 'conversation-list__item'} key={conversation.id}>

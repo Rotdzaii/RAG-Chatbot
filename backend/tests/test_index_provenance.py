@@ -6,6 +6,9 @@ from rag.chunking import chunk_text_with_offsets
 from rag.index_provenance import (
     BASELINE_EMBEDDING_PROFILE,
     CHUNKING_PROFILE,
+    OLLAMA_EMBEDDING_PROFILE,
+    OLLAMA_PDF_CHUNKING_PROFILE,
+    current_chunking_profile,
     current_embedding_profile,
 )
 
@@ -17,12 +20,19 @@ class IndexProvenanceTests(unittest.TestCase):
         self.assertEqual(parameters["overlap"].default, 150)
         if "align_to_words" in parameters:
             self.assertFalse(parameters["align_to_words"].default)
-        self.assertEqual(CHUNKING_PROFILE, "fixed-character-window:1000:150:v1")
+        self.assertEqual(CHUNKING_PROFILE, "fixed-character-window:1000:150:v2:pdf-ocr-vie-eng")
 
     def test_embedding_model_change_changes_current_profile(self) -> None:
-        self.assertEqual(current_embedding_profile(), BASELINE_EMBEDDING_PROFILE)
-        with patch("rag.index_provenance.MODEL", "replacement-model"):
-            self.assertNotEqual(current_embedding_profile(), BASELINE_EMBEDDING_PROFILE)
+        with patch("rag.index_provenance.uses_ollama_embeddings", return_value=False):
+            self.assertEqual(current_embedding_profile(), BASELINE_EMBEDDING_PROFILE)
+            with patch("rag.index_provenance.MODEL", "replacement-model"):
+                self.assertNotEqual(current_embedding_profile(), BASELINE_EMBEDDING_PROFILE)
+
+    def test_local_vectors_and_page_local_chunks_have_separate_profiles(self) -> None:
+        with patch("rag.index_provenance.uses_ollama_embeddings", return_value=True):
+            self.assertEqual(current_embedding_profile(), OLLAMA_EMBEDDING_PROFILE)
+            self.assertEqual(current_chunking_profile("application/pdf"), OLLAMA_PDF_CHUNKING_PROFILE)
+            self.assertEqual(current_chunking_profile("text/plain"), CHUNKING_PROFILE)
 
 
 if __name__ == "__main__":

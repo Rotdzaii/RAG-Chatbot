@@ -1,5 +1,6 @@
 from contextlib import suppress
 from datetime import datetime
+import re
 from uuid import UUID
 
 from sqlalchemy import delete, select, update
@@ -17,6 +18,10 @@ from rag.query_contract import (
 
 AUTO_TITLE_MAX_LENGTH = 80
 GROUNDING_EXPIRED = "Kết quả tra cứu web đã hết hạn khi xem lại cuộc trò chuyện."
+_PREVIOUS_USER_MESSAGE_QUESTION = re.compile(
+    r"(?:(?:tớ|mình|tôi|em) (?:vừa|mới) (?:chat|nhắn|gửi) (?:cái gì|gì)"
+    r"|tin nhắn trước (?:câu này|đó) (?:tớ|mình|tôi|em) gửi là gì)"
+)
 
 
 def expire_grounded_text(answer: str) -> str:
@@ -85,6 +90,26 @@ def list_owned_messages(
     return list(session.scalars(statement))
 
 
+def recall_previous_user_message(
+    session: Session, question: str, conversation_id: UUID | None, user_id: UUID,
+) -> str | None:
+    normalized = " ".join(question.casefold().split()).rstrip(" ?!.")
+    if not _PREVIOUS_USER_MESSAGE_QUESTION.fullmatch(normalized):
+        return None
+    if conversation_id is not None:
+        # Read the original user text, which can exceed the model history budget.
+        previous = session.scalar(
+            select(Message.content)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(Message.conversation_id == conversation_id, Conversation.user_id == user_id, Message.role == "user")
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+        if previous is not None:
+            return f"Cậu vừa gửi “{previous}”."
+    return "Cậu chưa gửi tin nhắn nào trước đó trong cuộc trò chuyện này."
+
+
 def _cited_chunk_ids(message: Message) -> set[UUID]:
     ids = set()
     for citation in getattr(message, "citations", None) or ():
@@ -116,13 +141,19 @@ def list_recent_owned_messages(
     for message in reversed(newest_first):
         if message.role not in {"user", "assistant"}:
             continue
+        # Incomplete model text stays visible in history but cannot ground a follow-up.
+        if getattr(message, "stop_details", None):
+            continue
         expire_legacy_grounding(message)
         content = message.content
         if message.role == "assistant" and content.endswith(GROUNDING_EXPIRED):
             content = content.removesuffix(GROUNDING_EXPIRED).rstrip()
         if content.strip():
             chunk_ids = _cited_chunk_ids(message) if message.role == "assistant" else set()
-            history_with_sources.append((HistoryMessage(role=message.role, content=content), chunk_ids))
+            history_with_sources.append((HistoryMessage(
+                role=message.role, content=content,
+                pending_web_question=getattr(message, "pending_web_question", None) if message.role == "assistant" else None,
+            ), chunk_ids))
 
     # Replacing a source gives it new chunk IDs. Keep archived turns for
     # display, but omit outdated assistant claims from query resolution.
@@ -152,7 +183,7 @@ def list_recent_owned_messages(
             if allowance <= 0:
                 break
             content = message.content[:allowance]
-            bounded.append(HistoryMessage(role=message.role, content=content))
+            bounded.append(HistoryMessage(role=message.role, content=content, pending_web_question=message.pending_web_question))
             remaining -= len(content)
         messages = bounded
 
@@ -166,6 +197,8 @@ def update_owned_conversation(
     *,
     title: str | None = None,
     is_pinned: bool | None = None,
+    diverse_answers: bool | None = None,
+    web_search_enabled: bool | None = None,
     updated_at: datetime,
 ) -> Conversation | None:
     values: dict[str, object] = {"updated_at": updated_at}
@@ -173,6 +206,10 @@ def update_owned_conversation(
         values["title"] = title
     if is_pinned is not None:
         values["is_pinned"] = is_pinned
+    if diverse_answers is not None:
+        values["diverse_answers"] = diverse_answers
+    if web_search_enabled is not None:
+        values["web_search_enabled"] = web_search_enabled
 
     statement = (
         update(Conversation)

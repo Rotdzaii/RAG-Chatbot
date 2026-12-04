@@ -8,8 +8,7 @@ from uuid import uuid4
 
 from langchain_core.messages import AIMessage
 from answer_fixture import GroundedModelStub
-from langchain_google_genai.chat_models import GoogleRateLimitError
-from pydantic import SecretStr
+from ollama import ResponseError
 from sqlalchemy.orm import Session
 
 
@@ -69,7 +68,7 @@ class LangChainPipelineTests(unittest.TestCase):
         retrieve.assert_called_once_with(
             session, "What are the requirements?", top_k=2
         )
-        get_model.assert_called_once_with()
+        get_model.assert_called_once_with(False)
         self.assertEqual(result["answer"], "Grounded answer [1] [2]")
         self.assertEqual(
             [document.page_content for document in result["documents"]],
@@ -117,27 +116,27 @@ class LangChainPipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "empty response"):
                 build_rag_pipeline(session).invoke({"question": "Question"})
 
-    def test_requires_api_key_when_creating_model(self) -> None:
+    def test_local_model_is_created_without_embedding_key(self) -> None:
         missing_key_config = ModuleType("config")
-        missing_key_config.settings = SimpleNamespace(gemini_api_key=None)
+        missing_key_config.settings = SimpleNamespace()
 
         with patch.dict(sys.modules, {"config": missing_key_config}):
-            with self.assertRaisesRegex(RuntimeError, "GEMINI_API_KEY"):
-                _get_chat_model()
+            model = _get_chat_model()
+        self.assertEqual(model.model, MODEL)
 
-    def test_configures_chat_model_with_secret_key(self) -> None:
-        api_key = SecretStr("test-api-key")
+    def test_configures_chat_model_with_local_url(self) -> None:
         configured = ModuleType("config")
-        configured.settings = SimpleNamespace(gemini_api_key=api_key)
+        configured.settings = SimpleNamespace(ollama_base_url="http://127.0.0.1:11439")
 
         with (
             patch.dict(sys.modules, {"config": configured}),
-            patch("rag.langchain_pipeline.ChatGoogleGenerativeAI") as chat_model,
+            patch("rag.ollama_models.ChatOllama") as chat_model,
         ):
             result = _get_chat_model()
 
         self.assertIs(result, chat_model.return_value)
-        chat_model.assert_called_once_with(model=MODEL, api_key=api_key)
+        self.assertEqual(chat_model.call_args.kwargs["model"], MODEL)
+        self.assertEqual(chat_model.call_args.kwargs["base_url"], configured.settings.ollama_base_url)
 
     def test_retrieval_failure_prevents_generation(self) -> None:
         session = Mock(spec=Session)
@@ -174,8 +173,8 @@ class LangChainPipelineTests(unittest.TestCase):
     def test_generation_rate_limit_is_wrapped_at_provider_boundary(self) -> None:
         session = Mock(spec=Session)
         chunks = [retrieved_chunk("guide.txt", 0, "Context")]
-        provider_error = GoogleRateLimitError(
-            "secret response https://provider.invalid?key=secret"
+        provider_error = ResponseError(
+            "secret response https://provider.invalid?key=secret", status_code=429
         )
 
         def fail(_: object) -> AIMessage:
@@ -196,12 +195,12 @@ class LangChainPipelineTests(unittest.TestCase):
                 build_rag_pipeline(session).invoke({"question": "Question"})
 
         error = captured.exception
-        self.assertIs(error.__cause__, provider_error)
+        self.assertIsNone(error.__cause__)
         self.assertEqual(error.error_stage, "generation")
         self.assertEqual(error.category, "provider")
         self.assertEqual(error.provider_error_kind, "rate_limit")
-        self.assertEqual(error.cause_type, "GoogleRateLimitError")
-        self.assertIsNone(error.provider_status_code)
+        self.assertEqual(error.cause_type, "ResponseError")
+        self.assertEqual(error.provider_status_code, 429)
         self.assertAlmostEqual(error.elapsed_ms, 75.0)
         self.assertEqual(str(error), "Provider call failed")
         self.assertNotIn("secret response", str(error))

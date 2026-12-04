@@ -158,6 +158,11 @@
 .admin-source-menu .admin-menu-danger { color: #b7192b; border-top: 1px solid var(--admin-border); border-radius: 0; margin-top: 5px; }
 .admin-pagination { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 15px var(--admin-register-gutter); font-size: 12px; color: var(--admin-muted); }
 .admin-pagination > div { display: flex; align-items: center; gap: 10px; }
+.admin-account-register { border-radius: 10px; }
+.admin-account-register .admin-field { margin: 0; max-width: 100%; }
+.admin-account-table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.admin-account-table th, .admin-account-table td { text-align: left; padding: 12px var(--admin-register-gutter); border-block: 1px solid var(--admin-border); overflow-wrap: anywhere; }
+.admin-account-table th { background: #f8f9fc; color: var(--admin-muted); font-size: 12px; }
 .admin-dialog { border: 1px solid var(--admin-border, #e2e6ed); border-radius: 12px; padding: 0; width: min(500px, calc(100% - 32px)); max-height: calc(100dvh - 32px); color: var(--vlu-navy); background: #fff; box-shadow: 0 20px 60px #0003; overflow: hidden; }
 .admin-dialog[open] { display: flex; flex-direction: column; }
 .admin-dialog__header { display: flex; flex-shrink: 0; justify-content: space-between; align-items: center; gap: 14px; padding: 18px 22px; border-bottom: 1px solid #e2e6ed; }
