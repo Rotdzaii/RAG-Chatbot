@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
 import httpx
+from httpx import AsyncClient
 from ollama import ResponseError
 from pydantic import SecretStr
 from answer_fixture import GroundedModelStub
@@ -79,7 +80,8 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
 
-    def web_transport(self, *, status=200, cite=True):
+    def web_transport(self, *, status=200, cite=True, stream_citation=None, action_sources=False,
+                      response_status="completed", answer=WEB_TEXT):
         calls = []
 
         def respond(request):
@@ -89,19 +91,36 @@ class QuestionRoutingTests(unittest.TestCase):
                 return httpx.Response(status, json={"error": "private detail"})
             annotations = [{"type": "url_citation", "url": WEB_URL, "title": "Nguồn công khai"}] if cite else []
             annotations.append({"type": "url_citation", "url": "http://127.0.0.1/private"})
-            result = {"status": "completed", "output": [{
+            item = {
                 "type": "message", "role": "assistant",
-                "content": [{"type": "output_text", "text": WEB_TEXT, "annotations": annotations}],
-            }]}
+                "content": [{"type": "output_text", "text": answer, "annotations": annotations}],
+            }
+            result = {"status": response_status, "output": [item]}
+            if response_status == "incomplete":
+                result["incomplete_details"] = {"reason": "max_output_tokens"}
             if calls[-1].get("stream"):
-                event = {"type": "response.completed", "response": result}
-                return httpx.Response(200, content=f"data: {json.dumps(event)}\n\n")
+                events = []
+                index = int(action_sources)
+                if action_sources:
+                    tool = {"type": "web_search_call", "action": {"sources": [{"url": "https://tool.example.test"}]}}
+                    result["output"].insert(0, tool)
+                    events.append({"type": "response.output_item.done", "output_index": 0, "item": tool})
+                citation = {"type": "url_citation", "url": WEB_URL, "title": "Nguồn công khai"}
+                if stream_citation == "added":
+                    events.append({"type": "response.output_text.annotation.added", "output_index": index,
+                                   "content_index": 0, "annotation": citation})
+                if stream_citation == "done":
+                    events.append({"type": "response.output_item.done", "output_index": index, "item": {
+                        **item, "content": [{**item["content"][0], "annotations": [citation]}],
+                    }})
+                events.append({"type": f"response.{response_status}", "response": result})
+                return httpx.Response(200, content="".join(f"data: {json.dumps(event)}\n\n" for event in events))
             return httpx.Response(200, json=result)
 
         client = httpx.Client(transport=httpx.MockTransport(respond))
         self.addCleanup(client.close)
         self.enterContext(patch("rag.external_answers.httpx.post", client.post))
-        self.enterContext(patch("rag.openrouter_streaming.httpx.AsyncClient", return_value=httpx.AsyncClient(
+        self.enterContext(patch("rag.openrouter_streaming.httpx.AsyncClient", return_value=AsyncClient(
             transport=httpx.MockTransport(respond))))
         from config import settings
 
@@ -188,6 +207,48 @@ class QuestionRoutingTests(unittest.TestCase):
         result = self.ask(PUBLIC, web_search_enabled=True)
         self.assertIn(WEB_INSUFFICIENT, result["answer"])
         self.assertNotIn("web_answer", result)
+
+    def test_stream_keeps_answer_citations_missing_from_completed_payload(self):
+        for event in ("added", "done"):
+            with self.subTest(event=event):
+                self.web_transport(cite=False, action_sources=True, stream_citation=event)
+                self.choose(routes=[("web", PUBLIC)])
+                request_id = uuid4()
+                frames = self.stream({"request_id": str(request_id), "question": PUBLIC, "web_search_enabled": True})
+                result = frames[-1]["response"]
+                self.assertEqual([source["url"] for source in result["web_answer"]["sources"]], [WEB_URL])
+                with self.db.sessions() as session:
+                    self.assertEqual(session.scalar(select(QuestionTurn).where(
+                        QuestionTurn.request_id == request_id)).outcome, "answered")
+
+    def test_tool_results_do_not_count_as_citations(self):
+        self.web_transport(cite=False, action_sources=True)
+        self.choose(routes=[("web", PUBLIC)])
+        frames = self.stream({"request_id": str(uuid4()), "question": PUBLIC, "web_search_enabled": True})
+        self.assertIn(WEB_INSUFFICIENT, frames[-1]["response"]["answer"])
+        self.assertNotIn("web_answer", frames[-1]["response"])
+        self.assertTrue(any(
+            frame.get("retrieved_web_sources", [{}])[0].get("url") == "https://tool.example.test"
+            for frame in frames if frame.get("retrieved_web_sources")
+        ))
+
+    def test_web_insufficiency_records_specific_reasons(self):
+        cases = [
+            ({"response_status": "incomplete"}, "web_output_token_limit"),
+            ({"answer": ""}, "web_empty_answer"),
+            ({"answer": "NO_EVIDENCE"}, "web_model_no_evidence"),
+            ({"cite": False}, "web_citations_filtered"),
+        ]
+        for params, reason in cases:
+            with self.subTest(reason=reason):
+                self.web_transport(**params)
+                self.choose(routes=[("web", PUBLIC)])
+                request_id = uuid4()
+                frames = self.stream({"request_id": str(request_id), "question": PUBLIC, "web_search_enabled": True})
+                self.assertIn(WEB_INSUFFICIENT, frames[-1]["response"]["answer"])
+                with self.db.sessions() as session:
+                    self.assertEqual(session.scalar(select(QuestionTurn).where(
+                        QuestionTurn.request_id == request_id)).reasons, [reason])
 
     def test_deployment_can_disable_web_search_for_all_conversations(self):
         calls = self.web_transport()

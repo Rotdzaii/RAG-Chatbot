@@ -49,17 +49,18 @@ function Start-OptionalPostgres {
     if ($LASTEXITCODE -ne 0) { throw "PostgreSQL is not ready on 127.0.0.1:$port." }
 }
 
-function Start-DevService($name, $directory, $program, $arguments, $port) {
+function Start-DevService($name, $directory, $command, $port) {
     if (Test-CheckoutServer $port $directory) {
         Write-Host "$name already running from $directory."
         return
     }
-    $process = Start-Process -FilePath $program -ArgumentList $arguments -WorkingDirectory $directory -WindowStyle Hidden -PassThru `
-        -RedirectStandardOutput (Join-Path $logDir "$name.log") -RedirectStandardError (Join-Path $logDir "$name.err.log")
+    # Keep CMD open so startup errors and live server logs remain visible.
+    $arguments = "/d /k title RAG Chatbot - $name & $command"
+    $process = Start-Process -FilePath $env:ComSpec -ArgumentList $arguments -WorkingDirectory $directory -WindowStyle Normal -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     while (-not (Test-Listening $port)) {
         if ($process.HasExited -or [DateTime]::UtcNow -gt $deadline) {
-            throw "$name did not start on port $port. See $logDir."
+            throw "$name did not start on port $port. Check the $name CMD window."
         }
         Start-Sleep -Milliseconds 250
     }
@@ -79,9 +80,9 @@ try {
     [void](Test-CheckoutServer 8000 $backend)
     [void](Test-CheckoutServer 5173 $frontend)
     Start-OptionalPostgres
-    Start-DevService backend $backend $uv "run --locked python -E -m uvicorn main:app --app-dir `"$backend`" --host 127.0.0.1 --port 8000 --reload" 8000
-    Start-DevService frontend $frontend $env:ComSpec '/d /c npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort' 5173
-    Write-Host "Frontend http://127.0.0.1:5173   Backend http://127.0.0.1:8000   Logs $logDir"
+    Start-DevService Backend $backend "`"$uv`" run --locked python -E -m uvicorn main:app --app-dir `"$backend`" --host 127.0.0.1 --port 8000 --reload" 8000
+    Start-DevService Frontend $frontend 'npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort' 5173
+    Write-Host "Frontend http://127.0.0.1:5173   Backend http://127.0.0.1:8000"
 } catch {
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     exit 1

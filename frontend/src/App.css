@@ -863,7 +863,7 @@ textarea:focus-visible,
 .answer-reveal { animation: answer-appear 180ms ease-out both; }
 @keyframes answer-appear { from { opacity: .3; } to { opacity: 1; } }
 .answer-content { white-space: normal; }
-.answer-content.partial-answer { white-space: pre-wrap; }
+.answer-content.partial-answer, .answer-content .verbatim-answer { white-space: pre-wrap; }
 .retrieved-sources, .turn-stop-status { margin: 8px 0; font-size: 14px; color: #575965; }
 .retrieved-sources summary { cursor: pointer; }
 .retrieved-sources ul { padding-inline-start: 22px; overflow-wrap: anywhere; }

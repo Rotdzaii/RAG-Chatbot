@@ -232,7 +232,7 @@ class QuestionProgressTests(unittest.TestCase):
             release.wait(5)
             return [self.chunk]
         self.retrieval.side_effect = retrieve
-        payload = self.payload()
+        payload = self.payload(question="xin chào?")
         path = f"/questions/{payload['request_id']}/stop"
         with ThreadPoolExecutor() as pool:
             streaming = pool.submit(self.stream, payload)
@@ -253,12 +253,43 @@ class QuestionProgressTests(unittest.TestCase):
         self.assertEqual(self.count(), 2)
         with patch("rag.conversation_router.SessionLocal", new=self.sessions):
             history = self.client.get(f"/conversations/{stopped['conversation_id']}/messages").json()
+        self.assertEqual((history[-2]["role"], history[-2]["content"]), ("user", "xin chào?"))
         self.assertEqual(history[-1]["status"], "stopped")
+        with patch("rag.qa.process_query", side_effect=AssertionError("Recall uses saved messages")):
+            recall = self.stream(self.payload(
+                question="Tớ vừa chat cái gì?", conversation_id=stopped["conversation_id"],
+            ))
+        self.assertEqual(recall[-1][0], "result")
+        self.assertEqual(recall[-1][1]["response"]["answer"], "Cậu vừa gửi “xin chào?”.")
         following = self.stream(self.payload(conversation_id=stopped["conversation_id"]))
         self.assertEqual(following[-1][0], "result")
         completed = self.client.post(f"/questions/{following[-1][1]['request_id']}/stop").json()
         self.assertEqual(completed, following[-1][1]["response"])
-        self.assertEqual(self.count(), 4)
+        self.assertEqual(self.count(), 6)
+
+    def test_recall_quotes_latest_user_message_in_its_own_conversation(self):
+        previous = "Xin chào?\n" + "Nội dung có  hai khoảng trắng. " * 210 + "Hết!"
+        self.answers = iter(["Validated answer [1]."] * 3)
+        first = self.stream(self.payload(question="Tin nhắn cũ"))[-1][1]["response"]
+        conversation_id = first["conversation_id"]
+        self.stream(self.payload(question=previous, conversation_id=conversation_id))
+        self.stream(self.payload(question="Tin nhắn mới hơn ở cuộc trò chuyện khác"))
+        with patch("rag.qa.process_query", side_effect=AssertionError("Recall uses saved messages")):
+            result = self.client.post("/questions", json=self.payload(
+                question="Tin nhắn trước câu này tớ gửi là gì?", conversation_id=conversation_id,
+            ))
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["answer"], f"Cậu vừa gửi “{previous}”.")
+        self.assertEqual(result.json()["sources"], [])
+
+    def test_recall_as_first_message_reports_no_previous_message(self):
+        with patch("rag.qa.process_query", side_effect=AssertionError("Recall uses saved messages")):
+            for question in ("Tớ vừa chat cái gì?", "Tin nhắn trước câu này tớ gửi là gì?"):
+                with self.subTest(question=question):
+                    event, frame = self.stream(self.payload(question=question))[-1]
+                    self.assertEqual(event, "result", frame)
+                    self.assertEqual(frame["response"]["answer"],
+                                     "Cậu chưa gửi tin nhắn nào trước đó trong cuộc trò chuyện này.")
 
     def test_stop_closes_upstream_socket_and_retains_public_partial_for_rag_and_web(self):
         from config import settings

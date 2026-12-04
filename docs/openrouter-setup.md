@@ -24,7 +24,7 @@ DATABASE_URL=<DSN PostgreSQL thử riêng trên loopback>
 RAG_SOURCE_FILE_STORAGE=local
 ```
 
-Sau khi cài dependencies và nâng cấp schema cho DB thử, bấm `start-dev.bat` ở root rồi mở `http://127.0.0.1:5173`. Backend lắng nghe tại cổng 8000. Launcher dùng lại tiến trình của checkout này nếu đã chạy và ghi log vào `data/dev-logs/`.
+Sau khi cài dependencies và nâng cấp schema cho DB thử, bấm `start-dev.bat` ở root rồi mở `http://127.0.0.1:5173`. Backend lắng nghe tại cổng 8000. Frontend và backend hiển thị log trực tiếp trong hai cửa sổ CMD riêng. Nhấn Ctrl+C trong cửa sổ tương ứng để dừng từng dịch vụ. Launcher dùng lại tiến trình của checkout này nếu đã chạy.
 
 Với PostgreSQL portable, đặt `data/start-dev-postgres.json` trên máy cần tự khởi động cluster. Hai đường dẫn dưới đây tính từ root và cổng phải khớp `DATABASE_URL`. Launcher gọi `pg_ctl` với địa chỉ loopback và chờ `pg_isready`. Với PostgreSQL chạy bằng Windows Service, bỏ qua tệp này.
 
@@ -95,6 +95,11 @@ portable tại `.worktrees/experiment-local-llm`.
 - 422 test backend và 95 test Edge/Playwright đạt, gồm test preview admin có sẵn trên máy. Build và lint frontend đạt. Hai giá trị temperature `0.2` và `0.4` đến đúng payload sinh đáp án trong test HTTP. Mức đa dạng mặc định `0.5`.
 - Ca live dùng danh tính giả lập trên loopback, PostgreSQL riêng và OpenRouter thật. Stream của OpenAI đóng trước tín hiệu hoàn tất, một ký tự đã nhận được giữ lại. Bấm ngưng lần hai và replay trả cùng kết quả; lịch sử có hai tin nhắn. Lượt tra thời tiết trả hai nguồn. Lượt thử trước hỏi phiên bản Python mới nhất kết thúc ở bước xác minh và không gọi web. Phí cuối cùng của lượt ngưng chưa xác nhận được từ metadata.
 - Log và kết quả máy này nằm tại `data/windows-acceptance/`. Cần hoàn tất phiên đăng nhập trình duyệt với tài khoản thử, đối chiếu cấu hình Render (nhánh, Auto-Deploy, root, instance, lệnh migration/start và log), rồi duyệt trước khi phát hành. Khi có staging riêng đã duyệt ghi, kiểm tra upload PDF tên mới và tải lại so SHA-256.
+
+### Kiểm tra trước khi đưa nhánh lên GitHub
+
+- Hai cách hỏi lại tin nhắn đều được thử qua SSE và PostgreSQL riêng với danh tính giả lập. Ca phản hồi hoàn tất và ca bấm Ngưng trả nguyên văn `xin chào?`. Ca hỏi ở đầu hội thoại báo chưa có tin nhắn trước đó. Playwright kiểm tra hiển thị nguyên văn cả ký tự Markdown và xuống dòng.
+- Kiểm thử tra web xác nhận phần trích dẫn xuất hiện giữa luồng vẫn vào câu trả lời cuối, và các trang công cụ tìm được đứng riêng. Khi chạy OpenRouter thật, câu thời tiết có ngày 04/12/2026 trả một trích dẫn. Câu gốc thiếu ngày đã gọi công cụ tìm kiếm và trả `web_citations_missing` vì provider không gửi trích dẫn. T06 ở `0.2` và `0.4` đều trả đúng học kỳ, môn tiên quyết và dẫn trang 1–2, với tìm web tắt.
 
 ### Phát hành staging
 

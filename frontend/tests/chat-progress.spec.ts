@@ -110,6 +110,27 @@ async function send(page: Page) {
   await input.press('Enter')
 }
 
+test('renders the previous user message verbatim in the recall answer', async ({ page }) => {
+  const mock = await streamingFixture(page)
+  const answer = 'Cậu vừa gửi “Xin  chào?\n**chữ gốc** <br>”.'
+  try {
+    await page.goto('/chat')
+    await send(page)
+    const request = await mock.received()
+    const saved = mock.saveCompleted()
+    request.response.end(`event: result\ndata: ${JSON.stringify({
+      request_id: request.body.request_id,
+      response: { ...saved, answer, sources: [] },
+    })}\n\n`)
+    const quote = page.locator('.answer-content .verbatim-answer')
+    await expect(quote).toBeVisible()
+    expect(await quote.textContent()).toBe(answer)
+    await expect(quote).toHaveCSS('white-space', 'pre-wrap')
+  } finally {
+    await mock.close()
+  }
+})
+
 for (const stage of ['retrieval', 'generation', 'web_search'] as const) {
   test(`stop during ${stage} preserves the partial turn and its sources after reload`, async ({ page }) => {
     const mock = await streamingFixture(page)

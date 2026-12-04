@@ -1,5 +1,6 @@
 from contextlib import suppress
 from datetime import datetime
+import re
 from uuid import UUID
 
 from sqlalchemy import delete, select, update
@@ -17,6 +18,10 @@ from rag.query_contract import (
 
 AUTO_TITLE_MAX_LENGTH = 80
 GROUNDING_EXPIRED = "Kết quả tra cứu web đã hết hạn khi xem lại cuộc trò chuyện."
+_PREVIOUS_USER_MESSAGE_QUESTION = re.compile(
+    r"(?:(?:tớ|mình|tôi|em) (?:vừa|mới) (?:chat|nhắn|gửi) (?:cái gì|gì)"
+    r"|tin nhắn trước (?:câu này|đó) (?:tớ|mình|tôi|em) gửi là gì)"
+)
 
 
 def expire_grounded_text(answer: str) -> str:
@@ -83,6 +88,26 @@ def list_owned_messages(
         .order_by(Message.created_at.asc())
     )
     return list(session.scalars(statement))
+
+
+def recall_previous_user_message(
+    session: Session, question: str, conversation_id: UUID | None, user_id: UUID,
+) -> str | None:
+    normalized = " ".join(question.casefold().split()).rstrip(" ?!.")
+    if not _PREVIOUS_USER_MESSAGE_QUESTION.fullmatch(normalized):
+        return None
+    if conversation_id is not None:
+        # Read the original user text, which can exceed the model history budget.
+        previous = session.scalar(
+            select(Message.content)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(Message.conversation_id == conversation_id, Conversation.user_id == user_id, Message.role == "user")
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+        if previous is not None:
+            return f"Cậu vừa gửi “{previous}”."
+    return "Cậu chưa gửi tin nhắn nào trước đó trong cuộc trò chuyện này."
 
 
 def _cited_chunk_ids(message: Message) -> set[UUID]:
