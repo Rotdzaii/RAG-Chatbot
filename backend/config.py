@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 from typing import Literal
 from urllib.parse import SplitResult, urlsplit
 from uuid import UUID
@@ -17,8 +18,11 @@ from rag.ollama_models import (
 from rag.openrouter_models import DEFAULT_OPENROUTER_CHAT_MODEL
 
 
+TLS_MODES = {"require", "verify-ca", "verify-full"}
+
+
 class Settings(BaseSettings):
-    rag_runtime: Literal["local", "staging"] = "local"
+    rag_runtime: Literal["local", "staging", "render"] = "local"
     rag_chat_provider: Literal["ollama", "openrouter"] = "ollama"
     database_url: str = Field(default="", repr=False)
     rag_staging_database_url: SecretStr | None = None
@@ -60,6 +64,7 @@ class Settings(BaseSettings):
         if self.rag_diverse_generation_temperature <= self.rag_generation_temperature:
             raise ValueError("RAG_DIVERSE_GENERATION_TEMPERATURE must exceed RAG_GENERATION_TEMPERATURE")
         staging = self.rag_runtime == "staging"
+        render = self.rag_runtime == "render"
         staging_database = self.rag_staging_database_url
         if staging and not staging_database:
             raise ValueError("Staging requires RAG_STAGING_DATABASE_URL for its separate test database")
@@ -70,14 +75,23 @@ class Settings(BaseSettings):
             raise ValueError("Use a PostgreSQL connection URL") from None
         if (
             url.drivername not in {"postgres", "postgresql", "postgresql+psycopg"}
-            or not url.host or not url.database
-            or {"host", "hostaddr", "service", "servicefile"} & url.query.keys()
+            or not url.host or "," in url.host or not url.database
+            or {"host", "hostaddr", "port", "dbname", "database", "user", "service", "servicefile"} & url.query.keys()
         ):
             raise ValueError("Use a single explicit PostgreSQL host and database")
-        if staging and url.host not in LOOPBACK_HOSTS:
-            if url.query.get("sslmode") not in ("require", "verify-ca", "verify-full"):
+        loopback = url.host.rstrip(".").casefold() in LOOPBACK_HOSTS
+        if render:
+            if loopback:
+                raise ValueError("Render requires remote PostgreSQL in DATABASE_URL")
+            sslmode = url.query.get("sslmode", "require")
+            if sslmode not in TLS_MODES:
+                raise ValueError("Render DATABASE_URL requires sslmode=require, verify-ca, or verify-full")
+            # libpq can otherwise prefer GSS encryption over TLS on a Kerberos-enabled host.
+            url = url.update_query_dict({"sslmode": sslmode, "gssencmode": "disable"})
+        elif staging and not loopback:
+            if url.query.get("sslmode") not in TLS_MODES:
                 raise ValueError("Remote staging PostgreSQL requires TLS")
-        elif not staging and url.host not in LOOPBACK_HOSTS:
+        elif not staging and not loopback:
             raise ValueError("Local runtime requires PostgreSQL on loopback")
         if staging and self.database_url:
             existing = _database_identity(self.database_url)
@@ -86,9 +100,12 @@ class Settings(BaseSettings):
         self.database_url = url.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
 
         self._configure_models(staging)
-        if staging:
-            if self.rag_source_file_storage != "supabase" or "rag_source_file_bucket" not in self.model_fields_set:
+        if staging or render:
+            if staging and (self.rag_source_file_storage != "supabase"
+                            or "rag_source_file_bucket" not in self.model_fields_set):
                 raise ValueError("Staging requires Supabase Storage and an explicit bucket")
+            if render and self.rag_source_file_storage != "supabase":
+                raise ValueError("Render requires Supabase Storage")
             try:
                 supabase = urlsplit(self.supabase_url or "")
                 valid_supabase = _is_https_origin(supabase)
@@ -96,14 +113,22 @@ class Settings(BaseSettings):
                 valid_supabase = False
             key = self.supabase_storage_secret_key
             if not valid_supabase or not key or not key.get_secret_value().strip().startswith("sb_secret_"):
-                raise ValueError("Staging requires an HTTPS Supabase project and a backend Storage secret")
+                mode = "Staging" if staging else "Render"
+                raise ValueError(f"{mode} requires an HTTPS Supabase project and a backend Storage secret")
         elif self.rag_source_file_storage != "local":
             raise ValueError("Local runtime requires local source file storage")
         return self
 
     def _configure_models(self, staging: bool) -> None:
+        if self.rag_runtime == "render":
+            if self.rag_chat_provider != "openrouter" or self.rag_embedding_provider == "ollama":
+                raise ValueError("Render requires OpenRouter chat with Gemini or OpenRouter embeddings")
+            if self.rag_embedding_provider == "gemini" and not _valid_header_value(self.gemini_api_key):
+                raise ValueError("Render with Gemini embeddings requires GEMINI_API_KEY")
         if self.rag_chat_provider == "openrouter" or self.rag_embedding_provider == "openrouter":
-            if self.rag_chat_provider != "openrouter" or self.rag_embedding_provider != "openrouter":
+            if self.rag_runtime != "render" and (
+                self.rag_chat_provider != "openrouter" or self.rag_embedding_provider != "openrouter"
+            ):
                 raise ValueError("The OpenRouter runtime requires OpenRouter chat and embeddings")
             if not _valid_header_value(self.openrouter_api_key):
                 raise ValueError("OpenRouter requires OPENROUTER_API_KEY")
@@ -140,7 +165,12 @@ def _database_identity(value: str) -> tuple[str | None, int, str | None] | None:
         url = make_url(value)
     except (ArgumentError, ValueError):
         return None
-    return (url.host, url.port or 5432, url.database)
+    host = (url.host or "").rstrip(".").casefold()
+    if direct := re.fullmatch(r"db\.([a-z0-9-]+)\.supabase\.co", host):
+        return (f"supabase:{direct[1]}", 0, url.database)
+    if host.endswith(".pooler.supabase.com") and url.username and "." in url.username:
+        return (f"supabase:{url.username.rsplit('.', 1)[1].casefold()}", 0, url.database)
+    return ("loopback" if host in LOOPBACK_HOSTS else host, url.port or 5432, url.database)
 
 
 def _valid_header_value(secret: SecretStr | None) -> bool:
