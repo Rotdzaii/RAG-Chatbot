@@ -19,6 +19,7 @@ from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from answer_fixture import GroundedModelStub
 from pydantic import ValidationError
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 fake_config = ModuleType("config")
@@ -48,6 +49,18 @@ STAGING = {
     "SUPABASE_STORAGE_SECRET_KEY": "sb_secret_fixture",
 }
 
+RENDER = {
+    "RAG_RUNTIME": "render",
+    "DATABASE_URL": "postgresql://app.projectref:fixture@aws-0-region.pooler.supabase.com:5432/postgres?connect_timeout=5",
+    "RAG_CHAT_PROVIDER": "openrouter",
+    "RAG_EMBEDDING_PROVIDER": "gemini",
+    "OPENROUTER_API_KEY": "test-token",
+    "GEMINI_API_KEY": "gemini-fixture",
+    "RAG_SOURCE_FILE_STORAGE": "supabase",
+    "SUPABASE_URL": "https://projectref.supabase.co",
+    "SUPABASE_STORAGE_SECRET_KEY": "sb_secret_fixture",
+}
+
 
 def load_settings(*, dotenv=None, environment=None):
     """Load the actual config without reading a deployment .env or API key."""
@@ -70,6 +83,70 @@ def load_settings(*, dotenv=None, environment=None):
 
 
 class ChatModelConfigTests(unittest.TestCase):
+    def test_render_reuses_database_and_bucket_with_tls(self):
+        original = make_url(RENDER["DATABASE_URL"])
+        settings = load_settings(environment={**RENDER, "RAG_STAGING_DATABASE_URL": STAGING["RAG_STAGING_DATABASE_URL"]})
+        self.assertEqual(make_url(settings.database_url), original.set(drivername="postgresql+psycopg").update_query_dict({
+            "sslmode": "require", "gssencmode": "disable",
+        }))
+        self.assertEqual(settings.rag_source_file_bucket, "rag-source-files")
+        stronger_dsn = original.update_query_dict({"sslmode": "verify-full", "sslrootcert": "/etc/supabase.pem"})
+        settings = load_settings(environment={
+            **RENDER, "DATABASE_URL": stronger_dsn.render_as_string(hide_password=False),
+            "RAG_SOURCE_FILE_BUCKET": "existing-private-bucket",
+        })
+        self.assertEqual(make_url(settings.database_url).query["sslmode"], "verify-full")
+        self.assertEqual(make_url(settings.database_url).query["sslrootcert"], "/etc/supabase.pem")
+        self.assertEqual(settings.rag_source_file_bucket, "existing-private-bucket")
+
+    def test_render_rejects_unsecured_connections_or_missing_provider_configuration(self):
+        for override, message in (
+            ({"DATABASE_URL": "postgresql://app@127.0.0.1/db"}, "Render requires remote PostgreSQL"),
+            ({"DATABASE_URL": RENDER["DATABASE_URL"] + "&sslmode=prefer"}, "Render DATABASE_URL requires sslmode"),
+            ({"DATABASE_URL": RENDER["DATABASE_URL"] + "&sslmode=require&sslmode=disable"}, "Render DATABASE_URL requires sslmode"),
+            ({"DATABASE_URL": RENDER["DATABASE_URL"] + "&host=127.0.0.1"}, "single explicit PostgreSQL host"),
+            ({"DATABASE_URL": RENDER["DATABASE_URL"] + "&dbname=another_db"}, "single explicit PostgreSQL host"),
+            ({"RAG_SOURCE_FILE_STORAGE": "local"}, "Render requires Supabase Storage"),
+            ({"SUPABASE_URL": "http://projectref.supabase.co"}, "Render requires an HTTPS Supabase project"),
+            ({"GEMINI_API_KEY": ""}, "GEMINI_API_KEY"),
+            ({"OPENROUTER_API_KEY": ""}, "OPENROUTER_API_KEY"),
+            ({"RAG_CHAT_PROVIDER": "ollama"}, "Render requires OpenRouter chat"),
+        ):
+            with self.subTest(override=override), self.assertRaisesRegex(ValidationError, message):
+                load_settings(environment={**RENDER, **override})
+
+    def test_render_uses_openrouter_chat_and_keeps_the_gemini_index_usable(self):
+        from rag.chat_models import chat_model
+        from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE, current_embedding_profile
+        from rag.retrieval import configured_max_cosine_distance
+
+        settings = load_settings(environment=RENDER)
+        self.assertEqual(settings.rag_query_model, "openai/gpt-4.1-mini")
+        self.assertEqual(settings.rag_generation_model, "openai/gpt-4.1-mini")
+        with (
+            patch.dict(sys.modules, {"config": SimpleNamespace(settings=settings)}),
+            patch("rag.embeddings._get_embeddings") as gemini,
+            patch("rag.openrouter_models.ChatOpenAI") as openrouter,
+        ):
+            gemini.return_value.embed_query.return_value = [2.0] + [0.0] * 767
+            self.assertEqual(embed_query("Offline question"), [1.0] + [0.0] * 767)
+            self.assertEqual(current_embedding_profile(), BASELINE_EMBEDDING_PROFILE)
+            self.assertEqual(configured_max_cosine_distance(), 0.3)
+            chat_model(settings.rag_generation_model)
+            self.assertEqual(openrouter.call_args.kwargs["model"], "openai/gpt-4.1-mini")
+
+        settings = load_settings(environment={**RENDER, "RAG_EMBEDDING_PROVIDER": "openrouter", "GEMINI_API_KEY": ""})
+        with patch.dict(sys.modules, {"config": SimpleNamespace(settings=settings)}):
+            self.assertEqual(current_embedding_profile(), OPENROUTER_EMBEDDING_PROFILE)
+
+    def test_staging_rejects_aliases_of_the_same_supabase_database(self):
+        with self.assertRaisesRegex(ValidationError, "database separate from DATABASE_URL"):
+            load_settings(environment={
+                **STAGING,
+                "DATABASE_URL": RENDER["DATABASE_URL"],
+                "RAG_STAGING_DATABASE_URL": "postgresql://postgres@db.projectref.supabase.co:5432/postgres?sslmode=require",
+            })
+
     def test_openrouter_staging_does_not_need_the_gpu_gateway(self):
         environment = {
             key: value for key, value in STAGING.items() if not key.startswith("OLLAMA_")

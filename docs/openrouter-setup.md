@@ -1,6 +1,8 @@
 # Dùng OpenRouter cho VLU
 
-OpenRouter chạy cả model trả lời và embedding. Cặp thử nghiệm ban đầu dùng `openai/gpt-4.1-mini` cho xử lý câu hỏi và sinh đáp án, cùng `openai/text-embedding-3-small` ở 768 chiều. Render chạy backend và frontend. Supabase giữ dữ liệu và PDF.
+Bản Windows thử dùng `openai/gpt-4.1-mini` cho xử lý câu hỏi và sinh đáp án,
+cùng `openai/text-embedding-3-small` ở 768 chiều. Backend Render có thể dùng cùng
+model chat và giữ Gemini embeddings để truy xuất chỉ mục Supabase hiện tại.
 
 ## 1. Đăng ký, nạp credit và tạo key
 
@@ -101,7 +103,59 @@ portable tại `.worktrees/experiment-local-llm`.
 - Hai cách hỏi lại tin nhắn đều được thử qua SSE và PostgreSQL riêng với danh tính giả lập. Ca phản hồi hoàn tất và ca bấm Ngưng trả nguyên văn `xin chào?`. Ca hỏi ở đầu hội thoại báo chưa có tin nhắn trước đó. Playwright kiểm tra hiển thị nguyên văn cả ký tự Markdown và xuống dòng.
 - Kiểm thử tra web xác nhận phần trích dẫn xuất hiện giữa luồng vẫn vào câu trả lời cuối, và các trang công cụ tìm được đứng riêng. Khi chạy OpenRouter thật, câu thời tiết có ngày 04/12/2026 trả một trích dẫn. Câu gốc thiếu ngày đã gọi công cụ tìm kiếm và trả `web_citations_missing` vì provider không gửi trích dẫn. T06 ở `0.2` và `0.4` đều trả đúng học kỳ, môn tiên quyết và dẫn trang 1–2, với tìm web tắt.
 
-### Phát hành staging
+### Backend Render dùng Supabase hiện tại
+
+`RAG_RUNTIME=render` dùng `DATABASE_URL` hiện có. Backend giữ nguyên host, port,
+tên DB và thông tin đăng nhập. Runtime dùng `sslmode=require` khi DSN chưa
+chỉ định SSL mode, giữ `verify-ca` hoặc `verify-full` nếu đã cấu hình, và từ
+chối các chế độ cho phép kết nối không mã hóa. DSN Supabase đã kiểm tra dùng
+pooler chế độ session ở cổng 5432 và có TLS từ client tới pooler.
+`RAG_RUNTIME=local` dùng PostgreSQL loopback.
+`RAG_RUNTIME=staging` dùng `RAG_STAGING_DATABASE_URL` và bucket thử riêng.
+
+Đặt các giá trị sau ở **Environment của backend Render** để giữ chỉ mục hiện tại.
+
+```dotenv
+RAG_RUNTIME=render
+RAG_CHAT_PROVIDER=openrouter
+RAG_EMBEDDING_PROVIDER=gemini
+RAG_QUERY_MODEL=openai/gpt-4.1-mini
+RAG_GENERATION_MODEL=openai/gpt-4.1-mini
+RAG_SOURCE_FILE_STORAGE=supabase
+```
+
+- `OPENROUTER_API_KEY` cần có trên Render. Giữ `GEMINI_API_KEY` nếu đã cấu hình,
+  hoặc thêm khóa Gemini cho embedding nếu thiếu.
+- Giữ `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
+  `SUPABASE_STORAGE_SECRET_KEY` và `ADMIN_USER_ID` của project hiện tại.
+  `RAG_SOURCE_FILE_BUCKET` mặc định là `rag-source-files`; giữ giá trị bucket
+  đã cấu hình nếu có.
+- Đặt `RAG_WEB_SEARCH_ENABLED=true` nếu muốn bật quyền tra web như trên Windows.
+  Người dùng vẫn bật quyền cho từng hội thoại.
+
+Chỉ mục Supabase tại thời điểm kiểm tra có 3 tài liệu đang hoạt động mang profile
+`gemini-embedding-001:768:l2:v1` và 1 tài liệu đang hoạt động chưa gắn profile.
+Chế độ Gemini truy xuất cả hai nhóm theo quy tắc tương thích cũ và dùng ngưỡng
+cosine distance `0.30`. Profile Windows
+`openrouter:openai/text-embedding-3-small:768:l2:v1` dùng ngưỡng mặc định
+`0.56`. Chuyển Render sang OpenRouter embeddings cần lập lại chỉ mục đã duyệt.
+[Kết nối Supabase PostgreSQL](https://supabase.com/docs/guides/database/connecting-to-postgres#ssl)
+
+#### Schema cần duyệt trước khi phát hành
+
+Thay đổi runtime không tạo revision. Bản backend này có Alembic head
+`872af61ce104`. Kiểm tra chỉ đọc qua TLS xác nhận DB Supabase hiện ở cùng
+revision. Bảng dưới ghi lại đường nâng cấp áp dụng cho các DB còn ở
+`8d9636d1c45e`.
+
+| Revision | Thay đổi cần duyệt |
+|---|---|
+| `3fb38ea85c14` | Thêm `conversations.diverse_answers`, mặc định tắt. |
+| `bc75e83d4210`, `4e1c2a9f71d0`, `a7216c09ef35` | Thêm `source_file_versions.storage_object_key` nullable và hợp nhất hai lịch sử migration. |
+| `71cb85df093e` | Thêm `conversations.web_search_enabled` mặc định tắt và `messages.web_answer`, `messages.pending_web_question`. |
+| `872af61ce104` | Thêm `messages.stop_details` và bảng `question_drafts` có RLS. |
+
+### Phát hành staging với DB thử riêng
 
 Giữ PR có base `develop` ở draft trong giai đoạn kiểm local. Ghi SHA và deploy ID frontend/backend đang live, cùng cấu hình DB và bucket cần phục hồi. Sau khi được duyệt, nhập các biến sau ở **Environment của backend**.
 
