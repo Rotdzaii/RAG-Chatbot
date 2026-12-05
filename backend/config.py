@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
     supabase_publishable_key: SecretStr | None = None
     supabase_storage_secret_key: SecretStr | None = None
+    supabase_auth_admin_secret_key: SecretStr | None = None
+    supabase_auth_invite_redirect_url: str | None = None
     admin_user_id: UUID | None = None
     rag_source_file_storage: Literal["local", "supabase"] = "local"
     rag_staging_storage_write_enabled: bool = False

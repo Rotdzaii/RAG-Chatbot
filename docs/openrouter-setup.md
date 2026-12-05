@@ -140,6 +140,8 @@ RAG_SOURCE_FILE_STORAGE=supabase
   đã cấu hình nếu có.
 - Đặt `RAG_WEB_SEARCH_ENABLED=true` nếu muốn bật quyền tra web như trên Windows.
   Người dùng vẫn bật quyền cho từng hội thoại.
+- Đặt `SUPABASE_AUTH_INVITE_REDIRECT_URL` và đăng ký URL đó trong Supabase Auth
+  để gửi lời mời tài khoản. [Cấu hình URL nhận lời mời](../frontend/README-admin.md)
 
 Chỉ mục Supabase tại thời điểm kiểm tra có 3 tài liệu đang hoạt động mang profile
 `gemini-embedding-001:768:l2:v1` và 1 tài liệu đang hoạt động chưa gắn profile.
@@ -151,10 +153,10 @@ cosine distance `0.30`. Profile Windows
 
 #### Schema cần duyệt trước khi phát hành
 
-Thay đổi runtime không tạo revision. Bản backend này có Alembic head
-`872af61ce104`. Kiểm tra chỉ đọc qua TLS xác nhận DB Supabase hiện ở cùng
-revision. Bảng dưới ghi lại đường nâng cấp áp dụng cho các DB còn ở
-`8d9636d1c45e`.
+Bản phát hành có quản lý tài khoản dùng Alembic head `c92e5b614f38`.
+DB đã chạy phiên bản có luồng Ngưng trả lời ở `872af61ce104` sẽ áp dụng
+revision quản lý tài khoản. Bảng dưới ghi lại đường nâng cấp cho các DB
+còn ở `8d9636d1c45e`.
 
 | Revision | Thay đổi cần duyệt |
 |---|---|
@@ -162,6 +164,7 @@ revision. Bảng dưới ghi lại đường nâng cấp áp dụng cho các DB 
 | `bc75e83d4210`, `4e1c2a9f71d0`, `a7216c09ef35` | Thêm `source_file_versions.storage_object_key` nullable và hợp nhất hai lịch sử migration. |
 | `71cb85df093e` | Thêm `conversations.web_search_enabled` mặc định tắt và `messages.web_answer`, `messages.pending_web_question`. |
 | `872af61ce104` | Thêm `messages.stop_details` và bảng `question_drafts` có RLS. |
+| `c92e5b614f38` | Với DB có `auth.users`, thêm schema/hàm kiểm trạng thái tài khoản và RLS hạn chế truy cập vào `conversations`, `messages`. |
 
 ### Phát hành staging với DB thử riêng
 

@@ -25,7 +25,7 @@ def session_access(
     user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
 ) -> dict[str, str]:
     response.headers["Cache-Control"] = "no-store"
-    return {"role": get_account_role(user)}
+    return {"role": "user" if get_account_role(user) == "user" else "admin"}
 
 
 @service_router.get("/health")

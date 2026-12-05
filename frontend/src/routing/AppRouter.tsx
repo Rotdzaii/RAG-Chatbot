@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect } from 'react'
 import vluLogo from '../assets/vlu-logo.svg'
 import App from '../App'
 import { AuthGate } from '../auth/AuthGate'
+import { AcceptInvitePage } from '../auth/AcceptInvitePage'
 import { LoginPage } from '../auth/LoginPage'
 import { HomePage } from '../home/HomePage'
 import { AuthLoadingScreen } from '../auth/AuthLoadingScreen'
@@ -57,6 +58,7 @@ export function AppRouter() {
   return (
     <Routes>
       <Route path="/" element={<DefaultRoute />} />
+      <Route path="/accept-invite" element={<AcceptInvitePage />} />
       <Route
         path="/login"
         element={(
