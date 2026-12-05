@@ -160,6 +160,9 @@ async function fixture(page: Page, options: { auth?: boolean; denied?: number; e
   return {
     requests,
     oauthRequests,
+    inviteUrl: '/accept-invite#' + new URLSearchParams({
+      type: 'invite', access_token: token, refresh_token: session.refresh_token, token_type: 'bearer', expires_in: '3600',
+    }).toString(),
     setOAuthOutcome: (outcome: 'success' | 'cancel' | 'error') => { oauthOutcome = outcome },
     failMutations: (status: number) => { mutationError = status },
     failStatus: (filename: string, status: number) => { statusErrors.set(filename, status) },

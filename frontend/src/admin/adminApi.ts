@@ -18,13 +18,44 @@ export type KnowledgeSource = {
 
 export type SourcePage = { items: KnowledgeSource[]; total: number; limit: number; offset: number }
 
-export type AdminAccount = { id: string; email: string | null; status: 'active' | 'banned' | 'unconfirmed' | 'deleted' }
-export type AccountPage = { items: AdminAccount[]; has_next: boolean }
+export type AccountRole = 'system_admin' | 'admin' | 'user'
+export type AdminAccount = {
+  id: string
+  email: string | null
+  role: AccountRole
+  email_verified: boolean
+  status: 'active' | 'banned' | 'deleted'
+}
+export type AccountPage = { items: AdminAccount[]; has_next: boolean; viewer_role: AccountRole }
 
-export async function listAccounts(token: string, page: number, email: string, signal: AbortSignal): Promise<AccountPage> {
+export async function listAccounts(token: string, page: number, filters: Record<string, string>, signal: AbortSignal): Promise<AccountPage> {
   const params = new URLSearchParams({ page: String(page) })
-  if (email) params.set('email', email)
+  for (const [key, value] of Object.entries(filters)) {
+    if (value) params.set(key, value)
+  }
   return (await authorizedRequest('/admin/accounts?' + params, token, { signal })).json()
+}
+
+export function inviteAccount(token: string, email: string) {
+  return authorizedRequest('/admin/accounts/invitations', token, { method: 'POST', body: JSON.stringify({ email }) })
+}
+
+export function changeAccountAccess(token: string, id: string, banned: boolean) {
+  return authorizedRequest(`/admin/accounts/${encodeURIComponent(id)}/access`, token, {
+    method: 'PATCH', body: JSON.stringify({ banned }),
+  })
+}
+
+export function changeAccountRole(token: string, id: string, role: Exclude<AccountRole, 'system_admin'>) {
+  return authorizedRequest(`/admin/accounts/${encodeURIComponent(id)}/role`, token, {
+    method: 'PATCH', body: JSON.stringify({ role }),
+  })
+}
+
+export function deleteAccount(token: string, id: string, email: string) {
+  return authorizedRequest(`/admin/accounts/${encodeURIComponent(id)}`, token, {
+    method: 'DELETE', body: JSON.stringify({ email }),
+  })
 }
 
 export type StatisticsRange = { from: string; to: string }

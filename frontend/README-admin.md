@@ -16,13 +16,38 @@ Backend xác thực Bearer token và quyền trên từng request quản trị. 
 trả 401, ứng dụng yêu cầu đăng nhập lại. Khi request trả 403 do mất quyền quản
 trị, ứng dụng đưa tài khoản về `/chat` và giữ phiên đăng nhập.
 
-## Đối chiếu tài khoản chưa được nhận là admin
+## Quản lý tài khoản
 
-`backend/auth.py:get_authenticated_user()` xác minh token bằng Supabase
-`auth.get_claims()`, lấy UUID ở claim `sub`. `require_admin()` so UUID này với
-`Settings.admin_user_id`, được cấu hình bởi `ADMIN_USER_ID` phía backend.
-Thiếu cấu hình trả 503; UUID khác trả 403. Email như `admin@gmail.com` không
-tự cấp quyền quản trị.
+`ADMIN_USER_ID` tiếp tục xác định tài khoản quản trị hiện có. Tài khoản này là
+**Quản trị hệ thống** và được bảo vệ khỏi thao tác đổi vai trò, khóa hoặc xóa trong
+ứng dụng. Quản trị hệ thống cấp hoặc thu hồi vai trò **Admin** qua trường
+`app_metadata.rag_vlu_role` của Supabase Auth. Admin và quản trị hệ thống được
+xem, lọc, mời người dùng và khóa/mở khóa tài khoản thường.
+
+Backend đọc bản ghi Auth hiện tại qua `auth.get_user()` trên từng yêu cầu đã xác
+thực. Tài khoản bị khóa hoặc đã xóa nhận 401. Tài khoản vừa mất quyền admin nhận
+403 khi gọi API admin bằng phiên cũ. Với DB chứa `auth.users`, migration
+`c92e5b614f38` bổ sung RLS kiểm trạng thái hiện tại khi dùng Supabase Data API
+truy cập hội thoại và tin nhắn.
+
+Cấu hình `SUPABASE_AUTH_ADMIN_SECRET_KEY` ở backend. Nếu để trống, ứng dụng dùng
+khóa Supabase đã cấu hình trong `SUPABASE_STORAGE_SECRET_KEY`. Đặt
+`SUPABASE_AUTH_INVITE_REDIRECT_URL` thành URL chính xác của frontend kết thúc
+bằng `/accept-invite` rồi thêm URL đó vào **Authentication → URL Configuration
+→ Redirect URLs** của project tương ứng. Ví dụ cho máy local là
+`http://127.0.0.1:5173/accept-invite`. Dùng URL HTTPS của frontend cho môi trường
+staging. Người nhận mở email do Supabase gửi và đặt mật khẩu tại trang này.
+Giữ mẫu email Invite dùng `{{ .ConfirmationURL }}`. [Thiết lập URL chuyển hướng](https://supabase.com/docs/guides/auth/redirect-urls)
+
+Quản trị hệ thống có thể xóa mềm tài khoản người dùng qua Supabase Auth sau khi
+xác nhận email đích. Tác vụ xóa quyền đăng nhập và thông tin định danh Auth,
+đồng thời giữ lịch sử chat và tệp. Schema Cloud được kiểm tra trong transaction
+chỉ đọc trước khi triển khai tính năng. Schema đó không có bảng `public.profiles`,
+khóa ngoại từ dữ liệu ứng dụng vào `auth.users` hoặc trigger tùy chỉnh trên
+`auth.users`. Nếu môi trường đích có hồ sơ hay trigger khác, kiểm tra tác động
+của xóa mềm trước khi phát hành. [Supabase Auth Admin Delete User](https://supabase.com/docs/reference/python/auth-admin-deleteuser)
+
+## Đối chiếu quyền quản trị
 
 Đối chiếu tại máy, không chia sẻ giá trị `.env` hay access token:
 
@@ -35,11 +60,13 @@ tự cấp quyền quản trị.
    Supabase trên máy) với tài khoản vừa kiểm tra. Không lấy email hoặc metadata
    do người dùng sửa được làm bằng chứng quyền.
 
-Việc rà soát không đọc/in `.env`, sửa quyền hay thay cấu hình này.
-
 Các API được nối:
 
-- Trong **Quản trị → Tài khoản**, `GET /admin/accounts` nhận `page`, `per_page` và bộ lọc `email`, rồi trả danh sách cùng `has_next`. Backend dùng `SUPABASE_URL` và khóa project `SUPABASE_STORAGE_SECRET_KEY` để đọc Supabase Auth Admin. Trình duyệt chỉ gửi token đăng nhập của admin.
+- `GET /admin/accounts` nhận `page`, `per_page`, `email`, `role`, `email_verified` và `access`.
+- `POST /admin/accounts/invitations` gửi lời mời cho `{ email }`.
+- `PATCH /admin/accounts/{id}/access` khóa hoặc mở khóa theo `{ banned }`.
+- `PATCH /admin/accounts/{id}/role` cấp hoặc thu hồi quyền `{ role }`.
+- `DELETE /admin/accounts/{id}` xóa mềm sau khi đối chiếu `{ email }`.
 - `GET /admin/knowledge-sources`: trả `{ items, total, limit, offset }`, lọc loại file/URL,
   `is_active`, `category` và `audience`.
 - `GET /admin/knowledge-sources/{id}`: thông tin chi tiết nguồn.

@@ -89,7 +89,7 @@ class AdminAuthenticationTests(unittest.TestCase):
 
     def test_invalid_token_returns_401_without_database_session(self) -> None:
         client = Mock()
-        client.auth.get_claims.side_effect = AuthInvalidJwtError("invalid token")
+        client.auth.get_user.side_effect = AuthInvalidJwtError("invalid token")
 
         with (
             patch("auth._get_supabase_client", return_value=client),
@@ -108,13 +108,13 @@ class AdminAuthenticationTests(unittest.TestCase):
         self.assertNotIn("invalid token", response.text)
         session_local.assert_not_called()
 
-    def test_missing_or_malformed_subject_returns_401(self) -> None:
-        invalid_claims = ({"claims": {}}, {"claims": {"sub": "not-a-uuid"}})
+    def test_malformed_provider_user_returns_503(self) -> None:
+        invalid_users = ({}, {"id": "not-a-uuid"})
 
-        for claims in invalid_claims:
-            with self.subTest(claims=claims):
+        for attributes in invalid_users:
+            with self.subTest(attributes=attributes):
                 client = Mock()
-                client.auth.get_claims.return_value = claims
+                client.auth.get_user.return_value = SimpleNamespace(user=attributes)
                 with (
                     patch("auth._get_supabase_client", return_value=client),
                     patch("rag.admin_router.SessionLocal") as session_local,
@@ -124,10 +124,10 @@ class AdminAuthenticationTests(unittest.TestCase):
                         headers={"Authorization": f"Bearer {TOKEN}"},
                     )
 
-                self.assertEqual(response.status_code, 401)
+                self.assertEqual(response.status_code, 503)
                 self.assertEqual(
                     response.json(),
-                    {"detail": "Invalid or expired authentication token"},
+                    {"detail": "Authentication is unavailable"},
                 )
                 session_local.assert_not_called()
 
@@ -157,9 +157,7 @@ class AdminAuthenticationTests(unittest.TestCase):
         ):
             for user_id, expected_role in ((uuid4(), "user"), (admin_id, "admin")):
                 with self.subTest(role=expected_role):
-                    client.auth.get_claims.return_value = {
-                        "claims": {"sub": str(user_id), "role": "authenticated"}
-                    }
+                    client.auth.get_user.return_value = SimpleNamespace(user={"id": str(user_id)})
                     response = self.client.get(
                         "/auth/session", headers={"Authorization": f"Bearer {TOKEN}"}
                     )
@@ -169,7 +167,7 @@ class AdminAuthenticationTests(unittest.TestCase):
 
     def test_session_role_requires_a_valid_token(self) -> None:
         client = Mock()
-        client.auth.get_claims.side_effect = AuthInvalidJwtError("invalid token")
+        client.auth.get_user.side_effect = AuthInvalidJwtError("invalid token")
         with patch("auth._get_supabase_client", return_value=client):
             missing = self.client.get("/auth/session")
             invalid = self.client.get(
@@ -265,7 +263,7 @@ class AdminAuthenticationTests(unittest.TestCase):
         for failure in failures:
             with self.subTest(exception=type(failure).__name__):
                 client = Mock()
-                client.auth.get_claims.side_effect = failure
+                client.auth.get_user.side_effect = failure
                 with (
                     patch("auth._get_supabase_client", return_value=client),
                     patch("rag.admin_router.SessionLocal") as session_local,
@@ -284,7 +282,7 @@ class AdminAuthenticationTests(unittest.TestCase):
 
     def test_provider_response_validation_failure_returns_503(self) -> None:
         client = Mock()
-        client.auth.get_claims.side_effect = provider_validation_error()
+        client.auth.get_user.side_effect = provider_validation_error()
 
         with (
             patch("auth._get_supabase_client", return_value=client),
@@ -299,10 +297,10 @@ class AdminAuthenticationTests(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "Authentication is unavailable"})
         session_local.assert_not_called()
 
-    def test_exact_token_is_passed_once_to_verified_claims_api(self) -> None:
+    def test_exact_token_is_passed_once_to_live_user_api(self) -> None:
         user_id = uuid4()
         client = Mock()
-        client.auth.get_claims.return_value = {"claims": {"sub": str(user_id)}}
+        client.auth.get_user.return_value = SimpleNamespace(user={"id": str(user_id)})
         credentials = HTTPAuthorizationCredentials(
             scheme="Bearer", credentials=TOKEN
         )
@@ -311,11 +309,11 @@ class AdminAuthenticationTests(unittest.TestCase):
             user = get_authenticated_user(credentials)
 
         self.assertEqual(user, AuthenticatedUser(id=user_id))
-        client.auth.get_claims.assert_called_once_with(TOKEN)
+        client.auth.get_user.assert_called_once_with(TOKEN)
 
     def test_unexpected_authentication_exception_propagates(self) -> None:
         client = Mock()
-        client.auth.get_claims.side_effect = AttributeError("programming error")
+        client.auth.get_user.side_effect = AttributeError("programming error")
 
         with (
             patch("auth._get_supabase_client", return_value=client),

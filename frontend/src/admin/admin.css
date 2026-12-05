@@ -154,15 +154,122 @@
 .admin-more-button:hover { background: #f5f6f9; border-color: var(--admin-border); }
 .admin-source-menu { position: fixed; inset: auto; margin: 0; max-height: calc(100dvh - 24px); overflow-y: auto; width: 224px; max-width: calc(100vw - 24px); border: 1px solid var(--admin-border); border-radius: 10px; background: #fff; padding: 6px; color: var(--vlu-navy); box-shadow: 0 12px 34px #1f225122; }
 .admin-source-menu button { width: 100%; min-height: 40px; border: 0; background: transparent; color: inherit; text-align: left; padding: 10px; border-radius: 5px; font-size: 13px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
-.admin-source-menu button:hover { background: #f5f6f9; }
+.admin-source-menu button:hover, .admin-source-menu button:focus-visible { background: #f5f6f9; }
+.admin-source-menu button:focus-visible { outline: 2px solid var(--vlu-red); outline-offset: -2px; }
 .admin-source-menu .admin-menu-danger { color: #b7192b; border-top: 1px solid var(--admin-border); border-radius: 0; margin-top: 5px; }
 .admin-pagination { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 15px var(--admin-register-gutter); font-size: 12px; color: var(--admin-muted); }
 .admin-pagination > div { display: flex; align-items: center; gap: 10px; }
-.admin-account-register { border-radius: 10px; }
-.admin-account-register .admin-field { margin: 0; max-width: 100%; }
-.admin-account-table { border-collapse: collapse; width: 100%; font-size: 14px; }
-.admin-account-table th, .admin-account-table td { text-align: left; padding: 12px var(--admin-register-gutter); border-block: 1px solid var(--admin-border); overflow-wrap: anywhere; }
-.admin-account-table th { background: #f8f9fc; color: var(--admin-muted); font-size: 12px; }
+.admin-account-add-icon { font-size: 19px; font-weight: 400; line-height: 1; }
+.admin-account-register { border-radius: 10px; container: account-directory / inline-size; }
+.admin-account-filters {
+  display: grid;
+  grid-template-columns: minmax(12rem, 22rem) minmax(9.5rem, 11rem) max-content;
+  align-items: end;
+  justify-content: start;
+  gap: 12px;
+  padding: 19px var(--admin-register-gutter);
+  border-bottom: 1px solid var(--admin-border);
+}
+.admin-account-filters .admin-field { min-width: 0; margin: 0; gap: 6px; }
+.admin-account-filters .admin-field span { font-weight: 600; }
+.admin-account-filter-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.admin-account-filter-buttons .admin-button { min-height: 42px; }
+.admin-account-clear { border-color: transparent; color: var(--admin-muted); }
+.admin-account-table { border-collapse: collapse; table-layout: fixed; width: 100%; font-size: 13px; }
+.admin-account-table th, .admin-account-table td { padding: 11px var(--admin-register-gutter); text-align: left; overflow-wrap: anywhere; }
+.admin-account-table thead th { color: var(--admin-muted); background: #f8f9fc; font-size: 12px; font-weight: 600; }
+.admin-account-table thead th:nth-child(1) { width: 62%; }
+.admin-account-table thead th:nth-child(2) { width: 24%; }
+.admin-account-table thead th:last-child, .admin-account-table .admin-account-actions { text-align: right; }
+.admin-account-table tbody tr { border-top: 1px solid var(--admin-border); }
+.admin-account-table tbody tr[data-access]:not([data-access=active]) { background-color: #f8f9fc; }
+.admin-account-table tbody tr[data-access=active] + tr:not([data-access=active]) { border-top-color: #cad2e0; }
+.admin-account-table tbody tr:hover, .admin-account-table tbody tr:focus-within { background: #fbfcff; }
+.admin-account-table tbody tr[data-access]:not([data-access=active]):is(:hover, :focus-within) { background-color: #f4f6fa; }
+.admin-account-identity { font-weight: 650; }
+.admin-account-identity__content { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: center; gap: 11px; }
+.admin-account-identity__text { display: grid; justify-items: start; gap: 4px; min-width: 0; }
+.admin-account-avatar { position: relative; }
+.admin-account-initials {
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: #edf0fa;
+  color: #4a567e;
+  font-size: 12px;
+  letter-spacing: .02em;
+}
+.admin-account-unverified {
+  position: absolute;
+  inset-block-start: -4px;
+  inset-inline-end: -5px;
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  background-color: #ffe29a;
+  color: #714600;
+  font-size: 11px;
+  font-weight: 750;
+  line-height: 1;
+}
+.admin-account-tag { display: inline-block; border-radius: 6px; background: #f0f2f6; color: #475467; padding: 4px 8px; font-size: 12px; font-weight: 600; }
+.admin-account-tag--admin { background: #edf1fc; color: #334981; }
+.admin-account-tag--system_admin { background: #f4edf7; color: #673d75; }
+.admin-account-status { display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; font-weight: 600; color: #59677c; }
+.admin-account-status::before { content: ''; flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.admin-account-status--active { color: #216449; }
+.admin-account-status--banned { color: #a01f30; }
+.admin-account-no-actions { color: var(--admin-muted); }
+.admin-account-mobile-label { display: none; }
+.admin-account-pagination { border-top: 1px solid var(--admin-border); }
+.admin-account-empty { margin: 0; }
+.admin-account-empty h3 { margin: 0 0 4px; }
+.admin-account-empty p { margin: 0 0 12px; }
+.admin-account-feedback { margin-bottom: 14px; overflow-wrap: anywhere; }
+.admin-account-filters :is(input, select, button):focus-visible,
+.admin-accounts-heading button:focus-visible,
+.admin-account-dialog :is(input, button):focus-visible,
+.admin-account-feedback:focus-visible { outline: 2px solid var(--vlu-red); outline-offset: 2px; }
+.admin-account-dialog .admin-field { gap: 6px; margin: 0; }
+.admin-account-dialog .admin-account-invite-hint { margin: 9px 0 0; }
+.admin-account-target { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--admin-border); border-radius: 7px; background: #f8f9fc; overflow-wrap: anywhere; }
+.admin-account-target > span { color: var(--admin-muted); font-size: 12px; }
+.admin-account-target > strong { font-size: 14px; }
+.admin-account-dialog .admin-account-delete-note { margin-bottom: 0; padding-left: 11px; border-left: 2px solid var(--vlu-red); color: #8f2334; }
+.admin-account-dialog .admin-field-error { color: #a0192b; margin: 12px 0 0; }
+@container account-directory (min-width: 601px) and (max-width: 820px) {
+  .admin-account-table :is(th, td) { padding-inline: 11px; }
+}
+@container account-directory (max-width: 600px) {
+  .admin-account-filters { display: flex; flex-wrap: wrap; }
+  .admin-account-search { flex: 1 1 100%; }
+  .admin-account-role-filter { flex: 0 1 10rem; }
+  .admin-account-filter-buttons { margin-inline-start: auto; justify-content: flex-end; }
+  .admin-account-table, .admin-account-table tbody { display: block; }
+  .admin-account-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .admin-account-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 8px 10px;
+    padding: 15px var(--admin-register-gutter);
+  }
+  .admin-account-table tbody tr:first-child { border-top: 0; }
+  .admin-account-table tbody :is(th, td) { padding: 0; }
+  .admin-account-table tbody .admin-account-identity { grid-area: 1 / 1; }
+  .admin-account-table tbody td:nth-child(2) { padding-inline-start: 47px; }
+  .admin-account-actions { grid-area: 1 / 2; justify-self: end; }
+  .admin-account-mobile-label { display: block; margin-bottom: 4px; color: var(--admin-muted); font-size: 11px; }
+  .admin-account-no-actions { display: inline-flex; min-height: 36px; align-items: center; }
+}
+@container account-directory (max-width: 480px) {
+  .admin-account-filters .admin-field select { padding-inline: 8px; font-size: 14px; }
+  .admin-account-filter-buttons .admin-button { padding-inline: 10px; font-size: 13px; }
+}
 .admin-dialog { border: 1px solid var(--admin-border, #e2e6ed); border-radius: 12px; padding: 0; width: min(500px, calc(100% - 32px)); max-height: calc(100dvh - 32px); color: var(--vlu-navy); background: #fff; box-shadow: 0 20px 60px #0003; overflow: hidden; }
 .admin-dialog[open] { display: flex; flex-direction: column; }
 .admin-dialog__header { display: flex; flex-shrink: 0; justify-content: space-between; align-items: center; gap: 14px; padding: 18px 22px; border-bottom: 1px solid #e2e6ed; }
@@ -206,6 +313,7 @@
   .admin-section-heading { flex-wrap: wrap; gap: 13px; }
   .admin-section-heading h1 { font-size: 23px; }
   .admin-sources-heading > button { width: 100%; }
+  .admin-accounts-heading > button { width: 100%; }
   .admin-register { --admin-register-gutter: 13px; }
   .admin-source-columns, .admin-source-row { grid-template-columns: 18px minmax(0, 1fr) auto; gap: 9px; }
   .admin-source-row { padding-block: 12px; }
