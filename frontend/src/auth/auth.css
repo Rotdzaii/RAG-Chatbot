@@ -130,6 +130,29 @@
 
 .login-field input:disabled { color: #73737e; background: #eeece8; cursor: wait; }
 
+.login-recovery-link,
+.password-recovery .auth-mode-switch a {
+  padding: 4px 0;
+  border-radius: 3px;
+  color: var(--vlu-red);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.55;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.login-recovery-link { justify-self: end; margin-top: -7px; }
+.login-recovery-link:focus-visible,
+.password-recovery .auth-mode-switch a:focus-visible { outline: 2px solid var(--vlu-red); outline-offset: 3px; }
+
+.password-recovery.login-page { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.password-recovery .login-panel__inner { animation: none; }
+.password-recovery .login-logo { margin-bottom: clamp(28px, 5vh, 50px); }
+.password-recovery h1:focus { outline: none; }
+.password-recovery .recovery-action { width: 100%; text-decoration: none; }
+.recovery-status { color: #626371; font-size: 14px; line-height: 1.55; }
+
 .password-input { position: relative; }
 .password-input input { padding-right: 50px; }
 
