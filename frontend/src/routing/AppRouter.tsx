@@ -4,7 +4,10 @@ import vluLogo from '../assets/vlu-logo.svg'
 import App from '../App'
 import { AuthGate } from '../auth/AuthGate'
 import { AcceptInvitePage } from '../auth/AcceptInvitePage'
+import { ForgotPasswordPage } from '../auth/ForgotPasswordPage'
 import { LoginPage } from '../auth/LoginPage'
+import { ResetPasswordPage } from '../auth/ResetPasswordPage'
+import { PASSWORD_RESET_PATH } from '../auth/supabase'
 import { HomePage } from '../home/HomePage'
 import { AuthLoadingScreen } from '../auth/AuthLoadingScreen'
 import { PostLoginRedirect } from '../auth/PostLoginRedirect'
@@ -59,6 +62,8 @@ export function AppRouter() {
     <Routes>
       <Route path="/" element={<DefaultRoute />} />
       <Route path="/accept-invite" element={<AcceptInvitePage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path={PASSWORD_RESET_PATH} element={<ResetPasswordPage />} />
       <Route
         path="/login"
         element={(

@@ -7,6 +7,7 @@ type PasswordFieldProps = {
   autoComplete: 'current-password' | 'new-password'
   disabled: boolean
   describedBy?: string
+  invalid?: boolean
 }
 
 export function PasswordField({
@@ -16,6 +17,7 @@ export function PasswordField({
   autoComplete,
   disabled,
   describedBy,
+  invalid,
 }: PasswordFieldProps) {
   const [isVisible, setIsVisible] = useState(false)
   const visibilityLabel = isVisible ? `Ẩn ${label.toLocaleLowerCase('vi')}` : `Hiện ${label.toLocaleLowerCase('vi')}`
@@ -32,6 +34,7 @@ export function PasswordField({
           required
           disabled={disabled}
           aria-describedby={describedBy}
+          aria-invalid={invalid || undefined}
         />
         <button
           type="button"

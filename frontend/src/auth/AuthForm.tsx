@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { Link } from 'react-router'
 import { PasswordField } from './PasswordField'
 import { useAuth } from './useAuth'
 
@@ -115,6 +116,12 @@ export function AuthForm() {
           disabled={isPending}
           describedBy={feedbackId}
         />
+
+        {isLogin && (
+          <Link className="login-recovery-link" to="/forgot-password" state={{ email }}>
+            Quên mật khẩu?
+          </Link>
+        )}
 
         {!isLogin && (
           <PasswordField
