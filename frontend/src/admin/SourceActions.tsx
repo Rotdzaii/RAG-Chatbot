@@ -2,7 +2,7 @@ import { AdminActionMenu } from './AdminActionMenu'
 import type { AdminActionItem } from './AdminActionMenu'
 import type { KnowledgeSource } from './adminApi'
 
-export type SourceAction = 'details' | 'original' | 'download' | 'metadata' | 'replace' | 'refresh' | 'status' | 'delete'
+export type SourceAction = 'details' | 'original' | 'download' | 'replace' | 'refresh' | 'status' | 'delete'
 
 export function SourceActions({ source, busy, onAction }: {
   source: KnowledgeSource; busy: boolean; onAction: (action: SourceAction, source: KnowledgeSource) => void
@@ -11,7 +11,6 @@ export function SourceActions({ source, busy, onAction }: {
   if (source.source_type === 'url') items.push({ action: 'original', label: 'Mở trang gốc' })
   else items.push({ action: 'download', label: 'Tải tệp gốc' })
   items.push(
-    { action: 'metadata', label: 'Sửa thông tin' },
     source.source_type === 'file'
       ? { action: 'replace', label: 'Thay file' }
       : { action: 'refresh', label: 'Cập nhật từ liên kết' },

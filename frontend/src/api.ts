@@ -7,8 +7,6 @@ export type DocumentUploadResponse = {
   chunk_count: number
 }
 
-export type SourceMetadataInput = { category?: string | null; audience?: string | null }
-
 export type QuestionSource = {
   citation: number
   chunk_id: string
@@ -170,12 +168,9 @@ export async function authorizedRequest(
   return response
 }
 
-export async function uploadDocument(file: File, accessToken?: string, metadata: SourceMetadataInput = {}): Promise<DocumentUploadResponse> {
+export async function uploadDocument(file: File, accessToken?: string): Promise<DocumentUploadResponse> {
   const formData = new FormData()
   formData.append('file', file)
-  for (const [key, value] of Object.entries(metadata)) {
-    if (value != null) formData.append(key, value)
-  }
 
   const response = await authorizedRequest('/documents', accessToken, {
     method: 'POST',

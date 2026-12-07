@@ -5,7 +5,7 @@ import type { AdminStatistics } from '../src/admin/adminApi'
 const user = { id: '11111111-1111-4111-8111-111111111111', email: 'admin@example.test', aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '2026-10-01T00:00:00Z' }
 const token = `${Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: user.id, exp: 4102444800 })).toString('base64url')}.fixture`
 const session = { access_token: token, refresh_token: 'fixture-refresh', token_type: 'bearer', expires_at: 4102444800, expires_in: 3600, user }
-const file = { is_active: true, id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', filename: 'Chương trình Marketing.pdf', mime_type: 'application/pdf', source_type: 'file', source_url: null, category: null as string | null, audience: null as string | null, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-30T08:30:00Z', last_checked_at: null, chunk_count: 17 }
+const file = { is_active: true, id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', filename: 'Chương trình Marketing.pdf', mime_type: 'application/pdf', source_type: 'file', source_url: null, category: 'Hướng dẫn học vụ' as string | null, audience: 'Sinh viên' as string | null, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-30T08:30:00Z', last_checked_at: null, chunk_count: 17 }
 const urlSource = { ...file, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', filename: 'Tài chính – Ngân hàng', source_type: 'url', source_url: 'https://www.vlu.edu.vn/academics/majors/tai-chinh-ngan-hang', mime_type: 'text/html', chunk_count: 26, last_checked_at: '2026-11-01T00:00:00Z' }
 const longFilename = `Chương trình đào tạo_${'kế-hoạch-học-tập_'.repeat(12)}2026.pdf`
 const unmeasured = { count: null, ratio: null }
@@ -91,19 +91,15 @@ async function fixture(page: Page, options: { auth?: boolean; denied?: number; e
       if (holdList) await holdList
       if (listError) { await route.fulfill({ status: listError, json: { detail: 'unavailable' } }); return }
       const type = url.searchParams.get('source_type')
-      const category = url.searchParams.get('category')?.normalize('NFC').trim().replace(/\s+/g, ' ')
-      const audience = url.searchParams.get('audience')?.normalize('NFC').trim().replace(/\s+/g, ' ')
       const active = url.searchParams.get('is_active')
       const filename = url.searchParams.get('filename')?.trim().toLocaleLowerCase('vi') ?? ''
-      const filtered = sources.filter(item => (!filename || item.filename.toLocaleLowerCase('vi').includes(filename)) && (active == null || item.is_active === (active === 'true')) && (!type || item.source_type === type) && (category == null || item.category === category) && (audience == null || item.audience === audience))
+      const filtered = sources.filter(item => (!filename || item.filename.toLocaleLowerCase('vi').includes(filename)) && (active == null || item.is_active === (active === 'true')) && (!type || item.source_type === type))
       const offset = Number(url.searchParams.get('offset'))
       const limit = Number(url.searchParams.get('limit'))
       await route.fulfill({ json: { items: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset } }); return
     }
     if (url.pathname === '/documents' || url.pathname === '/admin/knowledge-sources/url') {
       expect(request.method()).toBe('POST')
-      const normalize = (value?: string | null) => value?.normalize('NFC').trim().replace(/\s+/g, ' ') || null
-      const multipartField = (key: string) => request.postDataBuffer()?.toString().match(new RegExp(`name="${key}"\\r\\n\\r\\n([^\\r\\n]*)`))?.[1]
       if (url.pathname === '/documents') {
         expect(request.headers()['content-type']).toContain('multipart/form-data; boundary=')
         expect(request.postDataBuffer()?.toString()).toContain('name="file"')
@@ -111,8 +107,7 @@ async function fixture(page: Page, options: { auth?: boolean; denied?: number; e
       const name = url.pathname === '/documents' ? request.postDataBuffer()!.toString().match(/filename="([^"]+)"/)![1] : 'new-source'
       const added = { ...structuredClone(file), id: `70000000-0000-4000-8000-${String(sources.length).padStart(12, '0')}`, filename: name,
         source_url: url.pathname === '/documents' ? null : request.postDataJSON().url as string,
-        category: normalize(url.pathname === '/documents' ? multipartField('category') : request.postDataJSON().category),
-        audience: normalize(url.pathname === '/documents' ? multipartField('audience') : request.postDataJSON().audience),
+        category: null, audience: null, chunk_count: 1,
         mime_type: name.endsWith('.pdf') ? 'application/pdf' : 'text/plain', source_type: url.pathname === '/documents' ? 'file' : 'url' }
       sources.push(added)
       await route.fulfill({ status: 201, json: { document_id: added.id, filename: added.filename, chunk_count: 1 } }); return
@@ -132,15 +127,6 @@ async function fixture(page: Page, options: { auth?: boolean; denied?: number; e
       if (error) { await route.fulfill({ status: error, json: { detail: 'private raw provider error' } }); return }
       source.is_active = request.postDataJSON().is_active
       await route.fulfill({ json: { id: source.id, is_active: source.is_active, updated_at: source.updated_at } }); return
-    }
-    if (url.pathname.endsWith('/metadata')) {
-      expect(request.method()).toBe('PATCH')
-      const source = sources.find(item => url.pathname.includes(item.id))!
-      const body = request.postDataJSON()
-      for (const key of ['category', 'audience'] as const) {
-        if (Object.hasOwn(body, key)) source[key] = body[key]?.normalize('NFC').trim().replace(/\s+/g, ' ') || null
-      }
-      await route.fulfill({ json: { id: source.id, category: source.category, audience: source.audience, updated_at: source.updated_at } }); return
     }
     if (url.pathname.endsWith('/refresh')) {
       expect(request.method()).toBe('POST')

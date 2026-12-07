@@ -196,16 +196,10 @@ async function openAdd(page: Page, kind = 'file') {
   return page.getByRole('dialog')
 }
 
-async function filter(page: Page, values: { type?: string; category?: string; audience?: string }) {
+async function filterByType(page: Page, type: 'file' | 'url') {
   await page.getByRole('button', { name: /^Bộ lọc/ }).click()
   const dialog = page.getByRole('dialog')
-  if (values.type !== undefined) await dialog.getByLabel('Loại tài liệu', { exact: true }).selectOption(values.type)
-  if (values.category !== undefined || values.audience !== undefined) {
-    if (!(await dialog.locator('details').getAttribute('open') !== null)) await dialog.locator('summary').click()
-    if (values.category !== undefined) await dialog.getByLabel('Phân loại', { exact: true }).fill(values.category)
-    if (values.audience !== undefined) await dialog.getByLabel('Đối tượng', { exact: true }).fill(values.audience)
-    await expect(dialog.getByLabel('Đối tượng', { exact: true })).toBeVisible()
-  }
+  await dialog.getByLabel('Loại tài liệu', { exact: true }).selectOption(type)
   await dialog.getByRole('button', { name: 'Áp dụng', exact: true }).click()
 }
 
@@ -230,18 +224,22 @@ test('API mock: reference catalog, real detail request, filters and keyboard men
   await page.goto('/admin/sources')
   await expect(page.getByRole('heading', { name: file.filename })).toBeVisible()
   await page.getByRole('button', { name: file.filename, exact: true }).click()
-  await expect(page.getByRole('dialog').getByText(file.id, { exact: true })).toBeVisible()
+  const details = page.getByRole('dialog')
+  await expect(details.getByText(file.id, { exact: true })).toBeVisible()
+  await expect(details.getByText(/Phân loại|Đối tượng|Hướng dẫn học vụ|Sinh viên/)).toHaveCount(0)
   expect(mock.requests.some(request => new URL(request.url()).pathname.endsWith(file.id))).toBe(true)
   await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: file.filename, exact: true })).toBeFocused()
-  await filter(page, { type: 'file' })
+  await filterByType(page, 'file')
   await expect(page.getByRole('heading', { name: urlSource.filename })).toHaveCount(0)
   await expect(page.getByLabel('Điều kiện đang áp dụng')).toContainText('PDF / TXT')
   await page.getByRole('button', { name: 'Bỏ lọc Loại tài liệu' }).click()
   await expect(page.getByRole('heading', { name: urlSource.filename })).toBeVisible()
-  await filter(page, { category: 'missing', audience: 'staff' })
-  await expect(page.getByRole('heading', { name: 'Chưa có tài liệu trong danh sách này' })).toBeVisible()
+  await filterByType(page, 'url')
+  await expect(page.getByRole('heading', { name: file.filename })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: urlSource.filename })).toBeVisible()
   await page.getByRole('button', { name: /^Bộ lọc/ }).click()
+  await expect(page.getByRole('dialog').getByText(/thông tin bổ sung|Phân loại|Đối tượng/i)).toHaveCount(0)
   await page.getByRole('button', { name: 'Xóa bộ lọc', exact: true }).click()
   await expect(page.getByRole('heading', { name: file.filename })).toBeVisible()
   const more = page.getByRole('button', { name: `Thao tác với ${file.filename}` })
@@ -321,22 +319,17 @@ for (const width of [1440, 390]) {
     await expect(search).toBeFocused()
     await search.fill('  KIỂM THỬ 47  ')
     await expect(page.getByRole('heading', { name: target, exact: true })).toBeVisible()
-    await sourceAction(page, target, 'Sửa thông tin')
-    const metadata = page.getByRole('dialog')
-    await metadata.getByLabel('Phân loại', { exact: true }).fill('curriculum')
-    await metadata.getByLabel('Đối tượng', { exact: true }).fill('students')
-    await metadata.getByRole('button', { name: 'Lưu thông tin', exact: true }).click()
-    await expect(metadata).toHaveCount(0)
-    await filter(page, { type: 'file', category: 'curriculum', audience: 'students' })
+    const typeRequest = page.waitForRequest(request => new URL(request.url()).searchParams.get('source_type') === 'file')
+    await filterByType(page, 'file')
     await expect(page.getByRole('heading', { name: target, exact: true })).toBeVisible()
-    const combined = new URL(mock.requests.filter(request => new URL(request.url()).searchParams.get('audience') === 'students').at(-1)!.url())
-    expect(Object.fromEntries(combined.searchParams)).toMatchObject({ filename: 'KIỂM THỬ 47', source_type: 'file', is_active: 'true', category: 'curriculum', audience: 'students', offset: '0' })
+    const combined = new URL((await typeRequest).url())
+    expect(Object.fromEntries(combined.searchParams)).toEqual({ filename: 'KIỂM THỬ 47', source_type: 'file', is_active: 'true', offset: '0', limit: '20' })
     const selectTarget = page.getByRole('checkbox', { name: `Chọn ${target}`, exact: true })
     await selectTarget.check()
     await page.getByRole('tab', { name: 'Tạm ngưng', exact: true }).click()
     await expect(page.getByText('Hiển thị 0 / 0 tài liệu', { exact: true })).toBeVisible()
     const pausedQuery = new URL(mock.requests.filter(request => new URL(request.url()).searchParams.get('is_active') === 'false').at(-1)!.url())
-    expect(Object.fromEntries(pausedQuery.searchParams)).toMatchObject({ filename: 'KIỂM THỬ 47', source_type: 'file', is_active: 'false', category: 'curriculum', audience: 'students', offset: '0' })
+    expect(Object.fromEntries(pausedQuery.searchParams)).toEqual({ filename: 'KIỂM THỬ 47', source_type: 'file', is_active: 'false', offset: '0', limit: '20' })
     await expect(search).toHaveValue('  KIỂM THỬ 47  ')
     await page.getByRole('tab', { name: 'Đang sử dụng', exact: true }).click()
     await expect(selectTarget).toBeVisible()
@@ -347,8 +340,9 @@ for (const width of [1440, 390]) {
     await clear.click()
     await expect(search).toHaveValue('')
     await expect(search).toBeFocused()
-    await expect(page.getByRole('heading', { name: target, exact: true })).toBeVisible()
-    await expect(page.getByLabel('Điều kiện đang áp dụng')).toContainText('curriculum')
+    await expect(page.getByText('Hiển thị 20 / 49 tài liệu', { exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: urlSource.filename, exact: true })).toHaveCount(0)
+    await expect(page.getByLabel('Điều kiện đang áp dụng')).toContainText('PDF / TXT')
     await expect(clear).toBeDisabled()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await mkdir(reviewDir, { recursive: true })
@@ -364,7 +358,7 @@ for (const width of [1440, 390]) {
 }
 
 for (const kind of ['pdf', 'txt', 'url']) {
-  test(`API mock: ${kind} upload validation pending error retry optional fields and list update`, async ({ page }) => {
+  test(`API mock: ${kind} upload validation, pending state, retry and list update`, async ({ page }) => {
     const mock = await fixture(page, { empty: true })
     await page.goto('/admin/sources')
     const dialog = await openAdd(page, kind)
@@ -374,9 +368,7 @@ for (const kind of ['pdf', 'txt', 'url']) {
       await expect(dialog.getByRole('alert')).toContainText('Hãy chọn tài liệu')
       await dialog.getByLabel('Chọn tài liệu', { exact: true }).setInputFiles({ name: `new.${kind}`, mimeType: kind === 'pdf' ? 'application/pdf' : 'text/plain', buffer: Buffer.from('isolated fixture') })
     }
-    await dialog.locator('summary').click()
-    await dialog.getByLabel('Phân loại', { exact: true }).fill('policy')
-    await dialog.getByLabel('Đối tượng', { exact: true }).fill('staff')
+    await expect(dialog.getByText(/Thông tin bổ sung|Phân loại|Đối tượng/)).toHaveCount(0)
     mock.failMutations(503)
     let release!: () => void
     mock.hold(new Promise<void>(resolve => { release = resolve }))
@@ -390,10 +382,11 @@ for (const kind of ['pdf', 'txt', 'url']) {
     await expect(dialog).toHaveCount(0)
     await expect(page.getByRole('heading', { name: kind === 'url' ? 'new-source' : `new.${kind}`, exact: true })).toBeVisible()
     const request = mock.requests.filter(request => request.method() === 'POST').at(-1)!
-    if (kind === 'url') expect(request.postDataJSON()).toEqual({ url: 'https://www.vlu.edu.vn/new-source', category: 'policy', audience: 'staff' })
+    if (kind === 'url') expect(request.postDataJSON()).toEqual({ url: 'https://www.vlu.edu.vn/new-source' })
     else {
-      expect(request.postDataBuffer()?.toString()).toContain('name="category"\r\n\r\npolicy')
-      expect(request.postDataBuffer()?.toString()).toContain(`filename="new.${kind}"`)
+      const body = request.postDataBuffer()?.toString()
+      expect(body).toContain(`name="file"; filename="new.${kind}"`)
+      expect(body).not.toMatch(/name="(?:category|audience)"/)
     }
   })
 }
@@ -508,27 +501,12 @@ test('API mock: bulk status only affects the current page, keeps failures for re
   await expect(panel.getByText('Hiển thị 20 / 50 tài liệu', { exact: true })).toBeVisible()
 })
 
-test('API mock: edit touched metadata, clear null, open stored URL and confirm deletion without unsupported file endpoint', async ({ page }) => {
+test('API mock: opens the stored URL and confirms document deletion', async ({ page }) => {
   const mock = await fixture(page)
   await page.goto('/admin/sources')
-  await sourceAction(page, file.filename, 'Sửa thông tin')
-  let dialog = page.getByRole('dialog')
-  await expect(dialog.getByRole('button', { name: 'Lưu thông tin' })).toBeDisabled()
-  await dialog.getByLabel('Phân loại', { exact: true }).fill(' policy ')
-  await dialog.getByLabel('Đối tượng', { exact: true }).fill('staff')
-  await dialog.getByRole('button', { name: 'Lưu thông tin' }).click()
-  await expect(dialog).toHaveCount(0)
-  await filter(page, { category: 'policy', audience: 'staff' })
-  await expect(page.getByRole('heading', { name: urlSource.filename })).toHaveCount(0)
-  await sourceAction(page, file.filename, 'Sửa thông tin')
-  dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Đối tượng', { exact: true }).fill('')
-  await dialog.getByRole('button', { name: 'Lưu thông tin' }).click()
-  await expect(page.getByRole('heading', { name: 'Chưa có tài liệu trong danh sách này' })).toBeVisible()
-  expect(mock.requests.filter(request => request.method() === 'PATCH').at(-1)!.postDataJSON()).toEqual({ audience: null })
-  await filter(page, { category: '', audience: '' })
   await page.getByRole('button', { name: `Thao tác với ${file.filename}`, exact: true }).click()
   await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Mở bản gốc', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Sửa thông tin', exact: true })).toHaveCount(0)
   await page.keyboard.press('Escape')
   await page.evaluate(() => {
     window.open = (url, target, features) => {
@@ -826,9 +804,6 @@ test('API mock: viewport sidebar, sticky add, pagination and reference screensho
   await page.getByRole('button', { name: `Thao tác với ${file.filename}`, exact: true }).click()
   await page.screenshot({ path: join(reviewDir, 'source-menu-desktop.png') })
   await page.keyboard.press('Escape')
-  await sourceAction(page, file.filename, 'Sửa thông tin')
-  await page.screenshot({ path: join(reviewDir, 'source-edit-desktop.png') })
-  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: /^Bộ lọc/ }).click()
   await page.screenshot({ path: join(reviewDir, 'filters-desktop.png') })
   await page.keyboard.press('Escape')
@@ -848,7 +823,6 @@ test('API mock: viewport sidebar, sticky add, pagination and reference screensho
   await page.getByRole('button', { name: 'Mở điều hướng', exact: true }).click()
   await page.getByRole('dialog').getByRole('link', { name: 'Quản lý tài liệu', exact: true }).click()
   await openAdd(page)
-  await page.getByRole('dialog').locator('summary').click()
   await page.screenshot({ path: join(reviewDir, 'add-mobile.png') })
   for (const viewport of [{ width: 390, height: 480 }, { width: 320, height: 568 }]) {
     await page.setViewportSize(viewport)

@@ -24,8 +24,6 @@
 .admin-shell input[type=radio], .admin-shell input[type=checkbox] { accent-color: var(--vlu-red); }
 .admin-field, .admin-file-input { display: grid; gap: 10px; font-size: 13px; font-weight: 600; margin: 0 0 22px; }
 .admin-field input, .admin-field select { width: 100%; min-width: 0; min-height: 42px; padding: 10px; border-radius: 6px; border: 1px solid #cbd2e0; font-size: 13px; line-height: 20px; background: #fff; color: var(--vlu-navy); }
-.admin-optional-fields summary { font-weight: 600; line-height: 1.6; }
-.admin-optional-fields .admin-field:last-child { margin-bottom: 0; }
 .admin-file-input input { display: block; max-width: 100%; min-width: 0; width: 100%; font-size: 12px; color: #657087; border: 1px dashed #bfc8d9; padding: 14px 10px; border-radius: 7px; background: #f8f9fc; }
 .admin-file-input input::file-selector-button { display: block; margin-bottom: 9px; background: #fff; color: #1f2251; border: 1px solid #cbd2e0; border-radius: 5px; padding: 7px 10px; cursor: pointer; }
 .admin-file-picker { position: relative; display: grid; gap: 10px; justify-items: start; min-width: 0; border: 1px dashed #bfc8d9; border-radius: 7px; padding: 14px 10px; background: #f8f9fc; font-size: 12px; color: #657087; font-weight: 400; }
@@ -285,10 +283,6 @@
 .admin-upload-tabs { display: flex; gap: 22px; border-bottom: 1px solid #e2e6ed; margin-bottom: 20px; }
 .admin-upload-tabs button { background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 0 0 11px; color: #607087; font-size: 13px; cursor: pointer; }
 .admin-upload-tabs [aria-selected=true] { border-bottom-color: var(--vlu-red); color: var(--vlu-red); }
-.admin-optional-fields { margin-top: 21px; padding-top: 15px; border-top: 1px solid #e2e6ed; font-size: 12px; }
-.admin-optional-fields summary span { color: #607087; font-weight: 400; margin-left: 5px; }
-.admin-optional-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 15px; }
-.admin-optional-grid .admin-field { margin-bottom: 0; }
 .admin-details-grid { margin: 20px 0; display: grid; gap: 13px; font-size: 12px; }
 .admin-details-grid > div { display: grid; grid-template-columns: 110px minmax(0,1fr); gap: 13px; }
 .admin-details-grid dt { color: #607087; }
@@ -330,7 +324,6 @@
   .admin-dialog { width: calc(100% - 24px); max-height: calc(100dvh - 24px); }
   .admin-dialog__header, .admin-dialog-body { padding: 16px; }
   .admin-dialog__actions { padding: 12px 16px; }
-  .admin-optional-grid { grid-template-columns: 1fr; }
   .admin-field input, .admin-field select { font-size: 16px; }
   .admin-button, .admin-more-button { min-height: 42px; }
   .admin-pagination > div { gap: 7px; width: 100%; justify-content: space-between; }

@@ -3,6 +3,8 @@
 Sources use the existing nullable `documents.category` and `documents.audience`
 columns. This feature needs no database migration. Both labels are free text;
 there is no taxonomy and no scope inferred from the question or conversation.
+Admin uses filename search, source type filters, and activation tabs. The
+metadata operations below are available to API clients.
 
 ## Enter and edit metadata
 
@@ -63,6 +65,3 @@ before limits, activation, conversation scope, SSE retries, rollback, and file/U
 lifecycle behavior using isolated SQLite data, temporary file storage, and mocked
 embedding, generation, and URL responses. No Gemini call or real database migration
 is needed. These tests do not replace a PostgreSQL/pgvector integration check.
-
-This change adds backend APIs only. It changes neither model configuration nor
-embedding configuration, and includes no Admin UI, reranking, or benchmark changes.
