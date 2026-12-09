@@ -6,7 +6,7 @@ from uuid import UUID
 from langchain_core.documents import Document
 from sqlalchemy.orm import Session
 
-from rag.citations import cited_source_indices
+from rag.citations import cited_source_indices, strip_unverified_citation_locations
 from rag.embeddings import uses_ollama_embeddings, uses_openrouter_embeddings
 from rag.external_answers import WEB_INSUFFICIENT, WEB_UNAVAILABLE, GroundedResult, WebAnswer, general_answer, web_answer
 from rag.langchain_pipeline import build_rag_pipeline, no_context_message
@@ -375,6 +375,7 @@ def _answer_internal(
         answer = result["answer"]
         sources = _as_sources(result["documents"])
         resolution = result.get("resolution")
+    answer = strip_unverified_citation_locations(answer)
     citations = cited_source_indices(answer, len(sources))
     if not citations and query_result.scope == "answer" and not parts:
         answer = no_context_message(query_result.answer_language)

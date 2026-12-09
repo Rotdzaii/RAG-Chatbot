@@ -74,10 +74,14 @@ def _answer_fragment(raw):
                        if isinstance(cell, dict) and isinstance(cell.get("answer"), str))
 
 
-def structured_output(model, schema, *, public=False):
+def structured_output(model, schema, *, public=False, answer_filter=None):
     if not (live_draft() and isinstance(model, ChatOpenAI) and
             str(model.openai_api_base).rstrip("/") == OPENROUTER_API_BASE):
         return model.with_structured_output(schema, method="json_schema")
+
+    def public_answer(raw):
+        fragment = _answer_fragment(raw)
+        return answer_filter(fragment) if answer_filter is not None else fragment
 
     async def generate(prompt):
         messages = prompt.to_messages() if hasattr(prompt, "to_messages") else convert_to_messages(prompt)
@@ -102,7 +106,7 @@ def structured_output(model, schema, *, public=False):
                 raw += delta
                 finished |= choice.get("finish_reason") == "stop"
                 if public and delta and monotonic() - last_update >= 0.08:
-                    fragment = _answer_fragment(raw)
+                    fragment = public_answer(raw)
                     if fragment:
                         live_draft().answer(fragment)
                         last_update = monotonic()
@@ -110,7 +114,7 @@ def structured_output(model, schema, *, public=False):
             raise ValueError("Incomplete OpenRouter answer")
         result = schema.model_validate_json(raw)
         if public:
-            live_draft().answer(_answer_fragment(raw))
+            live_draft().answer(public_answer(raw))
         return result
 
     return RunnableLambda(lambda prompt: cancellable(lambda: generate(prompt)), name="openrouter_structured_stream")

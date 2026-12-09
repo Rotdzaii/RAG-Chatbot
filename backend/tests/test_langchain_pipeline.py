@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 import unittest
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
@@ -43,7 +44,7 @@ class LangChainPipelineTests(unittest.TestCase):
     def test_retrieves_once_and_generates_from_ordered_context(self) -> None:
         session = Mock(spec=Session)
         chunks = [
-            retrieved_chunk("first.pdf", 3, "First context."),
+            replace(retrieved_chunk("first.pdf", 3, "First context."), page_start=2, page_end=3),
             retrieved_chunk("second.txt", 8, "Second context."),
         ]
         captured_prompts: list[object] = []
@@ -81,6 +82,8 @@ class LangChainPipelineTests(unittest.TestCase):
         second_position = rendered_prompt.index("[2]\nFilename: second.txt")
         self.assertLess(first_position, second_position)
         self.assertIn("Chunk index: 3", rendered_prompt)
+        self.assertIn("Source pages: 2–3", rendered_prompt)
+        self.assertIn("Numeric source line", rendered_prompt)
         self.assertIn("First context.", rendered_prompt)
         self.assertIn("Chunk index: 8", rendered_prompt)
         self.assertIn("Second context.", rendered_prompt)

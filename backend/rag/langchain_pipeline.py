@@ -14,7 +14,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from rag.citations import cited_source_indices
+from rag.citations import cited_source_indices, strip_unverified_citation_locations
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
 from rag.chat_models import chat_model, generation_temperature
 from rag.ollama_models import DEFAULT_LLM_MODEL
@@ -28,7 +28,13 @@ from rag.source_metadata import RetrievalFilters
 MODEL = DEFAULT_LLM_MODEL
 NO_CONTEXT_MESSAGE = "Không có ngữ cảnh phù hợp để trả lời câu hỏi này."
 SYSTEM_INSTRUCTION = """Answer only from the supplied context. Cite factual claims with the
-corresponding context-block number, such as [1]. Refuse to answer when the context
+corresponding context-block number, such as [1]. Use those numbers as the source
+references. The application displays the verified file name and page range from
+source metadata. Do not write file or page locators yourself. Numeric source line
+locations are unavailable. If the user requests them, explain that the source can
+be cited by page when available, without assigning line numbers. Do not treat a
+chunk index or the line breaks in the context as a source line number.
+Refuse to answer when the context
 is insufficient. For each answer, set outcome to answered if the context supports
 everything requested, partial only when some requested items lack evidence, and
 insufficient_evidence when no requested item is supported. If a single requested
@@ -73,12 +79,19 @@ def _get_chat_model(diverse_answers: bool = False) -> BaseChatModel:
 def format_documents(
     documents: list[Document], first_citation: int = 1, *, character_limit: int | None = None,
 ) -> str:
-    return "\n\n".join(
-        f"[{number}]\nFilename: {document.metadata['filename']}\n"
-        f"Chunk index: {document.metadata['chunk_index']}\n"
-        f"Content:\n{document.page_content[:character_limit]}"
-        for number, document in enumerate(documents, start=first_citation)
-    )
+    blocks = []
+    for number, document in enumerate(documents, start=first_citation):
+        metadata = document.metadata
+        lines = [f"[{number}]", f"Filename: {metadata['filename']}",
+                 f"Chunk index: {metadata['chunk_index']}"]
+        first_page = metadata.get("page_start")
+        last_page = metadata.get("page_end")
+        if first_page is not None:
+            pages = str(first_page) if last_page in (None, first_page) else f"{first_page}–{last_page}"
+            lines.append(f"Source pages: {pages}")
+        lines.extend(("Content:", document.page_content[:character_limit]))
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
 
 
 def _require_answer(answer: str) -> str:
@@ -150,7 +163,9 @@ def _prompt_and_generate(model: Runnable, prompt: ChatPromptTemplate = ANSWER_PR
 
 def grounded_comparison_chain(*, diverse_answers: bool = False) -> Runnable:
     model = _get_chat_model(diverse_answers)
-    return _prompt_and_generate(structured_output(model, ComparisonColumn, public=True))
+    return _prompt_and_generate(structured_output(
+        model, ComparisonColumn, public=True, answer_filter=strip_unverified_citation_locations,
+    ))
 
 
 def grounded_answer_chain(
@@ -163,7 +178,9 @@ def grounded_answer_chain(
 
     model = _get_chat_model(diverse_answers)
     return (
-        _prompt_and_generate(structured_output(model, GroundedAnswer, public=True), prompt)
+        _prompt_and_generate(structured_output(
+            model, GroundedAnswer, public=True, answer_filter=strip_unverified_citation_locations,
+        ), prompt)
         | RunnableLambda(validate, name="parse_model_answer").with_config(tags=["rag", "generation"])
     ).with_config(run_name="generate_grounded_answer", tags=["rag", "generation"])
 
