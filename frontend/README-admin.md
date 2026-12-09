@@ -67,37 +67,32 @@ Các API được nối:
 - `PATCH /admin/accounts/{id}/access` khóa hoặc mở khóa theo `{ banned }`.
 - `PATCH /admin/accounts/{id}/role` cấp hoặc thu hồi quyền `{ role }`.
 - `DELETE /admin/accounts/{id}` xóa mềm sau khi đối chiếu `{ email }`.
-- `GET /admin/knowledge-sources`: trả `{ items, total, limit, offset }`, lọc loại file/URL,
-  `is_active`, `category` và `audience`.
+- `GET /admin/knowledge-sources` trả `{ items, total, limit, offset }`. Giao diện
+  tìm theo `filename`, lọc theo `source_type` và `is_active`.
 - `GET /admin/knowledge-sources/{id}`: thông tin chi tiết nguồn.
 - `GET /admin/knowledge-sources/{id}/file`: tải PDF/TXT gốc của bản hiện tại.
-- `POST /documents`: thêm PDF/TXT, multipart field `file` và metadata tùy chọn,
-  có Bearer token; trình duyệt tự đặt multipart boundary.
-- `POST /admin/knowledge-sources/url`: JSON `{ url, category?, audience? }`.
+- `POST /documents` tải PDF hoặc TXT qua trường `file` trong multipart form.
+  Trình duyệt tự đặt multipart boundary.
+- `POST /admin/knowledge-sources/url` thêm tài liệu từ JSON `{ url }`.
 - `PUT /admin/knowledge-sources/{id}/file`: thay file.
 - `POST /admin/knowledge-sources/{id}/refresh`: cập nhật URL theo yêu cầu admin.
 - `DELETE /admin/knowledge-sources/{id}`: xóa sau xác nhận.
-- `PATCH /admin/knowledge-sources/{id}/metadata`: sửa riêng category/audience, không re-index.
 - `PATCH /admin/knowledge-sources/{id}/status`: JSON `{ is_active: boolean }`;
   trả `{ id, is_active, updated_at }`.
 
 Upload trả `{ document_id, filename, chunk_count }`; thay file hoặc refresh trả
 thêm `status: "updated" | "unchanged"`. Xóa thành công trả 204, không đọc JSON.
-Sửa metadata trả `{ id, category, audience, updated_at }`. Các request quản trị
-đều có Bearer token và yêu cầu quyền admin.
+Các request quản trị đều có Bearer token và yêu cầu quyền admin.
 
 Menu URL có “Mở URL gốc”. Nút tải tệp trong Admin dùng ID tài liệu và lấy
 bản hiện tại. Citation mở tệp gốc theo đúng ID phiên bản qua
 `/source-files/{version_id}`.
 
-Trong Thêm nguồn, mục Thông tin bổ sung có “Phân loại” (`category`) và “Đối tượng” (`audience`).
-Đây là nhãn tự do, không mặc định đại diện cho ngành học hoặc khóa sinh viên.
-Nút “Sửa thông tin” ở từng nguồn chỉ gửi trường đã thay đổi; xóa nội dung trường
-sẽ gửi `null` để xóa nhãn. Bộ lọc metadata ở đầu danh sách khớp chính xác giá
-trị chuẩn hóa, có phân biệt hoa–thường; “Xóa bộ lọc” trở về mọi nguồn,
-gồm nguồn chưa gán nhãn. Thay file và cập nhật URL giữ metadata đang có.
+**Thêm tài liệu** có hai lựa chọn **Tải tệp lên** và **Nhập URL**. **Bộ lọc**
+cho phép chọn loại **PDF / TXT** hoặc **URL**. Các API dùng `category` và
+`audience` được mô tả trong [tài liệu metadata nguồn](../docs/source-metadata-filters.md).
 
-Tắt/bật nguồn cần xác nhận; thay file, refresh URL và sửa metadata vẫn giữ trạng
+Tắt/bật nguồn cần xác nhận. Thay file và cập nhật URL giữ trạng
 thái tắt. Bật lại nguồn chỉ áp dụng cho câu hỏi mới; câu trả lời và citation đã
 lưu giữ nguyên. Không có tiến trình ingestion theo
 giai đoạn từ backend; UI hiển thị trạng thái đang chờ và kết quả request đồng

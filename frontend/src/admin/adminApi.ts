@@ -1,5 +1,4 @@
 import { ApiNetworkError, ApiRequestError, authorizedRequest } from '../api'
-import type { SourceMetadataInput } from '../api'
 
 export type KnowledgeSource = {
   id: string
@@ -8,8 +7,6 @@ export type KnowledgeSource = {
   mime_type: string
   source_type: 'file' | 'url'
   source_url: string | null
-  category: string | null
-  audience: string | null
   created_at: string
   updated_at: string
   last_checked_at: string | null
@@ -112,25 +109,17 @@ export function sourceDownloadError(error: unknown) {
 }
 
 export type SourceMutation = { document_id: string; filename: string; chunk_count: number; status: 'updated' | 'unchanged' }
-export async function listSources(token: string, offset = 0, sourceType = '', signal?: AbortSignal, limit = 20, filters: SourceMetadataInput = {}, active = '', filename = ''): Promise<SourcePage> {
+export async function listSources(token: string, offset = 0, sourceType = '', signal?: AbortSignal, limit = 20, active = '', filename = ''): Promise<SourcePage> {
   const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
   if (active) params.set('is_active', active)
   if (filename.trim()) params.set('filename', filename.trim())
   if (sourceType) params.set('source_type', sourceType)
-  if (filters.category != null) params.set('category', filters.category)
-  if (filters.audience != null) params.set('audience', filters.audience)
   return (await authorizedRequest(`/admin/knowledge-sources?${params}`, token, { signal, cache: 'no-store' })).json()
 }
 
-export async function importSourceURL(token: string, url: string, metadata: SourceMetadataInput = {}) {
+export async function importSourceURL(token: string, url: string) {
   return (await authorizedRequest('/admin/knowledge-sources/url', token, {
-    method: 'POST', body: JSON.stringify({ url, ...metadata }),
-  })).json()
-}
-
-export async function patchSourceMetadata(token: string, id: string, metadata: SourceMetadataInput): Promise<Pick<KnowledgeSource, 'id' | 'category' | 'audience' | 'updated_at'>> {
-  return (await authorizedRequest(`/admin/knowledge-sources/${encodeURIComponent(id)}/metadata`, token, {
-    method: 'PATCH', body: JSON.stringify(metadata),
+    method: 'POST', body: JSON.stringify({ url }),
   })).json()
 }
 
