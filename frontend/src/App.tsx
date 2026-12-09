@@ -95,6 +95,7 @@ function App() {
   const requestsRef = useRef(new Map<string, PendingRequest>())
   const savingWebSearchRef = useRef<string | null>(null)
   const historyVersionRef = useRef(0)
+  const historyRefreshPending = useRef(false)
   const messageVersionsRef = useRef(new Map<string, number>())
   const nextWorkspaceId = useRef(1)
   const nextTurnId = useRef(1)
@@ -113,8 +114,8 @@ function App() {
     [activeId, conversations],
   )
   const listedConversations = useMemo(
-    () => conversations.filter(item => item.serverId || (item.id !== activeId && item.turns.some(turn => turn.status === 'pending'))),
-    [activeId, conversations],
+    () => conversations.filter(item => item.serverId || item.turns.some(turn => turn.status === 'pending')),
+    [conversations],
   )
 
   const fetchHistory = useCallback(
@@ -311,7 +312,11 @@ function App() {
     const requestConversationId = previous?.requestId ? previous.requestConversationId : origin.serverId ?? undefined
     const diverseAnswers = previous?.diverseAnswers ?? origin.diverseAnswers
     const webSearchEnabled = previous?.webSearchEnabled ?? origin.webSearchEnabled
-    const request = { controller: new AbortController(), stop: requestStop }
+    const request: PendingRequest = {
+      controller: new AbortController(),
+      stop: requestStop,
+      createsConversation: !requestConversationId,
+    }
     requestsRef.current.set(conversationId, request)
     let registered = false
     let stopRequested = false
@@ -344,6 +349,14 @@ function App() {
       }))
     }
 
+    function refreshNewConversationHistory() {
+      if (!historyRefreshPending.current ||
+        [...requestsRef.current.values()].some(pending => pending.createsConversation)) return
+
+      historyRefreshPending.current = false
+      void fetchHistory(undefined, false)
+    }
+
     function finish(response: QuestionResponse) {
       if (!isCurrent()) return
       requestsRef.current.delete(conversationId)
@@ -358,7 +371,10 @@ function App() {
         updatedAt: completedAt,
         turns: item.turns.map(turn => turn.id === turnId ? { ...turn, status: 'complete', response } : turn),
       }))
-      if (!requestConversationId) void fetchHistory(undefined, false)
+      // A new conversation may already be listed by the server before its SSE result arrives.
+      // Reconcile after all new conversations have had a chance to learn their server IDs.
+      if (request.createsConversation) historyRefreshPending.current = true
+      refreshNewConversationHistory()
     }
 
     async function postStop() {
@@ -412,6 +428,7 @@ function App() {
         ...item,
         turns: item.turns.map(turn => turn.id === turnId ? { ...turn, status: 'error', message } : turn),
       }))
+      refreshNewConversationHistory()
     }
   }, [accessToken, fetchHistory])
 

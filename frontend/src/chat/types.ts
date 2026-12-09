@@ -42,6 +42,7 @@ export type Conversation = {
 export type PendingRequest = {
   controller: AbortController
   stop: () => void
+  createsConversation: boolean
 }
 
 export type ConversationActionKind = 'rename' | 'pin' | 'delete'

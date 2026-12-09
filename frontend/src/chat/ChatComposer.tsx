@@ -1,5 +1,6 @@
 import { useLayoutEffect } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
+import { SpeechWaveform } from './SpeechWaveform'
 import { useVietnameseSpeechRecognition } from './useVietnameseSpeechRecognition'
 
 type ChatComposerProps = {
@@ -41,6 +42,9 @@ export function ChatComposer({
     disabled: isPending,
     onFinalTranscript: onSpeechTranscript,
   })
+  const listening = speech.state === 'listening'
+  const transcribing = speech.state === 'transcribing'
+  const voiceActive = listening || transcribing
 
   useLayoutEffect(() => {
     const textarea = inputRef.current
@@ -60,7 +64,7 @@ export function ChatComposer({
 
   return (
     <div className="composer-dock">
-      <form className="composer" aria-label="Đặt câu hỏi" onSubmit={(event) => {
+      <form className={voiceActive ? 'composer composer--voice' : 'composer'} aria-label="Đặt câu hỏi" onSubmit={(event) => {
         event.preventDefault()
         speech.cancelRecognition()
         if (!submitDisabled) onSubmit()
@@ -78,21 +82,47 @@ export function ChatComposer({
           placeholder="Ví dụ: Điều kiện xét tốt nghiệp gồm những gì?"
           aria-describedby={describedBy ?? (visibleHelperText ? 'composer-help' : undefined)}
         />
+        {voiceActive && (
+          <>
+            <button
+              className="microphone-button microphone-button--cancel"
+              type="button"
+              aria-label="Hủy nhập bằng giọng nói"
+              title="Hủy nhập bằng giọng nói"
+              onClick={() => {
+                speech.cancelRecognition()
+                inputRef.current?.focus()
+              }}
+            >
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                <path d="m5.5 5.5 9 9m0-9-9 9" strokeLinecap="round" />
+              </svg>
+            </button>
+            <div className="composer-voice-status" id="speech-recognition-status" role="status">
+              {listening ? (
+                <>
+                  <span className="visually-hidden">Đang nghe…</span>
+                  <SpeechWaveform capturing={speech.isCapturingAudio} />
+                </>
+              ) : 'Đang chép lời…'}
+            </div>
+          </>
+        )}
         <button
-          className={speech.state === 'listening' ? 'microphone-button microphone-button--listening' : 'microphone-button'}
+          className={`microphone-button${listening ? ' microphone-button--listening' : transcribing ? ' microphone-button--transcribing' : ''}`}
           type="button"
-          aria-label={speech.state === 'listening' ? 'Dừng nhập bằng giọng nói' : speech.state === 'stopping' ? 'Đang dừng nhập bằng giọng nói' : 'Bắt đầu nhập bằng giọng nói'}
-          aria-pressed={speech.state !== 'idle'}
-          aria-describedby={speech.message ? 'speech-recognition-status' : undefined}
-          title={speech.state === 'listening' ? 'Dừng nghe' : 'Nhập bằng giọng nói'}
-          disabled={isPending || speech.state === 'stopping'}
+          aria-label={listening ? 'Dừng nhập bằng giọng nói' : transcribing ? 'Đang chép lời' : 'Bắt đầu nhập bằng giọng nói'}
+          aria-pressed={voiceActive}
+          aria-describedby={voiceActive || speech.error ? 'speech-recognition-status' : undefined}
+          title={listening ? 'Dừng nghe' : transcribing ? 'Đang chép lời' : 'Nhập bằng giọng nói'}
+          disabled={isPending || transcribing}
           onClick={speech.toggleRecognition}
         >
-          {speech.state === 'listening' ? (
+          {listening ? (
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
               <rect x="6" y="6" width="8" height="8" rx="1.5" />
             </svg>
-          ) : (
+          ) : transcribing ? <span className="microphone-spinner" aria-hidden="true" /> : (
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
               <rect x="7" y="2.8" width="6" height="10" rx="3" />
               <path d="M4.8 9.5a5.2 5.2 0 0 0 10.4 0M10 14.7v2.5M7.4 17.2h5.2" strokeLinecap="round" />
@@ -112,14 +142,8 @@ export function ChatComposer({
           </svg>
         </button>}
       </form>
-      {speech.message && (
-        <p
-          className={speech.hasError ? 'speech-recognition-status speech-recognition-status--error' : 'speech-recognition-status'}
-          id="speech-recognition-status"
-          role={speech.hasError ? 'alert' : 'status'}
-        >
-          {speech.message}
-        </p>
+      {speech.error && (
+        <p className="speech-recognition-error" id="speech-recognition-status" role="alert">{speech.error}</p>
       )}
       {visibleHelperText && <p className="composer-help" id="composer-help">{visibleHelperText}</p>}
     </div>

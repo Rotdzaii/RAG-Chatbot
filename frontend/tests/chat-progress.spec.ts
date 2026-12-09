@@ -31,6 +31,8 @@ async function streamingFixture(page: Page, history = false) {
     closed: boolean
   }[] = []
   let saved = false
+  let historyReads = 0
+  const independentlySaved = new Map<string, ReturnType<typeof conversation>>()
   let webSearchEnabled = false
   let savedWebAnswer: typeof webAnswer | undefined
   let stopped: QuestionResponse | undefined
@@ -53,10 +55,14 @@ async function streamingFixture(page: Page, history = false) {
   const address = server.address() as { port: number }
   await page.route('**/questions/stream', route => route.continue({ url: `http://127.0.0.1:${address.port}/questions/stream` }))
   const conversation = (id: string, title: string) => ({ id, title, is_pinned: false, created_at: stamp, updated_at: stamp })
-  await page.route('**/conversations', route => route.fulfill({ json: [
-    ...(saved ? [{ ...conversation(conversationId, 'Hội thoại tiến trình'), web_search_enabled: webSearchEnabled }] : []),
-    ...(history ? [conversation(historyId, 'Lịch sử dài')] : []),
-  ] }))
+  await page.route('**/conversations', route => {
+    historyReads += 1
+    return route.fulfill({ json: [
+      ...(saved ? [{ ...conversation(conversationId, 'Hội thoại tiến trình'), web_search_enabled: webSearchEnabled }] : []),
+      ...(history ? [conversation(historyId, 'Lịch sử dài')] : []),
+      ...independentlySaved.values(),
+    ] })
+  })
   await page.route(`**/conversations/${conversationId}`, route => {
     expect(route.request().method()).toBe('PATCH')
     webSearchEnabled = route.request().postDataJSON().web_search_enabled
@@ -74,6 +80,14 @@ async function streamingFixture(page: Page, history = false) {
   })
   return {
     requests,
+    get historyReads() { return historyReads },
+    storeConversation(id: string, title: string, text: string) {
+      independentlySaved.set(id, conversation(id, title))
+      return { answer: text, sources: [], conversation_id: id }
+    },
+    sendResult(index: number, response: QuestionResponse) {
+      requests[index].response.end(`event: result\ndata: ${JSON.stringify({ request_id: requests[index].body.request_id, response })}\n\n`)
+    },
     async received(index = 0) { await expect.poll(() => requests.length).toBeGreaterThan(index); return requests[index] },
     stage(index: number, stage: string) { requests[index].response.write(`event: progress\ndata: ${JSON.stringify({ request_id: requests[index].body.request_id, stage })}\n\n`) },
     partial(index: number, partial: PartialAnswer) {
@@ -103,6 +117,62 @@ async function streamingFixture(page: Page, history = false) {
     async close() { for (const item of requests) item.response.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) },
   }
 }
+
+test('shows both new conversations in history while their answers are still streaming', async ({ page }) => {
+  const mock = await streamingFixture(page)
+  const firstQuestion = 'Câu hỏi của cuộc trò chuyện thứ nhất'
+  const secondQuestion = 'Câu hỏi của cuộc trò chuyện thứ hai'
+  const firstAnswer = 'Trả lời riêng cho cuộc trò chuyện thứ nhất.'
+  const secondAnswer = 'Trả lời riêng cho cuộc trò chuyện thứ hai.'
+  const history = page.getByRole('navigation', { name: 'Danh sách cuộc trò chuyện' })
+  const composer = page.getByRole('textbox', { name: 'Câu hỏi của bạn', exact: true })
+
+  try {
+    await page.goto('/chat')
+    await expect(history.getByText('Chưa có cuộc trò chuyện nào.')).toBeVisible()
+
+    await composer.fill(firstQuestion)
+    await composer.press('Enter')
+    const first = await mock.received(0)
+    mock.stage(0, 'generation')
+    const firstRow = history.getByRole('button', { name: new RegExp(firstQuestion) })
+    await expect(firstRow.getByRole('status', { name: 'Đang trả lời' })).toBeVisible()
+
+    await page.getByRole('button', { name: 'Cuộc trò chuyện mới', exact: true }).click()
+    await expect(history.getByRole('button')).toHaveCount(1)
+    await composer.fill(secondQuestion)
+    await composer.press('Enter')
+    const second = await mock.received(1)
+    mock.stage(1, 'generation')
+    const secondRow = history.getByRole('button', { name: new RegExp(secondQuestion) })
+    expect(first.body.conversation_id).toBeUndefined()
+    expect(second.body.conversation_id).toBeUndefined()
+    expect(first.body.request_id).not.toBe(second.body.request_id)
+    await expect(firstRow.getByRole('status', { name: 'Đang trả lời' })).toBeVisible()
+    await expect(secondRow.getByRole('status', { name: 'Đang trả lời' })).toBeVisible()
+
+    await firstRow.click()
+    await expect(page.getByText(firstQuestion, { exact: true }).last()).toBeVisible()
+    await secondRow.click()
+
+    // Both conversations are visible to the server before both clients receive their final events.
+    const firstResult = mock.storeConversation(conversationId, 'Đã lưu cuộc trò chuyện thứ nhất', firstAnswer)
+    const secondResult = mock.storeConversation(historyId, 'Đã lưu cuộc trò chuyện thứ hai', secondAnswer)
+    mock.sendResult(1, secondResult)
+    await expect(page.getByText(secondAnswer, { exact: true })).toBeVisible()
+    await expect(firstRow.getByRole('status', { name: 'Đang trả lời' })).toBeVisible()
+    await expect(history.getByRole('button')).toHaveCount(2)
+    expect(mock.historyReads).toBe(1)
+
+    mock.sendResult(0, firstResult)
+    await expect(history.getByRole('button', { name: 'Đã lưu cuộc trò chuyện thứ hai', exact: true })).toBeVisible()
+    await expect(history.getByRole('button')).toHaveCount(2)
+    await expect(history.getByRole('status', { name: 'Đang trả lời' })).toHaveCount(0)
+    await history.getByRole('button', { name: 'Đã lưu cuộc trò chuyện thứ nhất', exact: true }).click()
+    await expect(page.getByText(firstAnswer, { exact: true })).toBeVisible()
+    await expect(page.getByText(secondAnswer, { exact: true })).toHaveCount(0)
+  } finally { await mock.close() }
+})
 
 async function send(page: Page) {
   const input = page.getByRole('textbox', { name: 'Câu hỏi của bạn', exact: true })
@@ -517,7 +587,7 @@ test('SSE HTTP mock: shimmer travels left to right, keeps text readable and stop
     })
     expect(contrast).toBeGreaterThanOrEqual(4.5)
     mock.stage(0, 'retrieval')
-    await expect(page.getByRole('status')).toHaveText('Đang tìm tài liệu…')
+    await expect(page.getByRole('region', { name: 'Lượt hỏi đáp' }).getByRole('status')).toHaveText('Đang tìm tài liệu…')
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await expect(page.locator('.waiting-dot')).toHaveCSS('animation-name', 'none')
     await expect.poll(() => shine.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0)

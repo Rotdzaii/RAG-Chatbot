@@ -27,6 +27,8 @@ type BrowserSpeechRecognition = {
   interimResults: boolean
   onresult: ((event: RecognitionEvent) => void) | null
   onerror: ((event: RecognitionErrorEvent) => void) | null
+  onaudiostart: (() => void) | null
+  onaudioend: (() => void) | null
   onend: (() => void) | null
   start: () => void
   stop: () => void
@@ -40,7 +42,7 @@ type SpeechRecognitionWindow = Window & {
   webkitSpeechRecognition?: BrowserSpeechRecognitionConstructor
 }
 
-type SpeechState = 'idle' | 'listening' | 'stopping'
+type SpeechState = 'idle' | 'listening' | 'transcribing'
 
 type UseVietnameseSpeechRecognitionOptions = {
   conversationId: string
@@ -51,6 +53,7 @@ type UseVietnameseSpeechRecognitionOptions = {
 const UNSUPPORTED_MESSAGE = 'Trình duyệt này chưa hỗ trợ nhập bằng giọng nói.'
 const PERMISSION_MESSAGE = 'Không thể truy cập micrô. Vui lòng kiểm tra quyền micrô.'
 const RECOGNITION_ERROR_MESSAGE = 'Không thể nhận dạng giọng nói. Vui lòng thử lại.'
+const TRANSCRIPTION_TIMEOUT_MS = 10_000
 
 export function useVietnameseSpeechRecognition({
   conversationId,
@@ -58,28 +61,32 @@ export function useVietnameseSpeechRecognition({
   onFinalTranscript,
 }: UseVietnameseSpeechRecognitionOptions) {
   const [state, setState] = useState<SpeechState>('idle')
-  const [message, setMessage] = useState('')
-  const [hasError, setHasError] = useState(false)
+  const [error, setError] = useState('')
+  const [isCapturingAudio, setIsCapturingAudio] = useState(false)
   const recognition = useRef<BrowserSpeechRecognition | null>(null)
   const recognitionOrigin = useRef<string | null>(null)
+  const transcriptionTimeout = useRef<number | undefined>(undefined)
   const currentConversationId = useRef(conversationId)
   const finalTranscriptHandler = useRef(onFinalTranscript)
-  const isCancelling = useRef(false)
   const isMounted = useRef(true)
 
-  const cancelRecognition = useCallback(() => {
+  const releaseRecognition = useCallback(() => {
     const activeRecognition = recognition.current
     recognition.current = null
     recognitionOrigin.current = null
-    isCancelling.current = true
-    activeRecognition?.abort()
-
+    window.clearTimeout(transcriptionTimeout.current)
+    transcriptionTimeout.current = undefined
     if (isMounted.current) {
       setState('idle')
-      setMessage('')
-      setHasError(false)
+      setIsCapturingAudio(false)
     }
+    return activeRecognition
   }, [])
+
+  const cancelRecognition = useCallback(() => {
+    releaseRecognition()?.abort()
+    if (isMounted.current) setError('')
+  }, [releaseRecognition])
 
   useLayoutEffect(() => {
     finalTranscriptHandler.current = onFinalTranscript
@@ -87,7 +94,7 @@ export function useVietnameseSpeechRecognition({
 
   useLayoutEffect(() => {
     currentConversationId.current = conversationId
-    if (recognitionOrigin.current && recognitionOrigin.current !== conversationId) {
+    if (recognition.current && recognitionOrigin.current !== conversationId) {
       cancelRecognition()
     }
   }, [cancelRecognition, conversationId])
@@ -100,11 +107,20 @@ export function useVietnameseSpeechRecognition({
     isMounted.current = true
     return () => {
       isMounted.current = false
-      recognitionOrigin.current = null
-      recognition.current?.abort()
-      recognition.current = null
+      cancelRecognition()
     }
-  }, [])
+  }, [cancelRecognition])
+
+  function beginTranscription(activeRecognition: BrowserSpeechRecognition) {
+    if (recognition.current !== activeRecognition || transcriptionTimeout.current !== undefined) return
+
+    setIsCapturingAudio(false)
+    setState('transcribing')
+    transcriptionTimeout.current = window.setTimeout(() => {
+      releaseRecognition()?.abort()
+      setError(RECOGNITION_ERROR_MESSAGE)
+    }, TRANSCRIPTION_TIMEOUT_MS)
+  }
 
   function startRecognition() {
     if (disabled || recognition.current) return
@@ -112,22 +128,26 @@ export function useVietnameseSpeechRecognition({
     const speechWindow = window as SpeechRecognitionWindow
     const RecognitionConstructor = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition
     if (!RecognitionConstructor) {
-      setHasError(true)
-      setMessage(UNSUPPORTED_MESSAGE)
+      setError(UNSUPPORTED_MESSAGE)
       return
     }
 
     const nextRecognition = new RecognitionConstructor()
     const originId = conversationId
-    let recognitionHadError = false
     nextRecognition.lang = 'vi-VN'
     nextRecognition.continuous = true
     nextRecognition.interimResults = true
-    isCancelling.current = false
+
+    nextRecognition.onaudiostart = () => {
+      if (recognition.current === nextRecognition && transcriptionTimeout.current === undefined) {
+        setIsCapturingAudio(true)
+      }
+    }
+    nextRecognition.onaudioend = () => beginTranscription(nextRecognition)
 
     nextRecognition.onresult = (event) => {
       if (
-        recognitionOrigin.current !== originId ||
+        recognition.current !== nextRecognition ||
         currentConversationId.current !== originId
       ) return
 
@@ -144,52 +164,42 @@ export function useVietnameseSpeechRecognition({
     }
 
     nextRecognition.onerror = (event) => {
-      if (isCancelling.current || event.error === 'aborted') return
-
-      recognitionHadError = true
-      recognition.current = null
-      recognitionOrigin.current = null
-      if (!isMounted.current) return
+      if (recognition.current !== nextRecognition) return
+      releaseRecognition()
+      if (event.error === 'aborted') return
 
       const permissionDenied = event.error === 'not-allowed' || event.error === 'service-not-allowed'
-      setState('idle')
-      setHasError(true)
-      setMessage(permissionDenied ? PERMISSION_MESSAGE : RECOGNITION_ERROR_MESSAGE)
+      setError(permissionDenied ? PERMISSION_MESSAGE : RECOGNITION_ERROR_MESSAGE)
     }
 
     nextRecognition.onend = () => {
-      if (recognition.current === nextRecognition) recognition.current = null
-      if (recognitionOrigin.current === originId) recognitionOrigin.current = null
-      if (!isMounted.current) return
-
-      setState('idle')
-      if (!recognitionHadError && !isCancelling.current) setMessage('')
-      isCancelling.current = false
+      if (recognition.current === nextRecognition) releaseRecognition()
     }
 
     recognition.current = nextRecognition
     recognitionOrigin.current = originId
-    setHasError(false)
-    setMessage('Đang nghe…')
+    setError('')
     setState('listening')
 
     try {
       nextRecognition.start()
     } catch {
-      recognition.current = null
-      recognitionOrigin.current = null
-      setState('idle')
-      setHasError(true)
-      setMessage(RECOGNITION_ERROR_MESSAGE)
+      releaseRecognition()
+      setError(RECOGNITION_ERROR_MESSAGE)
     }
   }
 
   function stopRecognition() {
-    if (!recognition.current || state !== 'listening') return
+    const activeRecognition = recognition.current
+    if (!activeRecognition || state !== 'listening') return
 
-    setState('stopping')
-    setMessage('Đang dừng nghe…')
-    recognition.current.stop()
+    beginTranscription(activeRecognition)
+    try {
+      activeRecognition.stop()
+    } catch {
+      releaseRecognition()?.abort()
+      setError(RECOGNITION_ERROR_MESSAGE)
+    }
   }
 
   function toggleRecognition() {
@@ -202,8 +212,8 @@ export function useVietnameseSpeechRecognition({
 
   return {
     state,
-    message,
-    hasError,
+    error,
+    isCapturingAudio,
     toggleRecognition,
     cancelRecognition,
   }

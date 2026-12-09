@@ -64,6 +64,17 @@
 .home-question__error { margin: 10px 4px; color: #98283a; font-size: 13px; line-height: 1.5; }
 
 @media (max-width: 600px) {
+  .home-question .composer--voice .send-button--labeled {
+    display: inline-grid;
+    width: 38px;
+    min-height: 38px;
+    place-items: center;
+    padding: 0;
+    border-radius: 50%;
+  }
+
+  .home-question .composer--voice .send-button--labeled span { display: none; }
+
   .home-header { min-height: 76px; padding: 16px; gap: 16px; }
   .home-brand img { width: 124px; }
   .home-chat { padding: 24px 16px max(40px, env(safe-area-inset-bottom)); }
