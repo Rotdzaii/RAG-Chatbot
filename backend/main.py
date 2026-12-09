@@ -1,4 +1,6 @@
+import logging
 from typing import Annotated
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -65,4 +67,15 @@ def create_app() -> FastAPI:
     return app
 
 
+def omit_account_search_query(record: logging.LogRecord) -> bool:
+    # Uvicorn supplies the request target as the third access-log argument.
+    args = record.args
+    if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+        path, has_query, _ = args[2].partition("?")
+        if has_query and unquote(path).rstrip("/") == "/admin/accounts":
+            record.args = (*args[:2], path, *args[3:])
+    return True
+
+
+logging.getLogger("uvicorn.access").addFilter(omit_account_search_query)
 app = create_app()
