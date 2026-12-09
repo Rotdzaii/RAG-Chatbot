@@ -1,0 +1,1 @@
+FR-24 fixture. The official training reference code for this test is ALPHA-417.
