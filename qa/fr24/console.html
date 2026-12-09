@@ -4,11 +4,10 @@
 <body>
 <main>
   <h1>Kiểm thử FR-24 trên Render</h1>
-  <p><a href="/fixture/fr24.txt">Mở URL thử</a></p>
+  <p><a id="fixture" href="https://raw.githubusercontent.com/Rotdzaii/RAG-Chatbot/refs/heads/codex/fr24-fixture/qa/fr24.txt">Mở URL thử</a></p>
   <label>Khóa của phiên thử <input id="key" type="password" autocomplete="off"></label>
   <p>
     <button id="import" type="button">Nhập URL</button>
-    <button id="change" type="button">Đổi nội dung nguồn</button>
     <button id="refresh" type="button">Làm mới</button>
     <button id="inspect" type="button">Xem chỉ mục</button>
   </p>
@@ -16,7 +15,7 @@
 </main>
 <script>
 const result = document.querySelector('#result');
-const fixtureUrl = new URL('/fixture/fr24.txt', location.origin).href;
+const fixtureUrl = document.querySelector('#fixture').href;
 const sourcePath = '/admin/knowledge-sources';
 let sourceId;
 async function call(path, method = 'GET', payload) {
@@ -47,7 +46,6 @@ action('#import', async () => {
   sourceId = response.data.document_id;
   return response;
 });
-action('#change', () => call('/qa/fixture-b', 'POST'));
 action('#refresh', async () => {
   if (!sourceId) throw new Error('Nhập URL trước khi làm mới.');
   return call(sourcePath + '/' + sourceId + '/refresh', 'POST');

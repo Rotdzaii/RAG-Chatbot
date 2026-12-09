@@ -9,13 +9,13 @@ from secrets import compare_digest
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse
 from sqlalchemy import text
 
 from auth import require_admin
 from config import settings
 from database import Base, SessionLocal, engine
-from rag import ingestion, retrieval, url_sources
+from rag import admin_router, ingestion, retrieval, url_sources
 from rag.admin_router import router as source_router
 
 host = os.environ["RENDER_EXTERNAL_HOSTNAME"]
@@ -32,10 +32,21 @@ if (
 ):
     raise RuntimeError("FR-24 runner requires the isolated test service")
 
-fixture_url = f"https://{host}/fixture/fr24.txt"
-fixture_text = "FR-24 fixture. The official training reference code for this test is {}."
+fixture_url = "https://raw.githubusercontent.com/Rotdzaii/RAG-Chatbot/refs/heads/codex/fr24-fixture/qa/fr24.txt"
 no_store = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
-url_sources.ALLOWED_HOSTS = frozenset({host})
+url_sources.ALLOWED_HOSTS = frozenset({"raw.githubusercontent.com"})
+normalize_source_url = url_sources.normalize_source_url
+
+
+def normalize_fixture_url(value: str) -> str:
+    normalized = normalize_source_url(value)
+    if normalized != fixture_url:
+        raise url_sources.SourceURLValidationError("Only the FR-24 fixture URL is available")
+    return normalized
+
+
+url_sources.normalize_source_url = normalize_fixture_url
+admin_router.normalize_source_url = normalize_fixture_url
 
 
 def fixture_vector(value: str) -> list[float]:
@@ -52,11 +63,10 @@ retrieval.embed_query = fixture_vector
 
 
 @asynccontextmanager
-async def lifespan(application: FastAPI):
+async def lifespan(_app: FastAPI):
     with engine.begin() as connection:
         connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         Base.metadata.create_all(connection)
-    application.state.revision = "A"
     yield
 
 
@@ -91,18 +101,6 @@ def health():
 @app.get("/", response_class=HTMLResponse)
 def test_console():
     return HTMLResponse(console.read_text(encoding="utf-8"), headers=no_store)
-
-
-@app.get("/fixture/fr24.txt", response_class=PlainTextResponse)
-def fixture():
-    code = "ALPHA-417" if app.state.revision == "A" else "BRAVO-864"
-    return PlainTextResponse(fixture_text.format(code), headers=no_store)
-
-
-@app.post("/qa/fixture-b", dependencies=[Depends(require_test_key)])
-def update_fixture():
-    app.state.revision = "B"
-    return {"url": fixture_url, "revision": "B"}
 
 
 @app.get("/qa/retrieve", dependencies=[Depends(require_test_key)])
