@@ -1,0 +1,14 @@
+FROM ghcr.io/astral-sh/uv:0.9.21 AS uv
+FROM supabase/gotrue:v2.199.0 AS auth
+FROM postgres:17-bookworm
+COPY --from=uv /uv /usr/local/bin/uv
+COPY --from=auth /usr/local/bin/auth /usr/local/bin/auth
+COPY --from=auth /usr/local/etc/auth/migrations /usr/local/etc/auth/migrations
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_LINK_MODE=copy
+ENV FR31_AUTH_BINARY=/usr/local/bin/auth GOTRUE_DB_MIGRATIONS_PATH=/usr/local/etc/auth/migrations
+WORKDIR /app/backend
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN uv sync --locked --no-dev --python 3.12
+COPY backend ./
+COPY qa/fr31 ./qa/fr31
+ENTRYPOINT ["/bin/sh", "./qa/fr31/start.sh"]
