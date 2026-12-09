@@ -12,7 +12,11 @@ model chat và giữ Gemini embeddings để truy xuất chỉ mục Supabase hi
 
 ## 2. Cài trên máy Windows
 
-Bấm `start-dev.bat` ở thư mục gốc `RAG-Chatbot` rồi mở `http://127.0.0.1:5173`. Giao diện trên máy dùng backend Render, nên lịch sử chat và kho tài liệu dùng chung với bản online.
+Bấm `start-dev.bat` trong thư mục gốc của checkout `develop`. Launcher cập
+nhật mã bằng `git pull --ff-only origin develop` rồi mở cửa sổ CMD riêng
+với commit đang chạy trên tiêu đề. Mở `http://127.0.0.1:5173` sau khi Vite
+báo sẵn sàng. Giao diện dùng backend Render cho lịch sử chat và kho tài liệu.
+Cửa sổ CMD hiển thị trực tiếp log frontend và lỗi khởi động.
 
 Để kiểm thử bằng backend và kho dữ liệu riêng trên máy, tạo `backend/.env` từ `backend/.env.example` nếu chưa có. Nếu đã có, sửa các dòng sau trong VS Code.
 

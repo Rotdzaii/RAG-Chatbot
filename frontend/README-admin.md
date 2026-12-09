@@ -22,7 +22,7 @@ trị, ứng dụng đưa tài khoản về `/chat` và giữ phiên đăng nh�
 **Quản trị hệ thống** và được bảo vệ khỏi thao tác đổi vai trò, khóa hoặc xóa trong
 ứng dụng. Quản trị hệ thống cấp hoặc thu hồi vai trò **Admin** qua trường
 `app_metadata.rag_vlu_role` của Supabase Auth. Admin và quản trị hệ thống được
-xem, lọc, mời người dùng và khóa/mở khóa tài khoản thường.
+xem, lọc và khóa/mở khóa tài khoản thường.
 
 Backend đọc bản ghi Auth hiện tại qua `auth.get_user()` trên từng yêu cầu đã xác
 thực. Tài khoản bị khóa hoặc đã xóa nhận 401. Tài khoản vừa mất quyền admin nhận
@@ -31,8 +31,9 @@ thực. Tài khoản bị khóa hoặc đã xóa nhận 401. Tài khoản vừa 
 truy cập hội thoại và tin nhắn.
 
 Cấu hình `SUPABASE_AUTH_ADMIN_SECRET_KEY` ở backend. Nếu để trống, ứng dụng dùng
-khóa Supabase đã cấu hình trong `SUPABASE_STORAGE_SECRET_KEY`. Đặt
-`SUPABASE_AUTH_INVITE_REDIRECT_URL` thành URL chính xác của frontend kết thúc
+khóa Supabase đã cấu hình trong `SUPABASE_STORAGE_SECRET_KEY`. API
+`POST /admin/accounts/invitations` dùng `SUPABASE_AUTH_INVITE_REDIRECT_URL`
+để xác định trang nhận lời mời. Đặt biến này thành URL frontend kết thúc
 bằng `/accept-invite` rồi thêm URL đó vào **Authentication → URL Configuration
 → Redirect URLs** của project tương ứng. Ví dụ cho máy local là
 `http://127.0.0.1:5173/accept-invite`. Dùng URL HTTPS của frontend cho môi trường
@@ -63,7 +64,6 @@ của xóa mềm trước khi phát hành. [Supabase Auth Admin Delete User](htt
 Các API được nối:
 
 - `GET /admin/accounts` nhận `page`, `per_page`, `email`, `role`, `email_verified` và `access`.
-- `POST /admin/accounts/invitations` gửi lời mời cho `{ email }`.
 - `PATCH /admin/accounts/{id}/access` khóa hoặc mở khóa theo `{ banned }`.
 - `PATCH /admin/accounts/{id}/role` cấp hoặc thu hồi quyền `{ role }`.
 - `DELETE /admin/accounts/{id}` xóa mềm sau khi đối chiếu `{ email }`.

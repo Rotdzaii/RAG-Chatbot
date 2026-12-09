@@ -2,9 +2,10 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { gsap } from 'gsap'
 import { ApiNetworkError, ApiRequestError, QuestionAuthenticationError } from '../api'
+import { SearchIcon } from '../SearchIcon'
 import { AdminActionMenu } from './AdminActionMenu'
 import { AdminDialog } from './AdminDialog'
-import { adminError, changeAccountAccess, changeAccountRole, deleteAccount, inviteAccount, listAccounts } from './adminApi'
+import { adminError, changeAccountAccess, changeAccountRole, deleteAccount, listAccounts } from './adminApi'
 import type { AccountRole, AdminAccount } from './adminApi'
 import { useAdminMutation, useAdminResource } from './adminHooks'
 
@@ -38,7 +39,7 @@ const accountActions = {
   },
 }
 type AccountAction = keyof typeof accountActions
-type AccountDialog = { kind: 'invite' } | { kind: AccountAction; account: AdminAccount }
+type AccountDialog = { kind: AccountAction; account: AdminAccount }
 
 function availableActions(account: AdminAccount, viewer: AccountRole): AccountAction[] {
   if (account.status === 'deleted') return []
@@ -121,9 +122,7 @@ export function AdminAccounts({ token, onFailure }: { token: string; onFailure: 
   })
   const { message, pending, error: actionError } = mutation
   const filtered = Object.values(filters).some(Boolean)
-  const invite = dialog?.kind === 'invite'
-  const account = dialog && dialog.kind !== 'invite' ? dialog.account : undefined
-  const details = dialog && dialog.kind !== 'invite' ? accountActions[dialog.kind] : undefined
+  const details = dialog && accountActions[dialog.kind]
   const deleting = dialog?.kind === 'delete'
 
   useEffect(() => {
@@ -155,14 +154,8 @@ export function AdminAccounts({ token, onFailure }: { token: string; onFailure: 
   function confirm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!dialog || pending) return
-    const selection = dialog
-    const email = invite ? String(new FormData(event.currentTarget).get('email') ?? '').trim() : ''
+    const { account, kind } = dialog
     void mutation.run(async () => {
-      if (selection.kind === 'invite') {
-        await inviteAccount(token, email)
-        return `Đã gửi lời mời đến ${email}.`
-      }
-      const { account, kind } = selection
       switch (kind) {
         case 'lock':
         case 'unlock':
@@ -178,23 +171,18 @@ export function AdminAccounts({ token, onFailure }: { token: string; onFailure: 
       }
       return `${accountActions[kind].success} ${account.email || account.id}.`
     }, () => {
-      if (selection.kind === 'invite') setPage(1)
-      if (selection.kind === 'delete' && page > 1 && data?.items.length === 1) setPage(page - 1)
+      if (kind === 'delete' && page > 1 && data?.items.length === 1) setPage(page - 1)
       setDialog(undefined)
       setAttempt(value => value + 1)
     }, accountActionError)
   }
 
   return <section aria-labelledby="accounts-title">
-    <header className="admin-section-heading admin-accounts-heading">
+    <header className="admin-section-heading">
       <div>
         <h1 id="accounts-title">Tài khoản</h1>
         <p>Quản lý quyền và trạng thái truy cập.</p>
       </div>
-      <button type="button" className="admin-button admin-button--primary"
-        onClick={() => openDialog({ kind: 'invite' })}>
-        <span className="admin-account-add-icon" aria-hidden="true">+</span> Mời người dùng
-      </button>
     </header>
     {message && <p ref={feedback} tabIndex={-1}
       className="admin-feedback admin-feedback--success admin-account-feedback" role="status">{message}</p>}
@@ -210,7 +198,9 @@ export function AdminAccounts({ token, onFailure }: { token: string; onFailure: 
           {Object.entries(roleLabels).map(([role, label]) => <option key={role} value={role}>{label}</option>)}
         </select></label>
         <div className="admin-account-filter-buttons">
-          <button type="submit" className="admin-button">Tìm kiếm</button>
+          <button type="submit" className="admin-button admin-account-search-button" aria-label="Tìm kiếm" title="Tìm kiếm">
+            <SearchIcon />
+          </button>
           {filtered && <button type="reset" className="admin-button admin-account-clear">Bỏ lọc</button>}
         </div>
       </form>
@@ -241,33 +231,22 @@ export function AdminAccounts({ token, onFailure }: { token: string; onFailure: 
         </nav>
       </>}
     </div>
-    {dialog && <AdminDialog title={details?.title ?? 'Mời người dùng'} busy={pending}
+    {dialog && details && <AdminDialog title={details.title} busy={pending}
       onClose={() => setDialog(undefined)}>
       <form className="admin-account-dialog" onSubmit={confirm}>
         <div className="admin-dialog-body">
-          {invite && <>
-            <label className="admin-field">
-              <span>Email người nhận</span>
-              <input name="email" type="email" required maxLength={254} disabled={pending}
-                aria-describedby={actionError ? 'account-invite-hint account-action-error' : 'account-invite-hint'}
-                data-dialog-initial-focus />
-            </label>
-            <p id="account-invite-hint" className="admin-account-invite-hint">Người nhận sẽ nhận email để đặt mật khẩu.</p>
-          </>}
-          {account && details && <>
-            <div className="admin-account-target">
-              <span>Tài khoản</span>
-              <strong>{account.email || account.id}</strong>
-            </div>
-            <p className={deleting ? 'admin-account-delete-note' : undefined}>{details.description}</p>
-          </>}
-          {actionError && <p id="account-action-error" className="admin-field-error" role="alert">{actionError}</p>}
+          <div className="admin-account-target">
+            <span>Tài khoản</span>
+            <strong>{dialog.account.email || dialog.account.id}</strong>
+          </div>
+          <p className={deleting ? 'admin-account-delete-note' : undefined}>{details.description}</p>
+          {actionError && <p className="admin-field-error" role="alert">{actionError}</p>}
         </div>
         <div className="admin-dialog__actions">
           <button type="button" className="admin-button" disabled={pending} onClick={() => setDialog(undefined)}
             data-dialog-initial-focus={deleting ? true : undefined}>Hủy</button>
           <button type="submit" className="admin-button admin-button--primary" disabled={pending}>
-            {pending ? 'Đang xử lý…' : details?.title ?? 'Gửi lời mời'}
+            {pending ? 'Đang xử lý…' : details.title}
           </button>
         </div>
       </form>

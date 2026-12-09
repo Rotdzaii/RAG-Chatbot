@@ -1,5 +1,5 @@
 import { Link, Navigate, Outlet, Route, Routes } from 'react-router'
-import { lazy, Suspense, useEffect } from 'react'
+import { lazy, Suspense } from 'react'
 import vluLogo from '../assets/vlu-logo.svg'
 import App from '../App'
 import { AuthGate } from '../auth/AuthGate'
@@ -17,21 +17,11 @@ import { AccessFeedback } from '../auth/AccessFeedback'
 
 const AdminPage = lazy(() => import('../admin/AdminPage').then(module => ({ default: module.AdminPage })))
 
-function AdminArea() {
-  useEffect(() => {
-    const previousTitle = document.title
-    document.title = `${previousTitle} - Admin`
-    return () => { document.title = previousTitle }
-  }, [])
-
-  return <Suspense fallback={<AuthLoadingScreen />}><Outlet /></Suspense>
-}
-
 function AdminRoute() {
   const { status } = useAdminAccess()
   if (status === 'user') return <Navigate to="/chat" replace />
   if (status !== 'admin') return <AccessFeedback />
-  return <AdminArea />
+  return <Suspense fallback={<AuthLoadingScreen />}><Outlet /></Suspense>
 }
 
 function AdminNotFound() {

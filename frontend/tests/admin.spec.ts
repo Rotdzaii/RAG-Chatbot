@@ -38,7 +38,10 @@ test('account directory searches by email and resets pagination', async ({ page 
   await expect(page.getByText('page2@example.test')).toBeVisible()
   await page.getByRole('searchbox', { name: 'Tìm theo email' }).fill('find@')
   await page.getByLabel('Vai trò', { exact: true }).selectOption('user')
-  await page.getByRole('button', { name: 'Tìm kiếm' }).click()
+  const search = page.getByRole('button', { name: 'Tìm kiếm', exact: true })
+  await expect(search.locator('svg')).toBeVisible()
+  await expect(search).toHaveText('')
+  await search.click()
   const account = page.getByRole('rowheader', { name: 'find@example.test', exact: true })
   await expect(account.getByText('Đã khóa', { exact: true })).toBeVisible()
   await expect(account.getByRole('img', { name: 'Email chưa xác thực' })).toHaveText('!')
@@ -61,11 +64,10 @@ test('account directory searches by email and resets pagination', async ({ page 
   expect(requests.at(-1)?.searchParams.has('role')).toBe(false)
 })
 
-test('system admin confirms account changes and sees invitation failures', async ({ page }) => {
+test('system admin confirms account changes', async ({ page }) => {
   await fixture(page)
   const member = { id: 'member', email: 'member@example.test', role: 'user', email_verified: true, status: 'active' }
   let removed = false
-  let inviteStatus = 409
   await page.route('**/admin/accounts?*', route => route.fulfill({ json: {
     items: removed ? [] : [member], has_next: false, viewer_role: 'system_admin',
   } }))
@@ -84,14 +86,8 @@ test('system admin confirms account changes and sees invitation failures', async
     removed = true
     await route.fulfill({ status: 204 })
   })
-  await page.route('**/admin/accounts/invitations', async route => {
-    const email = route.request().postDataJSON().email
-    expect(email).toBe('invite@example.test')
-    const json = inviteStatus === 409 ? { detail: 'Email này đã có tài khoản.' }
-      : inviteStatus === 503 ? { detail: 'Không gửi được lời mời.' } : { email }
-    await route.fulfill({ status: inviteStatus, json })
-  })
   await page.goto('/admin/accounts')
+  await expect(page.getByRole('button', { name: 'Mời người dùng', exact: true })).toHaveCount(0)
   const dialog = page.getByRole('dialog')
   const { trigger, menu } = accountActionMenu(page, member.email)
   for (const action of ['Khóa tài khoản', 'Mở khóa tài khoản', 'Cấp quyền admin', 'Thu hồi quyền admin']) {
@@ -113,18 +109,6 @@ test('system admin confirms account changes and sees invitation failures', async
   await menu.getByRole('menuitem', { name: 'Xóa tài khoản' }).click()
   await dialog.getByRole('button', { name: 'Xóa tài khoản' }).click()
   await expect(page.getByRole('rowheader', { name: member.email, exact: true })).toHaveCount(0)
-
-  await page.getByRole('button', { name: 'Mời người dùng' }).click()
-  await dialog.getByLabel('Email người nhận').fill('invite@example.test')
-  const send = dialog.getByRole('button', { name: 'Gửi lời mời' })
-  await send.click()
-  await expect(dialog.getByRole('alert')).toHaveText('Email này đã có tài khoản.')
-  inviteStatus = 503
-  await send.click()
-  await expect(dialog.getByRole('alert')).toHaveText('Không gửi được lời mời.')
-  inviteStatus = 201
-  await send.click()
-  await expect(page.getByText('Đã gửi lời mời đến invite@example.test.')).toBeVisible()
 })
 
 test('account directory wraps long emails and keeps row actions reachable on mobile', async ({ page }) => {
@@ -142,6 +126,7 @@ test('account directory wraps long emails and keeps row actions reachable on mob
   } }))
   await page.goto('/admin/accounts')
   const directory = page.getByRole('table', { name: 'Danh sách tài khoản' })
+  await expect(page.getByRole('button', { name: 'Tìm kiếm', exact: true })).toBeVisible()
   await expect(directory.getByRole('rowheader', { name: longEmail, exact: true })).toBeVisible()
   expect(await directory.evaluate(table => table.scrollWidth <= table.clientWidth)).toBe(true)
   await expect(accountActionMenu(page, 'owner@example.test').trigger).toHaveCount(0)
