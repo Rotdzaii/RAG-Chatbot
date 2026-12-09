@@ -1,0 +1,10 @@
+FROM ghcr.io/astral-sh/uv:0.9.21 AS uv
+FROM pgvector/pgvector:pg17-bookworm
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_LINK_MODE=copy
+WORKDIR /app/backend
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN uv sync --locked --no-dev --python 3.12
+COPY backend ./
+COPY qa/fr24 ./qa/fr24
+ENTRYPOINT ["/bin/sh", "./qa/fr24/start.sh"]

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="vi">
+<head><meta charset="utf-8"><title>Kiểm thử FR-24 trên Render</title></head>
+<body>
+<main>
+  <h1>Kiểm thử FR-24 trên Render</h1>
+  <p><a href="/fixture/fr24.txt">Mở URL thử</a></p>
+  <label>Khóa của phiên thử <input id="key" type="password" autocomplete="off"></label>
+  <p>
+    <button id="import" type="button">Nhập URL</button>
+    <button id="change" type="button">Đổi nội dung nguồn</button>
+    <button id="refresh" type="button">Làm mới</button>
+    <button id="inspect" type="button">Xem chỉ mục</button>
+  </p>
+  <pre id="result" aria-live="polite"></pre>
+</main>
+<script>
+const result = document.querySelector('#result');
+const fixtureUrl = new URL('/fixture/fr24.txt', location.origin).href;
+const sourcePath = '/admin/knowledge-sources';
+let sourceId;
+async function call(path, method = 'GET', payload) {
+  const response = await fetch(path, {
+    method,
+    cache: 'no-store',
+    headers: {
+      Authorization: 'Bearer ' + document.querySelector('#key').value,
+      'Content-Type': 'application/json',
+    },
+    body: payload ? JSON.stringify(payload) : undefined,
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error('HTTP ' + response.status + ' ' + JSON.stringify(data));
+  return { status: response.status, data };
+}
+function action(selector, handler) {
+  document.querySelector(selector).addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { result.textContent = JSON.stringify(await handler(), null, 2); }
+    catch (error) { result.textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+}
+action('#import', async () => {
+  const response = await call(sourcePath + '/url', 'POST', { url: fixtureUrl });
+  sourceId = response.data.document_id;
+  return response;
+});
+action('#change', () => call('/qa/fixture-b', 'POST'));
+action('#refresh', async () => {
+  if (!sourceId) throw new Error('Nhập URL trước khi làm mới.');
+  return call(sourcePath + '/' + sourceId + '/refresh', 'POST');
+});
+action('#inspect', async () => ({
+  source: (await call(sourcePath)).data.items.find(source => source.source_url === fixtureUrl),
+  index: (await call('/qa/retrieve')).data,
+}));
+</script>
+</body>
+</html>
