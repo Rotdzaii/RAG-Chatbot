@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sys
 import unittest
 from types import ModuleType, SimpleNamespace
@@ -16,6 +17,8 @@ from supabase_auth.errors import (
     AuthRetryableError,
     AuthUnknownError,
 )
+
+from uvicorn.logging import AccessFormatter
 
 
 fake_config = ModuleType("config")
@@ -64,6 +67,25 @@ def auth_config(
         admin_user_id=admin_user_id,
     )
     return module
+
+
+class AccountAccessLoggingTests(unittest.TestCase):
+    def test_only_account_search_loses_its_query_in_access_logs(self) -> None:
+        logger = logging.getLogger("uvicorn.access")
+        formatter = AccessFormatter("%(request_line)s %(status_code)s", use_colors=False)
+        cases = [
+            ("/admin/accounts?email=qa%40example.invalid&per_page=1", "/admin/accounts", 200),
+            ("/admin/accounts/?email=qa%2540example.invalid", "/admin/accounts/", 401),
+            ("/admin/%61ccounts?email=qa%40example.invalid", "/admin/%61ccounts", 307),
+            ("/admin/statistics?from=2026-12-09", "/admin/statistics?from=2026-12-09", 200),
+        ]
+
+        for request_target, expected_target, status in cases:
+            with self.subTest(request_target=request_target), self.assertLogs(logger, level="INFO") as events:
+                logger.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:50100", "GET", request_target, "1.1", status)
+
+            message = formatter.format(events.records[0])
+            self.assertTrue(message.startswith(f"GET {expected_target} HTTP/1.1 {status} "))
 
 
 class AdminAuthenticationTests(unittest.TestCase):
