@@ -1,0 +1,16 @@
+*
+!Dockerfile
+!.dockerignore
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!auth.py
+!config.py
+!database.py
+!main.py
+!migrations/
+!migrations/**
+!rag/
+!rag/**
+**/__pycache__/
+**/*.pyc
