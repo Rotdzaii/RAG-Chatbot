@@ -8,7 +8,7 @@ from pathlib import Path
 from secrets import compare_digest
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from sqlalchemy import text
 
@@ -76,7 +76,9 @@ allowed_routes = {
     "/admin/knowledge-sources/url",
     "/admin/knowledge-sources/{source_id}/refresh",
 }
-app.router.routes.extend(route for route in source_router.routes if route.path in allowed_routes)
+staging_source_router = APIRouter()
+staging_source_router.routes.extend(route for route in source_router.routes if route.path in allowed_routes)
+app.include_router(staging_source_router)
 
 
 @app.get("/health")
