@@ -4,7 +4,7 @@ import type { AdminStatistics } from '../src/admin/adminApi'
 import { emptyStatistics, fixture, signIn } from './admin-fixtures'
 
 const statisticsApi = 'http://127.0.0.1:48080/admin/statistics?*'
-const adminTabTitle = 'VLU | Trợ Lý - Admin'
+const appTabTitle = 'VLU - Guide'
 const longFilename = 'QuyCheHocVuVaChuongTrinhDaoTao'.repeat(6) + '.pdf'
 const sample: AdminStatistics = {
   start_date: '2026-11-13',
@@ -65,7 +65,7 @@ test('giữ trang mặc định, đọc số liệu và xếp hai khối cạnh 
   const sourcesLink = sidebar.getByRole('link', { name: 'Quản lý tài liệu' })
   const breadcrumb = page.getByRole('navigation', { name: 'Vị trí hiện tại' })
   await expect(page).toHaveURL(/\/admin$/)
-  await expect(page).toHaveTitle(adminTabTitle)
+  await expect(page).toHaveTitle(appTabTitle)
   await expect(page.getByRole('heading', { name: 'Tổng quan', exact: true })).toBeVisible()
   await expect(overviewLink).toHaveAttribute('aria-current', 'page')
   await expect(sourcesLink).not.toHaveAttribute('aria-current', 'page')
@@ -152,7 +152,7 @@ test('giữ trang mặc định, đọc số liệu và xếp hai khối cạnh 
   await sourcesLink.click()
   await expect(page).toHaveURL(/\/admin\/sources$/)
   await expect(page.getByRole('heading', { name: 'Quản lý tài liệu' })).toBeVisible()
-  await expect(page).toHaveTitle(adminTabTitle)
+  await expect(page).toHaveTitle(appTabTitle)
   await expect(sourcesLink).toHaveAttribute('aria-current', 'page')
   await expect(overviewLink).not.toHaveAttribute('aria-current', 'page')
   await expect(breadcrumb).toHaveText('Quản trị / Quản lý tài liệu')
@@ -298,14 +298,14 @@ test('từ chối khách và User trước khi tải thống kê', async ({ page
   await page.route(statisticsApi, denyRequest)
   await page.goto('/admin')
   await expect(page).toHaveURL(/\/login$/)
-  await expect(page).not.toHaveTitle(adminTabTitle)
+  await expect(page).toHaveTitle(appTabTitle)
 
   const userPage = await browser.newPage({ baseURL: new URL(page.url()).origin })
   await fixture(userPage, { denied: 403 })
   await userPage.route(statisticsApi, denyRequest)
   await userPage.goto('/admin')
   await expect(userPage).toHaveURL(/\/chat$/)
-  await expect(userPage).not.toHaveTitle(adminTabTitle)
+  await expect(userPage).toHaveTitle(appTabTitle)
   await expect(summary(userPage)).toHaveCount(0)
   expect(requests).toEqual([])
   await userPage.close()
@@ -320,11 +320,11 @@ test('URL frontend cũ mở trang đăng nhập cho khách và trang không tìm
       if (auth) {
         await expect(page.getByRole('heading', { name: 'Không tìm thấy trang' })).toBeVisible()
         await expect(page).toHaveURL(/\/admin\/statistics$/)
-        await expect(page).toHaveTitle(adminTabTitle)
+        await expect(page).toHaveTitle(appTabTitle)
         await expect(page.getByRole('link', { name: 'Về trang Tổng quan' })).toHaveAttribute('href', '/admin')
       } else {
         await expect(page).toHaveURL(/\/login$/)
-        await expect(page).not.toHaveTitle(adminTabTitle)
+        await expect(page).toHaveTitle(appTabTitle)
         await expect(page.locator('a[href^="/admin"]')).toHaveCount(0)
       }
       await expect(page.getByRole('heading', { name: 'Tổng quan', exact: true })).toHaveCount(0)
@@ -347,7 +347,7 @@ test('đăng nhập giữ đích Quản lý tài liệu và mở trực tiếp s
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Quản lý tài liệu' })).toBeVisible()
   await expect(page).toHaveURL(baseURL + destination)
-  await expect(page).toHaveTitle(adminTabTitle)
+  await expect(page).toHaveTitle(appTabTitle)
 })
 
 for (const status of [401, 403]) {
@@ -402,7 +402,7 @@ test('drawer mobile, tên dài và sử dụng bộ lọc bằng bàn phím', as
   await expect(drawer).toHaveCount(0)
   await expect(trigger).toBeFocused()
   await expect(page).toHaveURL(/\/admin$/)
-  await expect(page).toHaveTitle(adminTabTitle)
+  await expect(page).toHaveTitle(appTabTitle)
   await expect(page.getByRole('banner').getByText('VLU · Quản trị', { exact: true })).toBeVisible()
   await expect(page.getByRole('navigation', { name: 'Vị trí hiện tại' })).toHaveText('Quản trị / Tổng quan')
   await expect(page.getByRole('button', { name: 'Cách đọc số liệu' })).toBeVisible()

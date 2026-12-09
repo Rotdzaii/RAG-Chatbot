@@ -157,7 +157,6 @@
 .admin-source-menu .admin-menu-danger { color: #b7192b; border-top: 1px solid var(--admin-border); border-radius: 0; margin-top: 5px; }
 .admin-pagination { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 15px var(--admin-register-gutter); font-size: 12px; color: var(--admin-muted); }
 .admin-pagination > div { display: flex; align-items: center; gap: 10px; }
-.admin-account-add-icon { font-size: 19px; font-weight: 400; line-height: 1; }
 .admin-account-register { border-radius: 10px; container: account-directory / inline-size; }
 .admin-account-filters {
   display: grid;
@@ -172,6 +171,8 @@
 .admin-account-filters .admin-field span { font-weight: 600; }
 .admin-account-filter-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .admin-account-filter-buttons .admin-button { min-height: 42px; }
+.admin-account-search-button { width: 42px; padding-inline: 0; }
+.admin-account-search-button svg { width: 20px; height: 20px; }
 .admin-account-clear { border-color: transparent; color: var(--admin-muted); }
 .admin-account-table { border-collapse: collapse; table-layout: fixed; width: 100%; font-size: 13px; }
 .admin-account-table th, .admin-account-table td { padding: 11px var(--admin-register-gutter); text-align: left; overflow-wrap: anywhere; }
@@ -229,11 +230,8 @@
 .admin-account-empty p { margin: 0 0 12px; }
 .admin-account-feedback { margin-bottom: 14px; overflow-wrap: anywhere; }
 .admin-account-filters :is(input, select, button):focus-visible,
-.admin-accounts-heading button:focus-visible,
-.admin-account-dialog :is(input, button):focus-visible,
+.admin-account-dialog button:focus-visible,
 .admin-account-feedback:focus-visible { outline: 2px solid var(--vlu-red); outline-offset: 2px; }
-.admin-account-dialog .admin-field { gap: 6px; margin: 0; }
-.admin-account-dialog .admin-account-invite-hint { margin: 9px 0 0; }
 .admin-account-target { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--admin-border); border-radius: 7px; background: #f8f9fc; overflow-wrap: anywhere; }
 .admin-account-target > span { color: var(--admin-muted); font-size: 12px; }
 .admin-account-target > strong { font-size: 14px; }

@@ -33,10 +33,6 @@ export async function listAccounts(token: string, page: number, filters: Record<
   return (await authorizedRequest('/admin/accounts?' + params, token, { signal })).json()
 }
 
-export function inviteAccount(token: string, email: string) {
-  return authorizedRequest('/admin/accounts/invitations', token, { method: 'POST', body: JSON.stringify({ email }) })
-}
-
 export function changeAccountAccess(token: string, id: string, banned: boolean) {
   return authorizedRequest(`/admin/accounts/${encodeURIComponent(id)}/access`, token, {
     method: 'PATCH', body: JSON.stringify({ banned }),
