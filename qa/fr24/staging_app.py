@@ -1,5 +1,6 @@
 """FR-24 test service with its own disposable database and HTTPS fixture."""
 
+import logging
 import os
 import re
 from contextlib import asynccontextmanager
@@ -47,6 +48,20 @@ def normalize_fixture_url(value: str) -> str:
 
 url_sources.normalize_source_url = normalize_fixture_url
 admin_router.normalize_source_url = normalize_fixture_url
+fetch_source = admin_router.fetch_source
+
+
+def fetch_test_source(value: str):
+    try:
+        return fetch_source(value)
+    except url_sources.SourceFetchError as error:
+        logging.getLogger("uvicorn.error").warning(
+            "FR-24 HTTPS fixture fetch: %s. Cause: %s", error, error.__cause__,
+        )
+        raise
+
+
+admin_router.fetch_source = fetch_test_source
 
 
 def fixture_vector(value: str) -> list[float]:

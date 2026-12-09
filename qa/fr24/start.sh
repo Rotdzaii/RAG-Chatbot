@@ -19,4 +19,5 @@ rm "$pg_password_file"
 runuser -u postgres -- "$pg_bin/pg_ctl" -D "$pg_dir" -w start \
   -o "-h 127.0.0.1 -p 15432 -c shared_buffers=16MB -c max_connections=12" > /dev/null
 export DATABASE_URL="postgresql+psycopg://fr24_qa:${pg_password}@127.0.0.1:15432/postgres"
+export SSL_CERT_FILE="$(.venv/bin/python -m certifi)"
 exec .venv/bin/python -m uvicorn staging_app:app --app-dir qa/fr24 --host 0.0.0.0 --port "${PORT:-10000}"
