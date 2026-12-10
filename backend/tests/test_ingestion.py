@@ -132,7 +132,7 @@ class IngestDocumentTests(unittest.TestCase):
         session.rollback.assert_called_once_with()
         self.assertEqual(list(Path(self.storage.name).iterdir()), [])
 
-    def test_pdf_chunks_keep_page_ranges_across_a_page_boundary(self) -> None:
+    def test_pdf_chunks_stop_at_page_boundaries(self) -> None:
         session = Mock()
         first_page = "A" * 600
         second_page = "B" * 600
@@ -152,12 +152,10 @@ class IngestDocumentTests(unittest.TestCase):
                 session, "handbook.pdf", "application/pdf", b"pdf bytes"
             )
 
-        embed.assert_called_once_with(
-            [first_page + "\n\n" + second_page[:398], second_page[248:]]
-        )
+        embed.assert_called_once_with([first_page, second_page])
         self.assertEqual(
             [(chunk.page_start, chunk.page_end) for chunk in document.chunks],
-            [(1, 2), (2, 2)],
+            [(1, 1), (2, 2)],
         )
         self.assertEqual(document.content_hash, sha256(b"pdf bytes").hexdigest())
         self.assertEqual(len(document.file_versions), 1)

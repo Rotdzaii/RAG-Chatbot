@@ -111,7 +111,7 @@ class SourceMetadataTests(unittest.TestCase):
                     patch("rag.router.SessionLocal", return_value=session),
                     patch("rag.admin_router.SessionLocal", side_effect=[lookup, session]),
                     patch("rag.admin_router.fetch_source", return_value=FetchedSource("https://www.vlu.edu.vn/page", "page.html", "text/html", b"<p>Document content</p>")),
-                    patch("rag.ingestion.embed_documents", return_value=[[1.0] + [0.0] * 767]),
+                    patch("rag.ingestion.embed_documents", side_effect=lambda texts: [[1.0] + [0.0] * 767 for _ in texts]),
                 ):
                     if kind == "url":
                         response = self.client.post("/admin/knowledge-sources/url", json={"url": "https://www.vlu.edu.vn/page", "category": "  policy ", "audience": " staff  members "})

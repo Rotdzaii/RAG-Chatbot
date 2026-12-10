@@ -193,7 +193,7 @@ class PDFOCRTests(unittest.TestCase):
                         "rag.admin_router.SessionLocal", return_value=session,
                     ), patch("rag.admin_router.fetch_source", return_value=FetchedSource(
                         url=url, filename="scan.pdf", mime_type="application/pdf", content=content,
-                    )), patch("rag.ingestion.embed_documents", return_value=[[0.1] * 768]) as embed:
+                    )), patch("rag.ingestion.embed_documents", side_effect=lambda texts: [[0.1] * 768 for _ in texts]) as embed:
                         if is_url:
                             response = client.post("/admin/knowledge-sources/url", json={"url": url})
                         else:
@@ -202,22 +202,22 @@ class PDFOCRTests(unittest.TestCase):
                             })
                     self.assertEqual(response.status_code, 201, response.text)
                     document = session.add.call_args.args[0]
+                    expected_pages = [(1, 1), (2, 2), (4, 4)] if last_page == 4 else [(1, 1)]
                     self.assertEqual(response.json(), {
-                        "document_id": str(document_id), "filename": "scan.pdf", "chunk_count": 1,
+                        "document_id": str(document_id), "filename": "scan.pdf", "chunk_count": len(expected_pages),
                     })
-                    self.assertEqual(len(document.chunks), 1)
-                    chunk = document.chunks[0]
-                    self.assertIn("Tuyển sinh Việt Nam", chunk.content)
-                    self.assertIn("English admissions", chunk.content)
+                    self.assertEqual([(chunk.page_start, chunk.page_end) for chunk in document.chunks], expected_pages)
+                    scanned_chunk = document.chunks[1 if last_page == 4 else 0]
+                    self.assertIn("Tuyển sinh Việt Nam", scanned_chunk.content)
+                    self.assertIn("English admissions", scanned_chunk.content)
                     if last_page == 4:
-                        self.assertTrue(chunk.content.startswith("Native first\n\n"))
-                        self.assertTrue(chunk.content.endswith("\n\nNative last"))
-                    self.assertEqual((chunk.page_start, chunk.page_end), (1, last_page))
+                        self.assertEqual(document.chunks[0].content, "Native first")
+                        self.assertEqual(document.chunks[2].content, "Native last")
                     self.assertEqual(document.source_url, url if is_url else None)
                     self.assertEqual(document.source_type, "url" if is_url else "file")
                     self.assertEqual(engine.call_count, 2)
                     self.assertTrue(engine.call_args.kwargs["input"].startswith(b"\x89PNG"))
-                    embed.assert_called_once_with([chunk.content])
+                    embed.assert_called_once_with([chunk.content for chunk in document.chunks])
                     session.add.assert_called_once_with(document)
                     session.commit.assert_called_once_with()
 

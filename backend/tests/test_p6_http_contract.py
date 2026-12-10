@@ -20,7 +20,7 @@ sys.modules.setdefault("config", fake_config)
 
 from auth import AuthenticatedUser, get_authenticated_user, require_admin  # noqa: E402
 from main import app  # noqa: E402
-from rag.index_provenance import CHUNKING_PROFILE, current_embedding_profile  # noqa: E402
+from rag.index_provenance import PDF_PAGE_CHUNKING_PROFILE, current_embedding_profile  # noqa: E402
 from rag.url_sources import FetchedSource  # noqa: E402
 from test_extraction import create_two_page_pdf  # noqa: E402
 
@@ -76,13 +76,14 @@ class P6HTTPContractTests(unittest.TestCase):
         })
         self.assertEqual(document.content_hash, sha256(content).hexdigest())
         self.assertEqual(document.embedding_profile, current_embedding_profile())
-        self.assertEqual(document.chunking_profile, CHUNKING_PROFILE)
+        self.assertEqual(document.chunking_profile, PDF_PAGE_CHUNKING_PROFILE)
         self.assertEqual(
             [(chunk.page_start, chunk.page_end) for chunk in document.chunks],
-            [(1, 2)],
+            [(1, 1), (2, 2)],
         )
         self.assertIn("First page", document.chunks[0].content)
-        self.assertIn("Second page", document.chunks[0].content)
+        self.assertNotIn("Second page", document.chunks[0].content)
+        self.assertIn("Second page", document.chunks[1].content)
         self.assertEqual(len(document.chunks[0].embedding), 768)
         embed.assert_called_once()
         session.commit.assert_called_once_with()
