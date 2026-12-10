@@ -611,6 +611,30 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertEqual([(row["filename"], row["page_start"]) for row in result["sources"]], [("current.pdf", 1)])
         self.assertIn("giới hạn nhóm", result["answer"])
 
+    def test_prerequisite_keeps_one_matching_course_source_inside_vector_cutoff(self):
+        profile = BASELINE_EMBEDDING_PROFILE
+        self.seed_ranked_pdf("prerequisite.pdf", "Môn tiên quyết của CS-271: Lập trình căn bản.", 0.26, profile=profile)
+        self.seed_ranked_pdf("retired.pdf", "CS-271 có môn tiên quyết là Mạng máy tính.", 0.02,
+                             profile=profile, active=False)
+        self.seed_ranked_pdf("different-course.pdf", "Môn tiên quyết của CS-2710: Toán rời rạc.", 0.04, profile=profile)
+        self.seed_ranked_pdf("distant.pdf", "CS-271 có môn tiên quyết là Kiến trúc máy tính.", 0.32, profile=profile)
+        for index in range(5):
+            self.seed_ranked_pdf(f"near-{index}.pdf", "CS-271 có lịch thực hành và lịch thi.",
+                                 0.10 + 0.01 * index, profile=profile)
+
+        question = "CS-271 học kỳ mấy và cần hoàn thành môn gì trước?"
+        self.choose(internal=question)
+        prompts = []
+        self.db.model.return_value = GroundedModelStub(
+            lambda prompt: prompts.append(prompt.to_string()) or "Cần học Lập trình căn bản [1]."
+        )
+        with patch("rag.retrieval.current_embedding_profile", return_value=profile):
+            result = self.ask(question, top_k=5, filters={"category": "planning"})
+        self.assertEqual([row["filename"] for row in result["sources"]], ["prerequisite.pdf"])
+        self.assertEqual(prompts[0].count("Filename:"), 5)
+        self.assertNotIn("retired.pdf", prompts[0])
+        self.assertNotIn("distant.pdf", prompts[0])
+
     def test_course_followup_uses_latest_user_subject_instead_of_requesting_it_again(self):
         previous = "Thế môn NET-241 thì sao?"
         followup = "Còn phòng lab của môn vừa hỏi?"

@@ -22,6 +22,16 @@ _ROOM_ID = re.compile(r"\b(?:phòng(?:\s+(?:học|lab|thực hành))?|room)\s+([
 _ROOM_COURSE_QUESTION = re.compile(r"\b(?:(?:học phần|môn(?: học)?)\s+(?:nào|gì)|(?:which|what) course)\b", re.I)
 _SEMESTER_QUESTION = re.compile(r"\b(?:học k[ỳì]|k[ỳì]\s+(?:mấy|nào)|semester)\b", re.I)
 _SEMESTER_FACT = r"(?:học\s+k[ỳì]|semester)\s+[0-9]{1,2}(?=$|[^\w-])"
+_PREREQUISITE_QUESTION = re.compile(
+    r"\b(?:tiên quyết|prerequisites?|(?:học|qua|hoàn thành)\s+(?:(?:học phần|môn(?: học)?)\s+)?"
+    r"(?:gì|nào)\s+trước|(?:môn|học phần)\s+(?:nào|gì)\s+(?:cần|phải)\s+(?:học|hoàn thành)\s+trước)\b",
+    re.I,
+)
+_PREREQUISITE_FACT = (
+    r"(?:môn|học\s+phần)\s+(?:tiên\s+quyết|học\s+trước)|"
+    r"(?:phải|cần)\s+(?:hoàn\s+thành|học|qua)\s+(?:môn|học\s+phần)|"
+    r"(?:^|[^\w-])prerequisites?(?=$|[^\w-])"
+)
 
 
 def configured_max_cosine_distance() -> float:
@@ -100,10 +110,23 @@ def _semester_identifier_patterns(query: str, top_k: int, *, include_single_cour
     return tuple(f"{_exact_identifier_pattern(code)}[^.!?;]{{0,100}}{_SEMESTER_FACT}" for code in codes)
 
 
-def _rank_with_identifiers(scoped, patterns: tuple[str, ...], max_distance: float, top_k: int):
-    matches = [func.lower(Chunk.content).regexp_match(pattern) for pattern in patterns]
-    vector_only = len(matches)
+def _prerequisite_identifier_pattern(query: str) -> str | None:
+    codes = {match.upper() for match in _COURSE_ID.findall(query)}
+    if len(codes) != 1 or not _PREREQUISITE_QUESTION.search(query):
+        return None
+    code = _exact_identifier_pattern(codes.pop())
+    return rf"(?:{code}).{{0,180}}(?:{_PREREQUISITE_FACT})|(?:{_PREREQUISITE_FACT}).{{0,180}}(?:{code})"
+
+
+def _rank_with_identifiers(
+    scoped, patterns: tuple[str, ...], max_distance: float, top_k: int, *, prerequisite: str | None,
+):
+    content = func.lower(Chunk.content)
     distance = scoped.selected_columns.cosine_distance
+    matches = [content.regexp_match(pattern) for pattern in patterns]
+    if prerequisite is not None:
+        matches.append(and_(distance <= max_distance, content.regexp_match(prerequisite)))
+    vector_only = len(matches)
     eligible = scoped.add_columns(
         case(*[(match, index) for index, match in enumerate(matches)], else_=vector_only).label("match_group")
     ).where(or_(distance <= max_distance, *matches)).subquery()
@@ -165,17 +188,20 @@ def _retrieve(
     scoped = statement
     room_pattern = None
     patterns = ()
-    if profile in (OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE) and max_distance is not None and subject_headers is None:
-        room_pattern = _room_identifier_pattern(query)
-        if room_pattern is None:
-            patterns = _semester_identifier_patterns(
-                query, top_k, include_single_course=profile == OPENROUTER_EMBEDDING_PROFILE,
-            )
+    prerequisite = None
+    if max_distance is not None and subject_headers is None:
+        prerequisite = _prerequisite_identifier_pattern(query)
+        if profile in (OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE):
+            room_pattern = _room_identifier_pattern(query)
+            if room_pattern is None:
+                patterns = _semester_identifier_patterns(
+                    query, top_k, include_single_course=profile == OPENROUTER_EMBEDDING_PROFILE,
+                )
     if room_pattern is not None:
         statement = scoped.where(func.lower(Chunk.content).regexp_match(room_pattern))
         statement = statement.order_by(cosine_distance, Chunk.id).limit(top_k)
-    elif patterns and max_distance is not None:
-        statement = _rank_with_identifiers(scoped, patterns, max_distance, top_k)
+    elif (patterns or prerequisite is not None) and max_distance is not None:
+        statement = _rank_with_identifiers(scoped, patterns, max_distance, top_k, prerequisite=prerequisite)
     else:
         if max_distance is not None:
             statement = statement.where(cosine_distance <= max_distance)

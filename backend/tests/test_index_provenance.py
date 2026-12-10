@@ -7,7 +7,7 @@ from rag.index_provenance import (
     BASELINE_EMBEDDING_PROFILE,
     CHUNKING_PROFILE,
     OLLAMA_EMBEDDING_PROFILE,
-    OLLAMA_PDF_CHUNKING_PROFILE,
+    PDF_PAGE_CHUNKING_PROFILE,
     current_chunking_profile,
     current_embedding_profile,
 )
@@ -31,8 +31,17 @@ class IndexProvenanceTests(unittest.TestCase):
     def test_local_vectors_and_page_local_chunks_have_separate_profiles(self) -> None:
         with patch("rag.index_provenance.uses_ollama_embeddings", return_value=True):
             self.assertEqual(current_embedding_profile(), OLLAMA_EMBEDDING_PROFILE)
-            self.assertEqual(current_chunking_profile("application/pdf"), OLLAMA_PDF_CHUNKING_PROFILE)
+            self.assertEqual(current_chunking_profile("application/pdf"), PDF_PAGE_CHUNKING_PROFILE)
             self.assertEqual(current_chunking_profile("text/plain"), CHUNKING_PROFILE)
+
+    def test_gemini_pdf_uses_page_local_chunks(self) -> None:
+        with (
+            patch("rag.index_provenance.uses_ollama_embeddings", return_value=False),
+            patch("rag.index_provenance.uses_openrouter_embeddings", return_value=False),
+        ):
+            self.assertEqual(current_embedding_profile(), BASELINE_EMBEDDING_PROFILE)
+            self.assertEqual(current_chunking_profile("application/pdf"), PDF_PAGE_CHUNKING_PROFILE)
+            self.assertEqual(current_chunking_profile("text/html"), CHUNKING_PROFILE)
 
 
 if __name__ == "__main__":

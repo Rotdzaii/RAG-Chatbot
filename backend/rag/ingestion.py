@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from rag.chunking import TextChunk, chunk_text_with_offsets
 from rag.embeddings import embed_documents
 from rag.extraction import PageSpan, extract_content
-from rag.index_provenance import OLLAMA_PDF_CHUNKING_PROFILE, current_chunking_profile, current_embedding_profile
+from rag.index_provenance import current_chunking_profile, current_embedding_profile
 from rag.models import Chunk, Document, SourceFileVersion
 from rag.provider_errors import MODEL_CALL_ERRORS, ProviderCallError, provider_error_kind, provider_status_code
 from rag.source_files import (
@@ -77,7 +77,7 @@ def _prepare_chunks(
     content: bytes, mime_type: str, *, is_url: bool
 ) -> tuple[list[TextChunk], tuple[PageSpan, ...], list[list[float]]]:
     extracted = extract_content(content, mime_type)
-    if extracted.page_spans and current_chunking_profile(mime_type) == OLLAMA_PDF_CHUNKING_PROFILE:
+    if extracted.page_spans:
         chunks = [
             TextChunk(chunk.content, span.start_offset + chunk.start_offset, span.start_offset + chunk.end_offset)
             for span in extracted.page_spans

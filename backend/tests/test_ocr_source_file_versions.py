@@ -21,18 +21,19 @@ class OCRSourceFileVersionsTests(unittest.TestCase):
                 session = Mock()
                 with self.engine(), patch(
                     "rag.source_files.source_file_directory", return_value=Path(directory),
-                ), patch("rag.ingestion.embed_documents", return_value=[[0.1] * 768]) as embed:
+                ), patch("rag.ingestion.embed_documents", return_value=[[0.1] * 768 for _ in range(3)]) as embed:
                     document = ingest_document(
                         session, "scan.pdf", "application/pdf", mixed_pdf(), source_url=url,
                     )
-                self.assertEqual(len(document.chunks), 1)
-                self.assertIn("Tuyển sinh Việt Nam", document.chunks[0].content)
-                self.assertEqual((document.chunks[0].page_start, document.chunks[0].page_end), (1, 4))
+                self.assertEqual([(chunk.page_start, chunk.page_end) for chunk in document.chunks],
+                                 [(1, 1), (2, 2), (4, 4)])
+                self.assertIn("Tuyển sinh Việt Nam", document.chunks[1].content)
                 self.assertEqual(document.source_url, url)
                 self.assertEqual(document.source_type, "url" if url else "file")
                 self.assertEqual(len(document.file_versions), 0 if url else 1)
                 if url is None:
-                    self.assertEqual(document.chunks[0].source_file_version_id, document.file_versions[0].id)
+                    self.assertEqual({chunk.source_file_version_id for chunk in document.chunks},
+                                     {document.file_versions[0].id})
                 else:
                     self.assertEqual(list(Path(directory).iterdir()), [])
                 embed.assert_called_once()
