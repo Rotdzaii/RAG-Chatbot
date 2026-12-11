@@ -77,8 +77,8 @@ export function ChatTranscript({ turns, isRequestPending, accessToken, container
                   {turn.response.grounding && <GoogleGrounding result={turn.response.grounding} />}
                   {turn.response.web_answer && (
                     <section className="web-answer" aria-label="Thông tin cập nhật từ web">
-                      <strong>Thông tin cập nhật từ web</strong>
-                      <p>{turn.response.web_answer.text}</p>
+                      <strong>{turn.response.web_answer.text ? 'Thông tin cập nhật từ web' : 'Nguồn web đã lưu'}</strong>
+                      {turn.response.web_answer.text && <p>{turn.response.web_answer.text}</p>}
                       <ul aria-label="Nguồn web">
                         {turn.response.web_answer.sources.map(source => (
                           <li key={source.url}>

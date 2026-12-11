@@ -277,6 +277,76 @@ test('completed stop response wins a race while another conversation continues s
   } finally { await mock.close() }
 })
 
+test('both newly sent conversations appear before either reply and survive out-of-order completion', async ({ page }) => {
+  await fixture(page)
+  const searches = [
+    { id: conversationId, title: 'NET-241 học ở học kỳ nào?', answer: 'Trả lời về học kỳ.' },
+    { id: historyId, title: 'NET-241 có môn tiên quyết nào?', answer: 'Trả lời về môn tiên quyết.' },
+  ]
+  const saved = new Set<string>()
+  const pending = new Map<string, { requestId: string; finish: () => void }>()
+  await page.route('**/conversations', route => route.fulfill({ json: searches
+    .filter(item => saved.has(item.id))
+    .map(({ id, title }) => ({ id, title, is_pinned: false, created_at: stamp, updated_at: stamp })),
+  }))
+  await page.route('**/conversations/*/messages', route => {
+    const id = route.request().url().split('/').at(-2)!
+    const item = searches.find(entry => entry.id === id)!
+    return route.fulfill({ json: [
+      { id: `user-${id}`, conversation_id: id, role: 'user', content: item.title, citations: null, created_at: stamp },
+      { id: `assistant-${id}`, conversation_id: id, role: 'assistant', content: item.answer, citations: [], created_at: stamp },
+    ] })
+  })
+  await page.route('**/questions/stream', async route => {
+    const request = route.request().postDataJSON()
+    expect(request.conversation_id).toBeUndefined()
+    const item = searches.find(entry => entry.title === request.question)!
+    await new Promise<void>(finish => pending.set(item.id, { requestId: request.request_id, finish }))
+    saved.add(item.id)
+    await route.fulfill({ contentType: 'text/event-stream', body: `event: result\ndata: ${JSON.stringify({
+      request_id: request.request_id, response: { conversation_id: item.id, answer: item.answer, sources: [] },
+    })}\n\n` })
+  })
+  const [first, second] = searches
+  await page.goto('/chat')
+  const input = page.getByRole('textbox', { name: 'Câu hỏi của bạn', exact: true })
+  const firstEntry = page.getByRole('button', { name: first.title })
+  const secondEntry = page.getByRole('button', { name: second.title })
+  try {
+    await input.fill(first.title)
+    await input.press('Enter')
+    await expect.poll(() => pending.size).toBe(1)
+    await expect(firstEntry).toBeVisible()
+    await page.getByRole('button', { name: 'Cuộc trò chuyện mới', exact: true }).click()
+    await input.fill(second.title)
+    await input.press('Enter')
+    await expect.poll(() => pending.size).toBe(2)
+    expect(pending.get(first.id)?.requestId).not.toBe(pending.get(second.id)?.requestId)
+    expect(saved.size).toBe(0)
+    await expect(firstEntry).toBeVisible()
+    await expect(secondEntry).toHaveAttribute('aria-current', 'page')
+    await firstEntry.click()
+    await expect(page.locator('.user-message')).toContainText(first.title)
+    await secondEntry.click()
+    await expect(page.locator('.user-message')).toContainText(second.title)
+    pending.get(second.id)!.finish()
+    await expect(page.locator('.answer-content')).toHaveText(second.answer)
+    await firstEntry.click()
+    await expect(page.locator('.waiting-message')).toBeVisible()
+    pending.get(first.id)!.finish()
+    await expect(page.locator('.answer-content')).toHaveText(first.answer)
+    await page.reload()
+    for (const item of searches) {
+      await page.getByRole('button', { name: item.title, exact: true }).click()
+      await expect(page.locator('.chat-turn')).toHaveCount(1)
+      await expect(page.locator('.user-message')).toContainText(item.title)
+      await expect(page.locator('.answer-content')).toHaveText(item.answer)
+    }
+  } finally {
+    for (const request of pending.values()) request.finish()
+  }
+})
+
 for (const device of ['desktop', 'mobile'] as const) {
   test.describe(`account settings on ${device}`, () => {
     const mobile = device === 'mobile'

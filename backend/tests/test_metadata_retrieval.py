@@ -27,6 +27,7 @@ class MetadataRetrievalTests(unittest.TestCase):
         self.client = self.fixture.client
         self.sessions = self.fixture.sessions
         self.query = qa_module.process_query
+        self.chat_user = uuid4()
 
     def seed(self, category=None, audience=None, *, active=True, vector=None, kind="file"):
         with self.sessions() as session:
@@ -89,6 +90,7 @@ class MetadataRetrievalTests(unittest.TestCase):
     def test_http_uploads_persist_metadata_and_are_available_to_scoped_questions(self):
         for kind in ("pdf", "txt", "url"):
             with self.subTest(kind=kind):
+                self.fixture.as_user(self.fixture.admin)
                 metadata = {"category": f"  policy   {kind} ", "audience": " staff  members "}
                 if kind == "url":
                     url = "https://www.vlu.edu.vn/upload-fixture"
@@ -103,11 +105,13 @@ class MetadataRetrievalTests(unittest.TestCase):
                 with self.sessions() as session:
                     document = session.get(Document, UUID(source_id))
                     self.assertEqual((document.category, document.audience), (f"policy {kind}", "staff members"))
+                self.fixture.as_user(self.chat_user)
                 answer = self.client.post("/questions", json={"question": "Question", "filters": metadata})
                 self.assertEqual(answer.status_code, 200, answer.text)
                 self.assertEqual({source["document_id"] for source in answer.json()["sources"]}, {source_id})
 
     def test_http_scope_is_explicit_through_qa_history_and_no_filter_response_is_unchanged(self):
+        self.fixture.as_user(self.chat_user)
         _, wrong, matching, _, _, _ = self.corpus()
         with patch("rag.router.answer_question", wraps=answer_question) as ask:
             first = self.client.post("/questions", json={"question": "policy staff"})
@@ -132,6 +136,7 @@ class MetadataRetrievalTests(unittest.TestCase):
             self.assertNotIn("filters", ask.call_args.kwargs)
 
     def test_sse_preserves_old_unfiltered_fingerprint_and_detects_scope_change_on_retry(self):
+        self.fixture.as_user(self.chat_user)
         _, _, matching, _, _, _ = self.corpus()
         request_id = uuid4()
         body = {"question": "Question", "request_id": str(request_id)}
@@ -145,7 +150,7 @@ class MetadataRetrievalTests(unittest.TestCase):
         self.assertEqual(first[-1][0], "result")
         legacy = json.dumps({"question": "Question", "top_k": 5, "conversation_id": None}, separators=(",", ":"))
         with self.sessions() as session:
-            message = session.get(Message, uuid5(self.fixture.admin, f"question:{request_id}:user"))
+            message = session.get(Message, uuid5(self.chat_user, f"question:{request_id}:user"))
             self.assertEqual(message.citations, [{"request_fingerprint": sha256(legacy.encode()).hexdigest()}])
         self.assertEqual(stream({**body, "filters": {}})[-1], first[-1])
         conflict = stream({**body, "filters": {"category": "policy"}})
@@ -200,6 +205,7 @@ class MetadataRetrievalTests(unittest.TestCase):
             self.assertEqual(session.get(Document, other).category, "other")
 
     def test_question_filter_validation_precedes_database_for_json_and_sse(self):
+        self.fixture.as_user(self.chat_user)
         with patch("rag.router.SessionLocal") as sessions:
             for filters in ({"category": " "}, {"audience": 32}, {"major": "Marketing"}, {"category": "x", "is_active": False}):
                 for path in ("/questions", "/questions/stream"):

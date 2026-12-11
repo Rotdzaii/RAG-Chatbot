@@ -45,6 +45,7 @@ export function ChatComposer({
   const listening = speech.state === 'listening'
   const transcribing = speech.state === 'transcribing'
   const voiceActive = listening || transcribing
+  const canSubmit = !isPending && !submitDisabled && Boolean(draft.trim())
 
   useLayoutEffect(() => {
     const textarea = inputRef.current
@@ -54,11 +55,15 @@ export function ChatComposer({
     textarea.style.height = `${Math.min(textarea.scrollHeight, 152)}px`
   }, [draft, inputRef])
 
+  function submitQuestion() {
+    if (voiceActive || canSubmit) speech.cancelRecognition()
+    if (canSubmit) onSubmit()
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault()
-      speech.cancelRecognition()
-      if (!submitDisabled) onSubmit()
+      submitQuestion()
     }
   }
 
@@ -66,8 +71,7 @@ export function ChatComposer({
     <div className="composer-dock">
       <form className={voiceActive ? 'composer composer--voice' : 'composer'} aria-label="Đặt câu hỏi" onSubmit={(event) => {
         event.preventDefault()
-        speech.cancelRecognition()
-        if (!submitDisabled) onSubmit()
+        submitQuestion()
       }}>
         <label className="visually-hidden" htmlFor="question">Câu hỏi của bạn</label>
         <textarea
@@ -135,7 +139,7 @@ export function ChatComposer({
               <rect x="5" y="5" width="10" height="10" rx="1.25" />
             </svg>
           </button>
-        ) : <button type="submit" className={submitLabel ? 'send-button send-button--labeled' : 'send-button'} aria-label={submitLabel ?? 'Gửi câu hỏi'} disabled={isPending || submitDisabled || !draft.trim()}>
+        ) : <button type="submit" className={submitLabel ? 'send-button send-button--labeled' : 'send-button'} aria-label={submitLabel ?? 'Gửi câu hỏi'} disabled={!canSubmit}>
           {submitLabel && <span>{submitLabel}</span>}
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
             <path d="M10 15V5m-4 4 4-4 4 4" strokeLinecap="round" strokeLinejoin="round" />

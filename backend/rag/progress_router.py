@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
-from auth import AuthenticatedUser, get_authenticated_user
+from auth import AuthenticatedUser, require_chat_user
 from config import settings
 from rag.progress import ProgressContext, QuestionCancelled, current
 from rag.router import QuestionRequest, answer_question_request, question_fingerprint
@@ -25,7 +25,7 @@ class ProgressQuestionRequest(QuestionRequest):
 
 @router.post("/questions/stream")
 async def stream_question(request: ProgressQuestionRequest,
-    user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+    user: Annotated[AuthenticatedUser, Depends(require_chat_user)],
 ) -> StreamingResponse:
     payload = QuestionRequest.model_validate(request.model_dump(exclude={"request_id"}))
     fingerprint = question_fingerprint(payload)

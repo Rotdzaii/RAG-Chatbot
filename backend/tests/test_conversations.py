@@ -174,6 +174,10 @@ class ConversationQueryTests(unittest.TestCase):
 
 class ConversationApiTests(unittest.TestCase):
     def setUp(self) -> None:
+        from config import settings
+
+        self.admin_id = uuid4()
+        self.enterContext(patch.object(settings, "admin_user_id", self.admin_id, create=True))
         self.previous_overrides = app.dependency_overrides.copy()
         app.dependency_overrides.clear()
         self.user_id = uuid4()
@@ -185,6 +189,38 @@ class ConversationApiTests(unittest.TestCase):
     def tearDown(self) -> None:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(self.previous_overrides)
+
+    def test_both_administrator_roles_are_denied_chat_before_database_work(self) -> None:
+        conversation_id, request_id = uuid4(), uuid4()
+        question = {"question": "Test question", "conversation_id": str(conversation_id)}
+        requests = (
+            ("GET", "/conversations", {}),
+            ("POST", "/conversations", {"json": {"title": "Test conversation"}}),
+            ("GET", f"/conversations/{conversation_id}/messages", {}),
+            ("PATCH", f"/conversations/{conversation_id}", {"json": {"title": "Changed"}}),
+            ("DELETE", f"/conversations/{conversation_id}", {}),
+            ("POST", "/questions", {"json": question}),
+            ("POST", "/questions/stream", {"json": {**question, "request_id": str(request_id)}}),
+            ("POST", f"/questions/{request_id}/stop", {}),
+        )
+        with (
+            patch("rag.conversation_router.SessionLocal") as conversations_session,
+            patch("rag.router.SessionLocal") as questions_session,
+            patch("rag.admin_router.SessionLocal"),
+            patch("rag.admin_router.list_knowledge_sources", return_value=SimpleNamespace(
+                items=[], total=0, limit=20, offset=0,
+            )),
+        ):
+            for actor in (AuthenticatedUser(self.admin_id), AuthenticatedUser(uuid4(), delegated_admin=True)):
+                app.dependency_overrides[get_authenticated_user] = lambda: actor
+                for method, path, kwargs in requests:
+                    with self.subTest(actor=actor, method=method, path=path):
+                        response = self.client.request(method, path, **kwargs)
+                        self.assertEqual(response.status_code, 403, response.text)
+                        self.assertEqual(response.json()["detail"], "User access required for chat")
+                self.assertEqual(self.client.get("/admin/knowledge-sources").status_code, 200)
+            conversations_session.assert_not_called()
+            questions_session.assert_not_called()
 
     def test_lists_only_current_users_conversations(self) -> None:
         session = Mock()

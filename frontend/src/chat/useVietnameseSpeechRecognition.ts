@@ -52,6 +52,7 @@ type UseVietnameseSpeechRecognitionOptions = {
 
 const UNSUPPORTED_MESSAGE = 'Trình duyệt này chưa hỗ trợ nhập bằng giọng nói.'
 const PERMISSION_MESSAGE = 'Không thể truy cập micrô. Vui lòng kiểm tra quyền micrô.'
+const NO_AUDIO_MESSAGE = 'Chưa nhận được âm thanh. Vui lòng thử lại.'
 const RECOGNITION_ERROR_MESSAGE = 'Không thể nhận dạng giọng nói. Vui lòng thử lại.'
 const TRANSCRIPTION_TIMEOUT_MS = 10_000
 
@@ -134,6 +135,7 @@ export function useVietnameseSpeechRecognition({
 
     const nextRecognition = new RecognitionConstructor()
     const originId = conversationId
+    let hasTranscript = false
     nextRecognition.lang = 'vi-VN'
     nextRecognition.continuous = true
     nextRecognition.interimResults = true
@@ -159,6 +161,7 @@ export function useVietnameseSpeechRecognition({
 
       const normalizedTranscript = finalTranscript.trim()
       if (normalizedTranscript) {
+        hasTranscript = true
         finalTranscriptHandler.current(originId, normalizedTranscript)
       }
     }
@@ -167,13 +170,19 @@ export function useVietnameseSpeechRecognition({
       if (recognition.current !== nextRecognition) return
       releaseRecognition()
       if (event.error === 'aborted') return
+      if (event.error === 'no-speech') {
+        if (!hasTranscript) setError(NO_AUDIO_MESSAGE)
+        return
+      }
 
       const permissionDenied = event.error === 'not-allowed' || event.error === 'service-not-allowed'
       setError(permissionDenied ? PERMISSION_MESSAGE : RECOGNITION_ERROR_MESSAGE)
     }
 
     nextRecognition.onend = () => {
-      if (recognition.current === nextRecognition) releaseRecognition()
+      if (recognition.current !== nextRecognition) return
+      releaseRecognition()
+      if (!hasTranscript) setError(NO_AUDIO_MESSAGE)
     }
 
     recognition.current = nextRecognition

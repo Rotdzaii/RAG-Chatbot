@@ -117,6 +117,17 @@ def _public_source(annotation: dict) -> WebSource | None:
     return WebSource(title=title.strip()[:300] if isinstance(title, str) and title.strip() else host, url=url)
 
 
+def legacy_web_answer(citations: list[dict] | None) -> WebAnswer | None:
+    """Expose saved links without duplicating the web text in the message body."""
+    sources: dict[str, WebSource] = {}
+    for citation in citations or ():
+        if citation.get("kind") != "web":
+            continue
+        if source := _public_source({**citation, "type": "url_citation"}):
+            sources.setdefault(source.url, source)
+    return WebAnswer(text="", sources=list(sources.values())) if sources else None
+
+
 def _assistant_text_blocks(item):
     if item.get("type") == "message" and item.get("role") == "assistant":
         for index, block in enumerate(item.get("content", [])):

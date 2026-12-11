@@ -162,3 +162,11 @@ def require_system_admin(
     if get_account_role(user) != "system_admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="System admin access required")
     return user
+
+
+def require_chat_user(
+    user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+) -> AuthenticatedUser:
+    if get_account_role(user) != "user":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User access required for chat")
+    return user
