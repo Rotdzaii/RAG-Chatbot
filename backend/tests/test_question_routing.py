@@ -231,8 +231,68 @@ class QuestionRoutingTests(unittest.TestCase):
             self.assertNotIn("web_answer", response)
             self.assertNotIn("25°C", response["answer"])
         self.assertEqual(len(calls), 2)
+        forecast_question = "Dự báo thời tiết Hà Nội hôm nay thế nào?"
+        self.choose(routes=[("web", forecast_question)])
         self.web_transport(answer=forecast.replace("25°C", "20°C"))
-        self.assertEqual(self.ask(weather, web_search_enabled=True)["web_answer"]["sources"][0]["url"], WEB_URL)
+        self.assertEqual(self.ask(forecast_question, web_search_enabled=True)["web_answer"]["sources"][0]["url"], WEB_URL)
+
+    def test_current_weather_uses_fresh_cited_bulletin_instead_of_provider_summary(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        weather = "Thời tiết hiện tại ở Hà Nội như thế nào?"
+        self.choose(routes=[("web", weather)])
+        station = "https://kttv.gov.vn/KttvsiteE/vi-VN/1/tp-ha-noi-w28.html"
+        now = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
+        bulletin = f"""<h1>Thời tiết Hoàn Kiếm (Tp Hà Nội)</h1>
+            <div><a>Thời tiết hiện tại</a><div>Cập nhật: {now.strftime('%Hh%M %d/%m/%Y')}</div>
+            <ul><li><div>Nhiệt độ</div><div>: 19°C</div></li>
+            <li><div>Thời tiết</div><div>: Có mưa phùn</div></li><li><div>Độ ẩm</div><div>: 81</div></li></ul>
+            <h2>Dự báo thời tiết 10 ngày tới</h2><div>Nhiệt độ: 25°C</div></div>""".encode()
+        with patch("test_question_routing.WEB_URL", station + "?utm_source=openai"):
+            calls = self.web_transport(answer="Hiện tại, ở Hà Nội vừa có mây, 20°C và độ ẩm 71%.")
+            with patch("rag.weather_evidence._read_bulletin", return_value=bulletin) as read:
+                first = self.ask(weather, web_search_enabled=True)
+                streamed = self.stream({"question": weather, "web_search_enabled": True, "request_id": str(uuid4())})
+                for result in (first, streamed[-1]["response"]):
+                    reported = result["web_answer"]
+                    self.assertIn("19°C, độ ẩm 81%", reported["text"])
+                    self.assertIn("mưa phùn", reported["text"])
+                    self.assertIn(now.strftime("%H:%M, %d/%m/%Y"), reported["text"])
+                    self.assertNotIn("71%", reported["text"])
+                    self.assertNotIn("25°C", reported["text"])
+                    self.assertEqual([s["url"] for s in reported["sources"]], [station])
+                self.assertEqual(result["sources"], [])
+                self.assertEqual(read.call_count, 2)
+                read.assert_called_with(station)
+            stale = bulletin.replace(now.strftime("%Hh%M %d/%m/%Y").encode(), b"04h 10/12/2020")
+            with patch("rag.weather_evidence._read_bulletin", return_value=stale):
+                self.assertIn(WEB_INSUFFICIENT, self.ask(weather, web_search_enabled=True)["answer"])
+            wrong_station = bulletin.replace("Hoàn Kiếm (Tp Hà Nội)".encode(), "Hải Châu (Tp Đà Nẵng)".encode())
+            with patch("rag.weather_evidence._read_bulletin", return_value=wrong_station):
+                self.assertIn(WEB_INSUFFICIENT, self.ask(weather, web_search_enabled=True)["answer"])
+            self.assertEqual(len(calls), 4)
+
+    def test_mixed_course_and_weather_survives_a_clarify_plan_with_web_disabled(self):
+        internal = "Theo đề cương của VLU, học phần Mạng ứng dụng NET-241 học ở học kỳ nào?"
+        public = "hãy tra cứu thời tiết hiện tại ở Hà Nội và dẫn nguồn công khai."
+        question = f"{internal} Ngoài ra, {public}"
+        self.seed("Theo đề cương của VLU, sinh viên học NET-241 vào học kỳ 4.")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Học kỳ 4 [1].")
+        self.plan.return_value = {"action": "clarify", "clarification": "Bạn muốn tôi trả lời câu nào trước?"}
+        calls = self.web_transport(status=503)
+
+        off = self.ask(question)
+        self.assertIn("Học kỳ 4 [1]", off["answer"])
+        self.assertIn(WEB_DISABLED, off["answer"])
+        self.assertEqual(len(off["sources"]), 1)
+        self.assertFalse(calls)
+        on = self.ask(question, web_search_enabled=True)
+        self.assertIn("Học kỳ 4 [1]", on["answer"])
+        self.assertIn(WEB_UNAVAILABLE, on["answer"])
+        self.assertEqual(on["sources"], off["sources"])
+        self.assertEqual(calls[0]["input"][-1]["content"], public)
+        self.assertEqual(len(calls), 1)
 
     def test_english_course_question_keeps_language_across_vietnamese_search_rewrite(self):
         self.seed("Học phần NET-241 được bố trí ở học kỳ 4.")

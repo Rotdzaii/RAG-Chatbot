@@ -16,7 +16,7 @@ from rag.openrouter_streaming import cancellable, provider_events, structured_ou
 from rag.question_drafts import live_draft
 from rag.progress import notify
 from rag.provider_errors import MODEL_CALL_ERRORS, log_provider_failure
-from rag.weather_evidence import conflicting_forecast
+from rag.weather_evidence import conflicting_forecast, requires_current_observation, verified_current_observation
 from rag.question_outcomes import Outcome, Resolution, mark_executed
 
 
@@ -32,6 +32,7 @@ _WEB_INSTRUCTION = (
     "For time-sensitive requests, verify the date, location and requested time range. "
     "If sources cover only part of the request, cite the supported part and say what is missing. "
     "When asked for current weather, report current conditions only unless a forecast is requested. "
+    "For current weather in Vietnam, cite a current station bulletin from kttv.gov.vn when available. "
     "For a forecast, report one high and one low per place and date. If cited forecasts disagree, "
     "say the value could not be verified and omit the disputed temperature. "
     "Do not infer hourly conditions from a daily summary or extrapolate missing hours. "
@@ -143,6 +144,7 @@ def _assistant_text_blocks(item):
 async def _stream_web_result(params, draft, question):
     text = ""
     annotations = {}
+    needs_verification = requires_current_observation(question)
 
     def record_citation(output_index, content_index, annotation):
         if source := _public_source(annotation):
@@ -154,7 +156,8 @@ async def _stream_web_result(params, draft, question):
         kind = event.get("type")
         if kind == "response.output_text.delta":
             text += event["delta"]
-            draft.answer("" if conflicting_forecast(question, text) else text)
+            if not needs_verification:
+                draft.answer("" if conflicting_forecast(question, text) else text)
         elif kind == "response.output_text.annotation.added":
             record_citation(event.get("output_index"), event.get("content_index"), event["annotation"])
         elif kind == "response.output_item.done":
@@ -242,6 +245,12 @@ def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnsw
         return None, Resolution(Outcome.INSUFFICIENT, (
             "web_citations_filtered" if has_url_citations else "web_citations_missing",
         ))
-    if conflicting_forecast(question, answer):
+    if requires_current_observation(question):
+        observation = verified_current_observation(question, list(sources))
+        if observation is None:
+            return None, Resolution(Outcome.INSUFFICIENT, ("unverified_weather_observation",))
+        answer, url = observation
+        sources = {url: WebSource(title="National Center for Hydrometeorological Forecasting", url=url)}
+    elif conflicting_forecast(question, answer):
         return None, Resolution(Outcome.INSUFFICIENT, ("conflicting_web_evidence",))
     return WebAnswer(text=answer, sources=list(sources.values())), Resolution(Outcome.ANSWERED)

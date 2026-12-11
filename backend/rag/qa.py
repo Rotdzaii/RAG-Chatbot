@@ -15,7 +15,7 @@ from rag.langchain_pipeline import build_rag_pipeline, no_context_message
 from rag.major_answers import answer_by_major
 from rag.major_catalog import MajorCatalog, major_key, read_major_catalog
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
-from rag.query_contract import WEB_ANSWER_LABEL, HistoryMessage, MajorQuery, QueryProcessingResult
+from rag.query_contract import WEB_ANSWER_LABEL, ExternalPart, HistoryMessage, MajorQuery, QueryProcessingResult
 from rag.query_processing import process_query
 from rag.retrieval import RetrievedChunk
 from rag.tracing import LangChainTraceHandler
@@ -38,6 +38,11 @@ _COURSE_CONTEXT = re.compile(
 )
 _PROGRAM_CONTEXT = re.compile(r"\b(?:ngành|major|degree program)\b", re.I)
 _QUESTION_CONNECTOR = re.compile(r"^(?:và|còn|ngoài ra|thêm nữa|and|also)\b", re.I)
+_SEPARATE_WEB_QUESTION = re.compile(
+    r"^(?P<internal>[^?]+\?)\s*(?:ngoài ra|đồng thời|also|in addition)[,:]?\s+(?P<public>.+)$",
+    re.I | re.S,
+)
+_PUBLIC_WEATHER = re.compile(r"\b(?:thời tiết|weather forecast|weather)\b", re.I)
 _COURSE_FOLLOWUP = re.compile(r"\b(?:học phần|môn) (?:vừa hỏi|này|đó|ấy|kia)\b", re.I)
 _LAB_CONTEXT = re.compile(r"\b(?:lab|thực hành|lịch phòng)\b", re.I)
 _LAB_EQUIPMENT_FOLLOWUP = re.compile(
@@ -169,6 +174,24 @@ def _keep_local_course_context(
     return replace(plan, external_parts=external)
 
 
+def _recover_mixed_question(plan: QueryProcessingResult, question: str) -> QueryProcessingResult:
+    match = _SEPARATE_WEB_QUESTION.fullmatch(question.strip())
+    if match is None or not _course_codes(match["internal"]):
+        return plan
+    public = match["public"].strip()
+    if (plan.action == "search" and plan.include_internal and plan.standalone_query
+            and set(_course_codes(match["internal"])).issubset(_course_codes(plan.standalone_query))
+            and any(part.route == "web" and part.question.casefold() in public.casefold()
+                    for part in plan.external_parts)):
+        return plan
+    if (not 1 <= len(public) <= 1000 or not _PUBLIC_WEATHER.search(public)
+            or _INTERNAL_REFERENCE.search(public) or _course_codes(public)):
+        return plan
+    return replace(plan, action="search", scope="answer", standalone_query=match["internal"],
+                   clarification=None, search_query=None, include_internal=True,
+                   major_queries=(), comparison_criteria=(), external_parts=(ExternalPart(route="web", question=public),))
+
+
 def answer_question(
     session: Session,
     question: str,
@@ -181,7 +204,7 @@ def answer_question(
     web_search_enabled: bool = False,
 ) -> QuestionAnswer:
     notify("query")
-    query_result = process_query(question, history)
+    query_result = _recover_mixed_question(process_query(question, history), question)
     if uses_ollama_embeddings() or uses_openrouter_embeddings():
         query_result = _keep_local_course_context(query_result, question, history)
     execution = current_execution.get()
@@ -353,7 +376,7 @@ def _answer_internal(
                 top_k=top_k, filters=filters, config=config,
                 diagnostics=diagnostics,
                 answer_language=query_result.answer_language,
-                diverse_answers=diverse_answers,
+                diverse_answers=diverse_answers, original_question=question,
             )
             sources = _as_sources(documents)
     else:
