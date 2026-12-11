@@ -563,7 +563,13 @@ class MultiDocumentTests(unittest.TestCase):
         second = self.ask(question)
         self.assertEqual((first["answer"], first["sources"]), (second["answer"], second["sources"]))
         self.assertIn("| Thời gian đào tạo | 3,5 năm [1] | 4 năm [2] |", first["answer"])
-        self.assertIn("126 tín chỉ [1] | Chưa đủ thông tin", first["answer"])
+        self.assertIn("| Tổng số tín chỉ | 126 tín chỉ [1] | "
+                      "Tài liệu trích dẫn không công bố tổng số tín chỉ [2]. |", first["answer"])
+        streamed = self.db.client.post("/questions/stream", json={"question": question, "request_id": str(uuid4())})
+        frames = [json.loads(line[6:]) for line in streamed.text.splitlines() if line.startswith("data: ")]
+        self.assertEqual([f["stage"] for f in frames if "stage" in f], ["query", "retrieval", "validation"])
+        result = frames[-1]["response"]
+        self.assertEqual((result["answer"], result["sources"]), (first["answer"], first["sources"]))
         self.assertNotIn("| 5 năm", first["answer"])
         self.assertNotIn("| 6 năm", first["answer"])
         self.assertEqual([row["document_id"] for row in first["sources"]], list(map(str, sheets)))

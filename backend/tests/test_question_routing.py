@@ -1,10 +1,12 @@
 """Question routing through HTTP/SSE with SQLite and mocked Ollama model calls."""
 
+from datetime import datetime
 import json
 import math
 import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 from httpx import AsyncClient
@@ -19,6 +21,7 @@ from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PR
 from rag.langchain_pipeline import GroundedAnswer
 from rag.models import Chunk, Document, Message, QuestionTurn
 from rag.query_processing import process_query
+from rag.weather_evidence import _STATION_DIRECTORY, requires_current_observation
 
 
 PUBLIC = "thời tiết hôm nay ở TP.HCM"
@@ -223,10 +226,12 @@ class QuestionRoutingTests(unittest.TestCase):
             "- **Nhiệt độ cao nhất**: 25°C"
         )
         calls = self.web_transport(answer=forecast)
-        for response in (
-            self.ask(weather, web_search_enabled=True),
-            self.stream({"question": weather, "web_search_enabled": True, "request_id": str(uuid4())})[-1]["response"],
-        ):
+        with patch("rag.weather_evidence._read_bulletin", return_value=None):
+            current_responses = [
+                self.ask(weather, web_search_enabled=True),
+                self.stream({"question": weather, "web_search_enabled": True, "request_id": str(uuid4())})[-1]["response"],
+            ]
+        for response in current_responses:
             self.assertIn(WEB_INSUFFICIENT, response["answer"])
             self.assertNotIn("web_answer", response)
             self.assertNotIn("25°C", response["answer"])
@@ -237,10 +242,8 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertEqual(self.ask(forecast_question, web_search_enabled=True)["web_answer"]["sources"][0]["url"], WEB_URL)
 
     def test_current_weather_uses_fresh_cited_bulletin_instead_of_provider_summary(self):
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
-
-        weather = "Thời tiết hiện tại ở Hà Nội như thế nào?"
+        weather = ("Theo Trung tâm Dự báo Khí tượng Thủy văn Quốc gia, "
+                   "thời tiết hiện tại ở Hà Nội như thế nào?")
         self.choose(routes=[("web", weather)])
         station = "https://kttv.gov.vn/KttvsiteE/vi-VN/1/tp-ha-noi-w28.html"
         now = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
@@ -249,6 +252,27 @@ class QuestionRoutingTests(unittest.TestCase):
             <ul><li><div>Nhiệt độ</div><div>: 19°C</div></li>
             <li><div>Thời tiết</div><div>: Có mưa phùn</div></li><li><div>Độ ẩm</div><div>: 81</div></li></ul>
             <h2>Dự báo thời tiết 10 ngày tới</h2><div>Nhiệt độ: 25°C</div></div>""".encode()
+        self.assertTrue(requires_current_observation(weather.replace("Thủy", "Thuỷ")))
+        directory = (
+            '<a href="https://other.example/weather-w3.html">Hoàn Kiếm (Tp Hà Nội)</a>'
+            f'<a href="{station}">Hoàn Kiếm (Tp Hà Nội)</a>'
+        ).encode()
+        with patch("rag.weather_evidence._read_bulletin", side_effect=[directory, bulletin]) as read:
+            calls = self.web_transport(status=503)
+            frames = self.stream({"question": weather, "web_search_enabled": True, "request_id": str(uuid4())})
+            self.assertEqual(frames[-1]["response"]["web_answer"]["sources"][0]["url"], station)
+            self.assertIn("19°C, độ ẩm 81%", frames[-1]["response"]["web_answer"]["text"])
+            self.assertEqual(calls, [])
+            self.assertEqual([call.args[0] for call in read.call_args_list], [_STATION_DIRECTORY, station])
+
+        only_invalid = weather + " Chỉ dùng nguồn weather-data.invalid."
+        self.choose(routes=[("web", only_invalid)])
+        with patch("rag.weather_evidence._read_bulletin") as read:
+            self.web_transport(answer="Hà Nội 20°C.", cite=False)
+            self.assertIn(WEB_INSUFFICIENT, self.ask(only_invalid, web_search_enabled=True)["answer"])
+            read.assert_not_called()
+
+        self.choose(routes=[("web", weather)])
         with patch("test_question_routing.WEB_URL", station + "?utm_source=openai"):
             calls = self.web_transport(answer="Hiện tại, ở Hà Nội vừa có mây, 20°C và độ ẩm 71%.")
             with patch("rag.weather_evidence._read_bulletin", return_value=bulletin) as read:
@@ -263,8 +287,7 @@ class QuestionRoutingTests(unittest.TestCase):
                     self.assertNotIn("25°C", reported["text"])
                     self.assertEqual([s["url"] for s in reported["sources"]], [station])
                 self.assertEqual(result["sources"], [])
-                self.assertEqual(read.call_count, 2)
-                read.assert_called_with(station)
+                self.assertEqual([call.args[0] for call in read.call_args_list], [_STATION_DIRECTORY, station] * 2)
             stale = bulletin.replace(now.strftime("%Hh%M %d/%m/%Y").encode(), b"04h 10/12/2020")
             with patch("rag.weather_evidence._read_bulletin", return_value=stale):
                 self.assertIn(WEB_INSUFFICIENT, self.ask(weather, web_search_enabled=True)["answer"])
@@ -272,6 +295,13 @@ class QuestionRoutingTests(unittest.TestCase):
             with patch("rag.weather_evidence._read_bulletin", return_value=wrong_station):
                 self.assertIn(WEB_INSUFFICIENT, self.ask(weather, web_search_enabled=True)["answer"])
             self.assertEqual(len(calls), 4)
+
+        forecast = "Theo Trung tâm Dự báo Khí tượng Thủy văn Quốc gia, dự báo thời tiết Hà Nội ngày mai thế nào?"
+        self.choose(routes=[("web", forecast)])
+        with patch("rag.weather_evidence._read_bulletin") as read:
+            self.web_transport(answer="Ngày mai nhiệt độ cao nhất 25°C.")
+            self.assertIn("25°C", self.ask(forecast, web_search_enabled=True)["web_answer"]["text"])
+            read.assert_not_called()
 
     def test_mixed_course_and_weather_survives_a_clarify_plan_with_web_disabled(self):
         internal = "Theo đề cương của VLU, học phần Mạng ứng dụng NET-241 học ở học kỳ nào?"

@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 import re
 import unicodedata
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -70,7 +70,15 @@ def conflicting_forecast(question: str, answer: str) -> bool:
 
 _CURRENT_WEATHER = re.compile(r"\b(?:hiện tại|bây giờ|current(?:ly)?|right now)\b", re.I)
 _FORECAST_REQUEST = re.compile(r"\b(?:dự báo|forecast|ngày mai|tomorrow|tuần tới|next week)\b", re.I)
-_STATION_PATH = re.compile(r"/(?:kttvsitee?|kttv)/vi-VN/1/(?P<page>[a-z0-9-]+-w[0-9]+\.html)", re.I)
+_AUTHORITY_NAME = re.compile(
+    r"\b(?:trung tâm dự báo (?:khí tượng th(?:ủy|uỷ) văn|kttv) quốc gia"
+    r"|national cent(?:er|re) for hydrometeorological forecasting)\b", re.I,
+)
+_SOURCE_REFERENCE = re.compile(r"https?://[^\s<>]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b", re.I)
+_OFFICIAL_HOSTS = {"kttv.gov.vn", "www.kttv.gov.vn"}
+_STATION_DIRECTORY = "https://kttv.gov.vn/KttvsiteE/vi-VN/1/index.html"
+_STATION_LINK = re.compile(r"""<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>([^<]{1,100})</a\s*>""", re.I)
+_STATION_PATH = re.compile(r"/(?:kttvsitee?|kttv)/vi-VN/1/[a-z0-9-]+-w[0-9]+\.html", re.I)
 _TIMESTAMP = re.compile(r"Cập nhật:\s*([0-9]{1,2})h([0-9]{2})?\s+([0-9]{1,2}/[0-9]{1,2}/[0-9]{4})")
 _TEMPERATURE = re.compile(r"(?:^|\n)Nhiệt độ\s*:\s*(-?[0-9]{1,2}(?:[.,][0-9]+)?)\s*°C\b")
 _HUMIDITY = re.compile(r"(?:^|\n)Độ ẩm\s*:\s*([0-9]{1,3})(?:\s*%)?(?=\n|$)")
@@ -81,14 +89,15 @@ _MAX_BULLETIN_BYTES = 512 * 1024
 
 
 def requires_current_observation(question: str) -> bool:
-    return bool(_WEATHER.search(question) and _CURRENT_WEATHER.search(question) and not _FORECAST_REQUEST.search(question))
+    intent = _AUTHORITY_NAME.sub("", unicodedata.normalize("NFC", question))
+    return bool(_WEATHER.search(intent) and _CURRENT_WEATHER.search(intent) and not _FORECAST_REQUEST.search(intent))
 
 
 def _official_station_url(link: str) -> str | None:
     try:
         parts = urlsplit(link)
-        if (parts.scheme == "https" and parts.netloc.lower() in {"kttv.gov.vn", "www.kttv.gov.vn"}
-                and (station := _STATION_PATH.fullmatch(parts.path))):
+        if (parts.scheme == "https" and parts.netloc.lower() in _OFFICIAL_HOSTS
+                and _STATION_PATH.fullmatch(parts.path)):
             return "https://" + parts.netloc.lower() + parts.path
     except ValueError:
         return None
@@ -153,8 +162,41 @@ def _render_observation(question: str, raw: bytes, now: datetime) -> str | None:
     return f"Quan trắc tại {location}, cập nhật lúc {stamp} (giờ Việt Nam): {temp[1]}°C{detail}.{sky}"
 
 
+def _allows_official_source(question: str) -> bool:
+    for reference in _SOURCE_REFERENCE.findall(question):
+        try:
+            host = urlsplit(reference if "://" in reference else f"//{reference}").hostname
+        except ValueError:
+            return False
+        if host not in _OFFICIAL_HOSTS and reference.casefold() != "tp.hcm":
+            return False
+    return True
+
+
+def official_current_observation(question: str) -> tuple[str, str] | None:
+    """Use the official directory to resolve an unambiguous location independently of web search."""
+    if not _allows_official_source(question):
+        return None
+    try:
+        raw = _read_bulletin(_STATION_DIRECTORY)
+        if not raw:
+            return None
+        stations = {
+            url for link, label in _STATION_LINK.findall(raw.decode("utf-8-sig"))
+            if (url := _official_station_url(urljoin(_STATION_DIRECTORY, link)))
+            and _station_matches(extract_text(label.encode(), "text/html"), question)
+        }
+    except (httpx.HTTPError, ValueError):
+        return None
+    if len(stations) == 1:
+        return verified_current_observation(question, list(stations))
+    return None
+
+
 def verified_current_observation(question: str, citations: list[str]) -> tuple[str, str] | None:
     """Render only current measurements from a cited, location-matched station."""
+    if not _allows_official_source(question):
+        return None
     stations = dict.fromkeys(url for link in citations if (url := _official_station_url(link)))
     for url in list(stations)[:2]:
         try:

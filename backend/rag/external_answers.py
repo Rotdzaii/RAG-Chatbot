@@ -16,7 +16,9 @@ from rag.openrouter_streaming import cancellable, provider_events, structured_ou
 from rag.question_drafts import live_draft
 from rag.progress import notify
 from rag.provider_errors import MODEL_CALL_ERRORS, log_provider_failure
-from rag.weather_evidence import conflicting_forecast, requires_current_observation, verified_current_observation
+from rag.weather_evidence import (
+    conflicting_forecast, official_current_observation, requires_current_observation, verified_current_observation,
+)
 from rag.question_outcomes import Outcome, Resolution, mark_executed
 
 
@@ -175,6 +177,11 @@ async def _stream_web_result(params, draft, question):
     raise ValueError("Incomplete OpenRouter web response")
 
 
+def _current_weather_answer(observation: tuple[str, str]) -> WebAnswer:
+    answer, url = observation
+    return WebAnswer(text=answer, sources=[WebSource(title="National Center for Hydrometeorological Forecasting", url=url)])
+
+
 def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnswer | None, Resolution]:
     from config import settings
 
@@ -187,6 +194,9 @@ def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnsw
 
     notify("web_search")
     mark_executed("web")
+    current_observation = requires_current_observation(question)
+    if current_observation and (observation := official_current_observation(question)):
+        return _current_weather_answer(observation), Resolution(Outcome.ANSWERED)
     try:
         params = {
             "model": settings.rag_generation_model,
@@ -245,12 +255,11 @@ def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnsw
         return None, Resolution(Outcome.INSUFFICIENT, (
             "web_citations_filtered" if has_url_citations else "web_citations_missing",
         ))
-    if requires_current_observation(question):
+    if current_observation:
         observation = verified_current_observation(question, list(sources))
         if observation is None:
             return None, Resolution(Outcome.INSUFFICIENT, ("unverified_weather_observation",))
-        answer, url = observation
-        sources = {url: WebSource(title="National Center for Hydrometeorological Forecasting", url=url)}
-    elif conflicting_forecast(question, answer):
+        return _current_weather_answer(observation), Resolution(Outcome.ANSWERED)
+    if conflicting_forecast(question, answer):
         return None, Resolution(Outcome.INSUFFICIENT, ("conflicting_web_evidence",))
     return WebAnswer(text=answer, sources=list(sources.values())), Resolution(Outcome.ANSWERED)
