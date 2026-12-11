@@ -43,18 +43,17 @@ class SourceLifecycleTests(unittest.TestCase):
         storage_patch.start()
         self.addCleanup(storage_patch.stop)
 
-    def test_unchanged_url_skips_embedding_and_updates_check_time(self):
-        doc = existing_source(source_type="url")
+    def test_unchanged_versioned_file_skips_embedding(self):
+        doc = existing_source()
         session = Mock()
-        session.scalar.side_effect = [doc, 2]
+        session.scalar.side_effect = [doc, 2, None]
         with patch("rag.ingestion.embed_documents") as embed:
             result = replace_source(
-                session, doc.id, source_type="url", filename="old.txt",
-                mime_type="text/plain", content=b"old", source_url=doc.source_url,
+                session, doc.id, filename="old.txt",
+                mime_type="text/plain", content=b"old",
             )
         self.assertEqual(result.status, "unchanged")
         self.assertEqual(result.chunk_count, 2)
-        self.assertIsNotNone(doc.last_checked_at)
         embed.assert_not_called()
         session.execute.assert_not_called()
         session.commit.assert_called_once_with()
@@ -65,7 +64,7 @@ class SourceLifecycleTests(unittest.TestCase):
         session.scalar.side_effect = [doc, 1, uuid4()]
         with patch("rag.ingestion.embed_documents") as embed:
             result = replace_source(
-                session, doc.id, source_type="file", filename="old.txt",
+                session, doc.id, filename="old.txt",
                 mime_type="text/plain", content=b"old",
             )
         self.assertEqual(result.status, "updated")
@@ -89,7 +88,7 @@ class SourceLifecycleTests(unittest.TestCase):
             patch("rag.ingestion.embed_documents", side_effect=lambda _texts: events.append("embed") or [[0.1, 0.2]]),
         ):
             result = replace_source(
-                session, doc.id, source_type="file", filename="new.txt",
+                session, doc.id, filename="new.txt",
                 mime_type="text/plain", content=b"new bytes",
             )
         self.assertEqual(events, ["embed", "delete-old", "add-new", "commit"])
@@ -112,7 +111,7 @@ class SourceLifecycleTests(unittest.TestCase):
             patch("rag.ingestion.embed_documents", side_effect=RuntimeError("provider failed")),
         ):
             with self.assertRaisesRegex(RuntimeError, "Could not create the document embeddings"):
-                replace_source(session, doc.id, source_type="file", filename="new.txt",
+                replace_source(session, doc.id, filename="new.txt",
                                mime_type="text/plain", content=b"new bytes")
         session.execute.assert_not_called()
         session.add_all.assert_not_called()
@@ -131,7 +130,7 @@ class SourceLifecycleTests(unittest.TestCase):
             patch("rag.ingestion.embed_documents", return_value=[[0.1, 0.2]]),
         ):
             with self.assertRaises(SourceChanged):
-                replace_source(session, old.id, source_type="file", filename="new.txt",
+                replace_source(session, old.id, filename="new.txt",
                                mime_type="text/plain", content=b"new bytes")
         session.execute.assert_not_called()
         session.commit.assert_not_called()
@@ -146,7 +145,7 @@ class SourceLifecycleTests(unittest.TestCase):
             patch("rag.ingestion.chunk_text_with_offsets", return_value=[TextChunk("new text", 0, 8)]),
             patch("rag.ingestion.embed_documents", return_value=[[0.1, 0.2]]) as embed,
         ):
-            result = replace_source(session, doc.id, source_type="file", filename="old.txt",
+            result = replace_source(session, doc.id, filename="old.txt",
                                     mime_type="text/plain", content=b"old")
         self.assertEqual(result.status, "updated")
         self.assertEqual(doc.chunking_profile, CHUNKING_PROFILE)
@@ -164,7 +163,7 @@ class SourceLifecycleTests(unittest.TestCase):
             patch("rag.ingestion.embed_documents", return_value=[[0.1, 0.2]]),
         ):
             with self.assertRaises(OSError):
-                replace_source(session, doc.id, source_type="file", filename="new.txt",
+                replace_source(session, doc.id, filename="new.txt",
                                mime_type="text/plain", content=b"new")
         session.execute.assert_called_once()
         session.rollback.assert_called()  # The second rollback undoes DELETE and INSERT.
@@ -185,7 +184,7 @@ class SourceLifecycleTests(unittest.TestCase):
             patch("rag.ingestion.chunk_text_with_offsets", return_value=[TextChunk("new text", 0, 8)]),
             patch("rag.ingestion.embed_documents", return_value=[[0.1, 0.2]]),
         ):
-            replace_source(session, doc.id, source_type="file", filename="new.txt",
+            replace_source(session, doc.id, filename="new.txt",
                            mime_type="text/plain", content=b"new")
         new = session.add.call_args.args[0]
         self.assertNotEqual(old.id, new.id)
@@ -204,11 +203,11 @@ class SourceLifecycleTests(unittest.TestCase):
         with patch("rag.ingestion.embed_documents") as embed:
             session.scalar.return_value = None
             with self.assertRaises(SourceNotFound):
-                replace_source(session, doc.id, source_type="file", filename="x.txt",
+                replace_source(session, doc.id, filename="x.txt",
                                mime_type="text/plain", content=b"x")
             session.scalar.return_value = doc
             with self.assertRaises(SourceTypeMismatch):
-                replace_source(session, doc.id, source_type="file", filename="x.txt",
+                replace_source(session, doc.id, filename="x.txt",
                                mime_type="text/plain", content=b"x")
         embed.assert_not_called()
         session.execute.assert_not_called()

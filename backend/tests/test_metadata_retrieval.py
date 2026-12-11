@@ -164,20 +164,15 @@ class MetadataRetrievalTests(unittest.TestCase):
         with self.sessions() as session:
             self.assertEqual(session.scalar(select(func.count(Message.id))), 4)
 
-    def test_file_replacement_and_url_refresh_preserve_stored_metadata_and_inactive_state(self):
-        for kind in ("file", "url"):
-            document_id = self.seed("policy", "staff", kind=kind, active=False)
-            with self.sessions() as session:
-                document = session.get(Document, document_id)
-                document.category, document.audience = " legacy category ", " legacy  audience "
-                url = document.source_url
-                session.commit()
-            for content in (b"fixture context", b"replacement context"):
-                if kind == "file":
-                    response = self.client.put(f"/admin/knowledge-sources/{document_id}/file", files={"file": ("new.txt", content, "text/plain")})
-                else:
-                    with patch("rag.admin_router.fetch_source", return_value=FetchedSource(url, "new.txt", "text/plain", content)):
-                        response = self.client.post(f"/admin/knowledge-sources/{document_id}/refresh")
+    def test_file_replacement_preserves_stored_metadata_and_paused_state(self):
+        document_id = self.seed("policy", "staff", active=False)
+        with self.sessions() as session:
+            document = session.get(Document, document_id)
+            document.category, document.audience = " legacy category ", " legacy  audience "
+            session.commit()
+        for content in (b"fixture context", b"replacement context"):
+            with self.subTest(content=content):
+                response = self.client.put(f"/admin/knowledge-sources/{document_id}/file", files={"file": ("new.txt", content, "text/plain")})
                 self.assertEqual(response.status_code, 200, response.text)
                 with self.sessions() as session:
                     document = session.get(Document, document_id)

@@ -56,7 +56,7 @@ PDFium không an toàn khi gọi đồng thời từ nhiều thread.
 Khởi động backend như trước (`cd backend`, `uv run uvicorn main:app --reload`).
 Admin upload multipart PDF qua `POST /documents`, hoặc nhập URL PDF hợp lệ qua
 `POST /admin/knowledge-sources/url`; cả hai tự dùng fallback này. Các giới hạn
-URL/MIME/kích thước hiện có vẫn áp dụng. Thay file/refresh cũng dùng cùng extractor.
+URL/MIME/kích thước hiện có vẫn áp dụng. Thay file cũng dùng cùng extractor.
 
 Thiếu renderer/Pillow/executable hoặc `vie`/`eng`: HTTP 503 với thông báo OCR.
 Engine lỗi, timeout hoặc render lỗi: HTTP 503; không trả raw stderr hay đường
@@ -71,7 +71,7 @@ bảng/chunk/vector riêng. Không tạo TXT trung gian. PNG giữ trong RAM; PD
 của loader vẫn được xóa trong `finally`.
 
 Extraction profile được tăng trong `CHUNKING_PROFILE` (hiện dùng chung mã cho
-extraction/chunking). Nguồn cũ không tự re-index. Khi admin thay file/refresh,
+extraction/chunking). Nguồn cũ không tự re-index. Khi admin thay file,
 profile cũ sẽ buộc dựng lại chunk, kể cả bytes không đổi; nên chạy cập nhật có
 chủ đích. Hash vẫn tính trên bytes gốc, không chống trùng theo text OCR.
 

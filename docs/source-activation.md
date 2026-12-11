@@ -1,14 +1,15 @@
-# Backend bật/tắt nguồn
+# Tạm ngưng nguồn tri thức
 
 ## API và trạng thái
 
 `PATCH /admin/knowledge-sources/{source_id}/status` nhận JSON
-`{"is_active": false}` hoặc `true`, yêu cầu admin hiện có. Body dùng boolean thật,
-không nhận string/number hoặc field thừa. Thiếu xác thực trả 401, sai admin 403,
+`{"is_active": false}` và yêu cầu quyền Admin. Body chỉ nhận boolean `false`.
+Thiếu xác thực trả 401, sai quyền trả 403,
 không tìm thấy nguồn 404, body/UUID không hợp lệ 422, lỗi DB 503 an toàn.
 
-API chỉ đổi `is_active` và `updated_at`, không embedding hay re-index. Gửi lại cùng
-trạng thái không đổi timestamp. Transaction lỗi rollback về trạng thái trước.
+API chỉ đổi `is_active` và `updated_at` của nguồn đang hoạt động. Tạm ngưng không
+tạo embedding hay chỉ mục mới. Gửi lại yêu cầu tạm ngưng giữ timestamp.
+Transaction lỗi rollback về trạng thái trước.
 
 `GET /admin/knowledge-sources?is_active=true|false` lọc cả tổng số lẫn trang kết
 quả; bỏ tham số để xem tất cả. Danh sách và chi tiết có thêm `is_active`.
@@ -28,12 +29,10 @@ tra ranh giới này; không coi đó là kiểm chứng một chế độ reran
 
 Tắt nguồn ảnh hưởng truy vấn/câu hỏi mới. Không sửa câu trả lời, citation hoặc
 message đã lưu; không thu hồi original đã được trích dẫn trong hội thoại thuộc
-người dùng. `GET /source-files/{version_id}` giữ kiểm tra quyền hiện có. Bật lại
-cho phép nguồn tham gia câu hỏi mới mà không cần dựng lại index.
+người dùng. `GET /source-files/{version_id}` giữ kiểm tra quyền hiện có.
 
-File PDF/TXT đang tắt vẫn thay qua API hiện có; URL đang tắt vẫn refresh được.
-Các luồng cập nhật không gán lại trạng thái nên nguồn tiếp tục tắt, cả sau cập
-nhật thành công lẫn khi rollback. Không thêm route metadata/original mới.
+Thay file PDF/TXT giữ nguyên trạng thái của nguồn. Giao diện chỉ có điều khiển
+tạm ngưng trong tab Đang sử dụng, cho từng nguồn hoặc các nguồn được chọn.
 
 ## Migration và phạm vi
 
@@ -42,9 +41,6 @@ nhật thành công lẫn khi rollback. Không thêm route metadata/original m�
 mặc định bật. Giữ nguyên nội dung migration a7 có sẵn và toàn bộ migration cũ.
 Cần triển khai migration trước backend mới theo quy trình của môi trường.
 Lần tách này không chạy migration trên DB thật.
-
-Nhánh chỉ có backend. Admin UI chưa có trên develop và không nằm trong diff;
-không kéo scheduler, metadata filters, rerank hay thay đổi model/embedding.
 
 ## Kiểm thử cô lập
 
@@ -57,10 +53,10 @@ python -m unittest discover -s tests -p test_retrieval.py -v
 ```
 
 Activation tests dùng SQLite và storage tạm; mock embedding, query processing,
-generation và URL fetch. Query retrieval thật được thực thi trong SQLite bằng
+và generation. Query retrieval thật được thực thi trong SQLite bằng
 hàm cosine thay pgvector, với nguồn tắt gần hơn nguồn bật để phát hiện việc lọc
 sai sau LIMIT. Kiểm tra migration backfill/default/downgrade, strict body,
-phân quyền, idempotency, phân trang theo trạng thái, thay PDF/TXT, refresh URL,
+phân quyền, idempotency, từ chối bật lại, phân trang theo trạng thái, thay PDF/TXT,
 rollback, câu hỏi mới và bất biến của answer/citation cũ.
 
 Fixture chỉ thay biểu diễn JSONB/VECTOR cho SQLite; không gọi Gemini, URL thật

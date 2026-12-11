@@ -135,21 +135,18 @@ class SourceMetadataTests(unittest.TestCase):
             self.assertEqual(self.client.get("/admin/knowledge-sources", params={"category": " "}).status_code, 422)
             sessions.assert_not_called()
 
-    def test_replace_refresh_preserve_legacy_metadata_changed_or_unchanged(self):
-        for kind in ("file", "url"):
-            for content in (b"old", b"new"):
-                with self.subTest(kind=kind, content=content):
-                    document = existing_source()
-                    document.source_type = kind
-                    document.source_url = "https://www.vlu.edu.vn/page" if kind == "url" else None
-                    document.category = " legacy category "
-                    document.audience = None
-                    session = Mock()
-                    session.scalar.side_effect = [document, 2, None] if content == b"old" else [document, document]
-                    with patch("rag.source_lifecycle._prepare_chunks", return_value=([TextChunk("new", 0, 3)], (), [[1.0] * 768])):
-                        replace_source(session, document.id, source_type=kind, filename="guide.txt", mime_type="text/plain", content=content, source_url=document.source_url)
-                    self.assertEqual(document.category, " legacy category ")
-                    self.assertIsNone(document.audience)
+    def test_file_replacement_preserves_legacy_metadata(self):
+        for content in (b"old", b"new"):
+            with self.subTest(content=content):
+                document = existing_source()
+                document.category = " legacy category "
+                document.audience = None
+                session = Mock()
+                session.scalar.side_effect = [document, 2, None] if content == b"old" else [document, document]
+                with patch("rag.source_lifecycle._prepare_chunks", return_value=([TextChunk("new", 0, 3)], (), [[1.0] * 768])):
+                    replace_source(session, document.id, filename="guide.txt", mime_type="text/plain", content=content)
+                self.assertEqual(document.category, " legacy category ")
+                self.assertIsNone(document.audience)
 
 
 if __name__ == "__main__":

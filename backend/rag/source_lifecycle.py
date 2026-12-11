@@ -1,4 +1,4 @@
-"""Admin-only source replacement and deletion within database transactions."""
+"""Admin-only file replacement and source deletion within database transactions."""
 
 from __future__ import annotations
 
@@ -54,13 +54,11 @@ def replace_source(
     session: Session,
     source_id: UUID,
     *,
-    source_type: Literal["file", "url"],
     filename: str,
     mime_type: str,
     content: bytes,
-    source_url: str | None = None,
 ) -> ReplacementResult:
-    """Preserve document ID; atomically replace its chunks after preprocessing.
+    """Preserve the file's document ID and atomically replace its chunks.
 
     A short initial transaction avoids embeddings when the stored bytes and
     indexing profiles already match. Embedding runs outside a row lock. A
@@ -77,9 +75,7 @@ def replace_source(
         document = session.scalar(select(Document).where(Document.id == source_id).with_for_update())
         if document is None:
             raise SourceNotFound()
-        if document.source_type != source_type or (
-            source_type == "url" and document.source_url != source_url
-        ):
+        if document.source_type != "file":
             raise SourceTypeMismatch()
         initial_state = (
             document.content_hash,
@@ -91,7 +87,7 @@ def replace_source(
             count = _chunk_count(session, source_id)
             if count:
                 version_added = False
-                if source_type == "file" and session.scalar(
+                if session.scalar(
                     select(Chunk.id)
                     .where(Chunk.document_id == source_id)
                     .where(Chunk.source_file_version_id.is_(None))
@@ -117,8 +113,6 @@ def replace_source(
                 if filename_changed:
                     document.filename = filename
                     document.updated_at = datetime.now(timezone.utc)
-                if source_type == "url":
-                    document.last_checked_at = datetime.now(timezone.utc)
                 result = ReplacementResult(
                     document_id=source_id,
                     filename=filename,
@@ -130,25 +124,18 @@ def replace_source(
 
         # Do not hold a database row lock while extraction or embedding runs.
         session.rollback()
-        if source_type == "file":
-            check_source_file_write()
-        chunks, page_spans, embeddings = _prepare_chunks(
-            content, mime_type, is_url=source_type == "url"
-        )
+        check_source_file_write()
+        chunks, page_spans, embeddings = _prepare_chunks(content, mime_type, is_url=False)
 
         document = session.scalar(select(Document).where(Document.id == source_id).with_for_update())
         if document is None:
             raise SourceNotFound()
-        if document.source_type != source_type or (
-            source_type == "url" and document.source_url != source_url
-        ):
+        if document.source_type != "file":
             raise SourceTypeMismatch()
         if _is_current(document, digest=digest, mime_type=mime_type, profile=profile):
             # Another request finished the same update while we were embedding.
             count = _chunk_count(session, source_id)
             if count:
-                if source_type == "url":
-                    document.last_checked_at = datetime.now(timezone.utc)
                 session.commit()
                 return ReplacementResult(source_id, document.filename, count, "unchanged")
         if (
@@ -159,15 +146,14 @@ def replace_source(
         ) != initial_state:
             raise SourceChanged()
 
-        if source_type == "file":
-            stored_version = create_source_file_version(
-                filename, mime_type, digest, len(content), document_id=source_id,
-            )
-            store_source_file(
-                stored_version.id, mime_type, content, object_key=stored_version.storage_object_key,
-            )
-            stored = True
-            session.add(stored_version)
+        stored_version = create_source_file_version(
+            filename, mime_type, digest, len(content), document_id=source_id,
+        )
+        store_source_file(
+            stored_version.id, mime_type, content, object_key=stored_version.storage_object_key,
+        )
+        stored = True
+        session.add(stored_version)
 
         # The DELETE is executed before INSERTs in the *same* transaction so
         # the (document_id, chunk_index) uniqueness constraint cannot collide.
@@ -178,9 +164,8 @@ def replace_source(
         ]
         for chunk in new_chunks:
             chunk.document_id = source_id
-            if stored_version is not None:
-                chunk.source_file_version_id = stored_version.id
-                chunk.source_file_version = stored_version
+            chunk.source_file_version_id = stored_version.id
+            chunk.source_file_version = stored_version
         session.add_all(new_chunks)
         document.filename = filename
         document.mime_type = mime_type
@@ -188,8 +173,6 @@ def replace_source(
         document.embedding_profile = profile
         document.chunking_profile = current_chunking_profile(mime_type)
         document.updated_at = datetime.now(timezone.utc)
-        if source_type == "url":
-            document.last_checked_at = datetime.now(timezone.utc)
         session.commit()
         return ReplacementResult(source_id, filename, len(new_chunks), "updated")
     except Exception:

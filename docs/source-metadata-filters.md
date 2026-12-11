@@ -18,8 +18,8 @@ metadata operations below are available to API clients.
   404. This operation updates metadata without reindexing content.
 
 New or edited labels use Unicode NFC and collapse whitespace. Case is preserved.
-Replacing a file and refreshing a URL preserve the stored metadata and activation
-state, including legacy labels that have not been normalized.
+File replacement preserves stored metadata and pause state, including
+legacy labels that have not been normalized.
 
 ## List and retrieve sources
 
@@ -59,7 +59,7 @@ equivalent filters replay the same result.
 ## Verification
 
 `test_source_metadata.py` covers validation, admin permissions, upload plumbing,
-list filters, metadata edits, and replacement/refresh preservation.
+list filters, metadata edits, and file replacement.
 `test_metadata_retrieval.py` exercises the HTTP-to-retrieval flow, SQL predicates
 before limits, activation, conversation scope, SSE retries, rollback, and file/URL
 lifecycle behavior using isolated SQLite data, temporary file storage, and mocked
