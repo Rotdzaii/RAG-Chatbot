@@ -7,7 +7,7 @@ from langchain_core.documents import Document
 from langchain_core.runnables.config import RunnableConfig
 from sqlalchemy.orm import Session
 
-from rag.citations import cited_source_indices
+from rag.citations import cited_source_indices, monetary_claims_supported
 from rag.langchain_pipeline import (
     format_documents, grounded_answer_chain, grounded_comparison_chain, no_context_message,
 )
@@ -27,6 +27,32 @@ MIN_CANDIDATES_PER_SEARCH = 10
 _CODE_CRITERION = re.compile(r"^mã(?: số)? ngành\b")
 _MAJOR_CODE = re.compile(r"\bmã(?: số)? ngành\s*[:：]?\s*[0-9]{7}\b")
 _INTAKE_YEAR = re.compile(r"\b(?:nhập học|tuyển sinh)(?:\s+năm)?\s*[:：]?\s*(20[0-9]{2})\b")
+_COHORT = re.compile(r"\bk[0-9]{2,3}\b", re.I)
+_FIELD_PATTERNS = (
+    (re.compile(r"\b(?:tổng số tín chỉ|total credits)\b", re.I),
+     r"(?:tổng(?: số)? tín chỉ|total credits)[ \t]*[:：][ \t]*[0-9]+"),
+    (re.compile(r"\b(?:thời gian đào tạo|thời lượng đào tạo|program duration)\b", re.I),
+     r"(?:thời gian đào tạo|thời lượng đào tạo|program duration)[ \t]*[:：][ \t]*"
+     r"[0-9]+(?:[,.][0-9]+)?[ \t]*(?:năm|years?)"),
+)
+
+
+def _declared_field(criterion: str | None, question: str) -> str | None:
+    if criterion is None:
+        return None
+    cohorts = {match.casefold() for match in _COHORT.findall(f"{question} {criterion}")}
+    # A year or ambiguous cohort needs the normal semantic path unless an
+    # explicit single cohort can be verified on the same excerpt.
+    if len(cohorts) > 1 or re.search(r"\b20[0-9]{2}\b", f"{question} {criterion}"):
+        return None
+    for label, field in _FIELD_PATTERNS:
+        if label.search(criterion):
+            field = rf"(?:^|[\r\n])[ \t]*{field}"
+            if not cohorts:
+                return field
+            cohort = rf"(?:^|[\r\n])[ \t]*(?:khóa|khoá|cohort)[ \t]*[:：][ \t]*{next(iter(cohorts))}[ \t]*(?=$|[\r\n])"
+            return rf"(?:{cohort}(?:[^\r\n]|[\r\n])*{field}|{field}(?:[^\r\n]|[\r\n])*{cohort})"
+    return None
 
 
 def _search_query(name: str, question: str, criterion: str | None) -> str:
@@ -65,7 +91,7 @@ def _eligible_passages(hits: list[Document], criterion: str | None, question: st
 
 
 def _checked_cell(
-    answer: str, resolution: Resolution, allowed: set[int], last: int, missing: str,
+    answer: str, resolution: Resolution, allowed: set[int], sources: dict[int, str], last: int, missing: str,
 ) -> tuple[str, Resolution]:
     if resolution.outcome == Outcome.INSUFFICIENT:
         return missing, resolution
@@ -74,6 +100,8 @@ def _checked_cell(
         raise ValueError("Generated answer references a citation outside its major or criterion")
     if not cited:
         return missing, Resolution(Outcome.ERROR, ("unverified_answer",))
+    if not monetary_claims_supported(answer, {index: sources[index] for index in cited}):
+        return missing, Resolution(Outcome.INSUFFICIENT, ("unverified_answer",))
     return answer.strip(), resolution
 
 
@@ -151,16 +179,15 @@ def answer_by_major(
         budget = quota + int(index < extra)
         candidate_limit = max(MIN_CANDIDATES_PER_SEARCH, budget)
         name = entry.name if entry else part.major
-        retriever = None
-        if entry:
-            retriever = SQLAlchemyVectorRetriever(
-                session=session, filters=filters, top_k=candidate_limit,
-                subject_headers=tuple(entry.header_ids),
-            )
         ranked = []
         observations = []
         search_question = part.search_question or part.question
         for criterion in criteria or (None,):
+            retriever = SQLAlchemyVectorRetriever(
+                session=session, filters=filters, top_k=candidate_limit,
+                subject_headers=tuple(entry.header_ids),
+                declared_field_pattern=_declared_field(criterion, f"{part.question} {search_question}"),
+            ) if entry else None
             query = _search_query(name, search_question, criterion)
             with observe_search(diagnostics, name, criterion, part.question, query,
                                 candidate_limit=candidate_limit, context_budget=budget) as observation:
@@ -213,8 +240,12 @@ def answer_by_major(
                     raise ValueError("Comparison response does not match requested criteria")
             else:
                 replies = [generation.invoke(prompt, config=config)]
+            sources = {index: doc.page_content[:MAX_CHUNK_CHARACTERS]
+                       for index, doc in enumerate(evidence.documents, first)}
             for i, reply in zip(covered, replies):
-                cells[i] = _checked_cell(reply.answer, reply.resolution, evidence.allowed[i], len(documents), missing)
+                cells[i] = _checked_cell(
+                    reply.answer, reply.resolution, evidence.allowed[i], sources, len(documents), missing,
+                )
             first += len(evidence.documents)
         texts, resolutions = zip(*cells)
         outcomes.extend(resolutions)

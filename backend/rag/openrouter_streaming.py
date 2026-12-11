@@ -107,7 +107,7 @@ def structured_output(model, schema, *, public=False, answer_filter=None):
                 finished |= choice.get("finish_reason") == "stop"
                 if public and delta and monotonic() - last_update >= 0.08:
                     fragment = public_answer(raw)
-                    if fragment:
+                    if fragment or last_update:
                         live_draft().answer(fragment)
                         last_update = monotonic()
         if not finished:

@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 
 from rag.citations import cited_source_indices, strip_unverified_citation_locations
 from rag.embeddings import uses_ollama_embeddings, uses_openrouter_embeddings
-from rag.external_answers import WEB_INSUFFICIENT, WEB_UNAVAILABLE, GroundedResult, WebAnswer, general_answer, web_answer
+from rag.external_answers import (
+    WEB_DISABLED, WEB_INSUFFICIENT, WEB_UNAVAILABLE, GroundedResult, WebAnswer, general_answer, web_answer,
+)
 from rag.langchain_pipeline import build_rag_pipeline, no_context_message
 from rag.major_answers import answer_by_major
 from rag.major_catalog import MajorCatalog, major_key, read_major_catalog
@@ -275,7 +277,7 @@ def _answer_routed(
             ):
                 search_question = None
             if not web_search_enabled:
-                answer = WEB_UNAVAILABLE
+                answer = WEB_DISABLED
                 resolution = Resolution(Outcome.UNAVAILABLE, ("search_disabled",))
             elif part.clarification or search_question is None:
                 answer = part.clarification if search_question is not None else _EXTERNAL_CLARIFICATION
