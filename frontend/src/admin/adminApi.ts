@@ -125,10 +125,6 @@ export async function replaceSourceFile(token: string, id: string, file: File): 
   return (await authorizedRequest(`/admin/knowledge-sources/${encodeURIComponent(id)}/file`, token, { method: 'PUT', body })).json()
 }
 
-export async function refreshSourceURL(token: string, id: string): Promise<SourceMutation> {
-  return (await authorizedRequest(`/admin/knowledge-sources/${encodeURIComponent(id)}/refresh`, token, { method: 'POST' })).json()
-}
-
 export async function deleteSource(token: string, id: string) {
   await authorizedRequest(`/admin/knowledge-sources/${encodeURIComponent(id)}`, token, { method: 'DELETE' })
 }
@@ -168,8 +164,8 @@ export function adminError(error: unknown): string {
   return 'Thao tác chưa hoàn tất. Hãy thử lại sau.'
 }
 
-export async function patchSourceStatus(token: string, id: string, is_active: boolean) {
+export async function pauseSource(token: string, id: string) {
   return (await authorizedRequest(`/admin/knowledge-sources/${encodeURIComponent(id)}/status`, token, {
-    method: 'PATCH', body: JSON.stringify({ is_active }),
+    method: 'PATCH', body: JSON.stringify({ is_active: false }),
   })).json()
 }

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from fastapi.responses import Response
 from google.genai.errors import APIError
 from langchain_google_genai._common import GoogleGenerativeAIError
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -97,7 +97,7 @@ def _mutation_error(error: Exception) -> HTTPException:
     if isinstance(error, SourceNotFound):
         return HTTPException(status_code=404, detail="Knowledge source not found")
     if isinstance(error, SourceTypeMismatch):
-        return HTTPException(status_code=409, detail="Source type or URL has changed")
+        return HTTPException(status_code=409, detail="Source is not a file")
     if isinstance(error, SourceChanged):
         return HTTPException(status_code=409, detail="Source changed during re-index; retry")
     if isinstance(error, ValueError):
@@ -170,49 +170,6 @@ def upload_url_source(request: URLSourceRequest) -> dict[str, str | int]:
         session.close()
 
 
-@router.post("/knowledge-sources/{source_id}/refresh", response_model=SourceMutationResponse)
-def refresh_url_source(source_id: UUID) -> SourceMutationResponse:
-    # Check existence/type before fetching. replace_source checks again under
-    # a row lock to handle concurrent deletion or changes.
-    session = SessionLocal()
-    try:
-        source = session.scalar(select(Document).where(Document.id == source_id))
-        if source is None:
-            raise HTTPException(status_code=404, detail="Knowledge source not found")
-        if source.source_type != "url" or not source.source_url:
-            raise HTTPException(status_code=409, detail="Source is not a URL")
-        url = source.source_url
-    except SQLAlchemyError as error:
-        raise HTTPException(status_code=503, detail="Database unavailable") from error
-    finally:
-        session.close()
-
-    try:
-        fetched = fetch_source(url)
-    except SourceURLValidationError as error:
-        raise HTTPException(status_code=409, detail="Stored source URL is invalid") from error
-    except UnsupportedSourceType as error:
-        raise HTTPException(status_code=415, detail=str(error)) from error
-    except SourceTooLarge as error:
-        raise HTTPException(status_code=413, detail=str(error)) from error
-    except SourceFetchError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from error
-
-    session = SessionLocal()
-    try:
-        result = replace_source(
-            session, source_id, source_type="url", filename=fetched.filename,
-            mime_type=fetched.mime_type, content=fetched.content,
-            source_url=fetched.url,
-        )
-        return _replacement_response(result)
-    except (SourceNotFound, SourceTypeMismatch, SourceChanged, ValueError,
-            SQLAlchemyError, APIError, GoogleGenerativeAIError, RuntimeError) as error:
-        raise _mutation_error(error) from error
-    finally:
-        session.close()
-
-
 @router.get("/knowledge-sources/{source_id}/file", response_class=Response)
 def download_file_source(source_id: UUID) -> Response:
     session = SessionLocal()
@@ -258,7 +215,7 @@ def replace_file_source(
     session = SessionLocal()
     try:
         result = replace_source(
-            session, source_id, source_type="file", filename=file.filename,
+            session, source_id, filename=file.filename,
             mime_type=file.content_type, content=content,
         )
         return _replacement_response(result)
@@ -335,7 +292,14 @@ def get_knowledge_source_detail(source_id: UUID) -> KnowledgeSourceItem:
 
 class SourceStatusPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    is_active: StrictBool
+    is_active: Literal[False]
+
+    @field_validator("is_active", mode="before")
+    @classmethod
+    def validate_pause(cls, value: object) -> Literal[False]:
+        if value is not False:
+            raise ValueError("Only pausing a source is supported (is_active must be false)")
+        return False
 
 
 class SourceStatusResponse(BaseModel):
@@ -351,8 +315,8 @@ def patch_source_status(source_id: UUID, request: SourceStatusPatch) -> SourceSt
         source = session.scalar(select(Document).where(Document.id == source_id).with_for_update())
         if source is None:
             raise HTTPException(status_code=404, detail="Knowledge source not found")
-        if source.is_active != request.is_active:
-            source.is_active = request.is_active
+        if source.is_active:
+            source.is_active = False
             source.updated_at = datetime.now(timezone.utc)
         response = SourceStatusResponse(id=source.id, is_active=source.is_active, updated_at=source.updated_at)
         session.commit()

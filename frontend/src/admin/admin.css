@@ -312,8 +312,6 @@
   .admin-source-name-cell { gap: 9px; }
   .admin-source-column-name { display: none; }
   .admin-source-select-page { display: inline; }
-  .admin-source-row:has(.admin-source-status-button) .admin-source-name-cell,
-  .admin-source-row:has(.admin-source-status-button) .admin-source-row-actions { grid-column: 2 / -1; }
   .admin-source-date { display: none; }
   .admin-register__toolbar { padding-block: 13px; gap: 7px; }
   .admin-register__toolbar > .admin-more-button { margin-inline-start: auto; }

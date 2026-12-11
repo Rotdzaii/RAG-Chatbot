@@ -1,7 +1,6 @@
 """Activation over real isolated transactions and retrieval SQL, with fake vectors."""
 import json
 import math
-from hashlib import sha256
 from pathlib import Path
 import runpy
 import sys
@@ -34,7 +33,6 @@ from rag.ingestion import ingest_document  # noqa: E402
 from rag.models import Chunk, Document, Message, SourceFileVersion  # noqa: E402
 from rag.query_contract import QueryProcessingResult  # noqa: E402
 from rag.retrieval import retrieve_candidates, retrieve_chunks  # noqa: E402
-from rag.url_sources import FetchedSource, SourceFetchError  # noqa: E402
 from test_extraction import create_two_page_pdf  # noqa: E402
 import test_source_file_versions_integration as sqlite_fixture  # noqa: E402
 
@@ -119,18 +117,18 @@ class SourceActivationTests(unittest.TestCase):
                 migration["downgrade"]()
             self.assertEqual(connection.exec_driver_sql("SELECT id FROM documents ORDER BY id").scalars().all(), [1, 2])
 
-    def test_status_is_admin_only_strict_idempotent_and_does_not_reindex(self):
+    def test_pause_is_admin_only_strict_idempotent_and_does_not_reindex(self):
         source_id = self.seed()
         self.embed.reset_mock()
         first = self.status(source_id, False)
         self.assertEqual(first.status_code, 200, first.text)
         second = self.status(source_id, False)
         self.assertEqual(first.json()["updated_at"].rstrip("Z"), second.json()["updated_at"].rstrip("Z"))
-        for invalid in ("false", 0, None):
+        for invalid in (True, "false", 0, None):
             self.assertEqual(self.status(source_id, invalid).status_code, 422)
         self.assertEqual(self.client.patch(f"/admin/knowledge-sources/{source_id}/status", json={"is_active": False, "filename": "ignored"}).status_code, 422)
         self.assertEqual(self.status(uuid4(), False).status_code, 404)
-        self.assertEqual(self.status(source_id, True).json()["is_active"], True)
+        self.assertFalse(self.client.get(f"/admin/knowledge-sources/{source_id}").json()["is_active"])
         self.embed.assert_not_called()
         self.as_user(uuid4())
         self.assertEqual(self.status(source_id, False).status_code, 403)
@@ -171,11 +169,11 @@ class SourceActivationTests(unittest.TestCase):
             candidates = retrieve_candidates(session, "Question", top_k=20)
         scorer = Mock(side_effect=lambda rows: list(reversed(rows)))
         self.assertEqual([row.document_id for row in scorer(candidates)], [enabled])
-        self.status(disabled, True)
+        self.assertEqual(self.status(disabled, True).status_code, 422)
         with self.sessions() as session:
-            self.assertEqual(retrieve_chunks(session, "Question", top_k=1)[0].document_id, disabled)
+            self.assertEqual(retrieve_chunks(session, "Question", top_k=1)[0].document_id, enabled)
 
-    def test_disabled_file_replacement_and_url_refresh_keep_disabled_state(self):
+    def test_paused_file_replacement_keeps_paused_state(self):
         for mime, name, content in (
             ("text/plain", "new.txt", b"replacement text"),
             ("application/pdf", "new.pdf", create_two_page_pdf("New page", "Last page")),
@@ -188,19 +186,8 @@ class SourceActivationTests(unittest.TestCase):
             with self.sessions() as session:
                 version = session.scalar(select(SourceFileVersion).where(SourceFileVersion.document_id == source_id).order_by(SourceFileVersion.created_at.desc()))
             self.assertEqual(self.client.get(f"/source-files/{version.id}").content, content)
-        source_id = self.seed("url")
-        self.status(source_id, False)
-        with patch("rag.admin_router.fetch_source", side_effect=SourceFetchError("offline")):
-            self.assertEqual(self.client.post(f"/admin/knowledge-sources/{source_id}/refresh").status_code, 502)
-        with self.sessions() as session:
-            self.assertEqual(session.get(Document, source_id).content_hash, sha256(b"old document").hexdigest())
-        fetched = FetchedSource("https://www.vlu.edu.vn/isolated-activation", "updated.txt", "text/plain", b"new URL bytes")
-        with patch("rag.admin_router.fetch_source", return_value=fetched):
-            response = self.client.post(f"/admin/knowledge-sources/{source_id}/refresh")
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertFalse(self.client.get(f"/admin/knowledge-sources/{source_id}").json()["is_active"])
 
-    def test_toggle_preserves_saved_answers_citations_and_original_access(self):
+    def test_pause_preserves_saved_answers_citations_and_original_access(self):
         source_id = self.seed()
         owner = uuid4()
         self.as_user(owner)
@@ -217,12 +204,12 @@ class SourceActivationTests(unittest.TestCase):
         self.assertEqual(paused.json()["sources"], [])
         self.assertEqual(self.client.get(f"/source-files/{version_id}").content, b"old document")
         self.as_user(self.admin)
-        self.status(source_id, True)
+        self.assertEqual(self.status(source_id, True).status_code, 422)
         self.as_user(owner)
-        resumed = self.client.post("/questions", json={"question": "Question"})
-        self.assertEqual(resumed.status_code, 200, resumed.text)
-        self.assertEqual(resumed.json()["sources"][0]["document_id"], str(source_id))
-        self.assertEqual(self.model.call_count, 2)
+        still_paused = self.client.post("/questions", json={"question": "Question"})
+        self.assertEqual(still_paused.status_code, 200, still_paused.text)
+        self.assertEqual(still_paused.json()["sources"], [])
+        self.assertEqual(self.model.call_count, 1)
         with self.sessions() as session:
             self.assertEqual([(session.get(Message, id).id, session.get(Message, id).content, session.get(Message, id).citations) for id, _, _ in saved], saved)
 

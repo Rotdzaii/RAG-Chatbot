@@ -41,9 +41,9 @@ def _live_adapter():
             with SessionLocal() as session:
                 if fail_embedding:
                     with patch("rag.ingestion.embed_documents", side_effect=SyntheticEmbeddingFailure()):
-                        return replace_source(session, source_id, source_type="file",
+                        return replace_source(session, source_id,
                                               filename=filename, mime_type="text/plain", content=content)
-                return replace_source(session, source_id, source_type="file",
+                return replace_source(session, source_id,
                                       filename=filename, mime_type="text/plain", content=content)
 
         def inspect(self, source_id: UUID) -> IndexedSource | None:

@@ -4,12 +4,10 @@ The Admin notification page, notification read/list APIs, URL change checker and
 `scripts/check_url_source_changes.py` have been removed. No remaining runtime
 caller uses the checker. This branch adds no scheduler or replacement polling.
 
-Admin still imports URLs with `POST /admin/knowledge-sources/url` and explicitly
-refreshes a stored URL with `POST /admin/knowledge-sources/{source_id}/refresh`.
-The UI keeps **Add source** and **Update URL**, including `updated`/`unchanged`
-results, validation and error handling. Metadata and activation state survive
-manual refresh. Existing `/admin/notifications` bookmarks redirect to the source
-catalog and continue through its usual admin access check.
+Admin imports URLs with `POST /admin/knowledge-sources/url`, opens the original
+page from the catalog, and can pause or delete a registered source. The former URL
+refresh route returns HTTP 404. Existing `/admin/notifications` bookmarks redirect
+to the protected source catalog.
 
 ## Existing databases and migration history
 
@@ -21,7 +19,8 @@ The legacy `SourceChangeNotification` mapping and document relationship remain t
 match the existing table and preserve normal cascade behavior when deleting a
 source. They do not expose a notification API or create new notifications. Keeping
 them also prevents Alembic autogenerate from proposing an accidental table drop.
-`content_hash` and `last_checked_at` remain in use by ingestion and manual refresh.
+`content_hash` records the ingested content. The catalog retains
+`last_checked_at` for historical URL metadata.
 
 The exported HTML under `docs/ui-reference/` is a historical layout reference,
 not an Admin route; its old notification mockup is retained as an original asset.
@@ -29,11 +28,11 @@ not an Admin route; its old notification mockup is retained as an original asset
 ## Isolated verification
 
 `backend/tests/test_url_notifications_retirement.py` checks that the removed APIs
-return 404, new URL import/manual refresh still work with fake URL bytes, failed
-refresh preserves the indexed corpus, legacy rows remain intact, and the original
+return 404, URL intake indexes fixture bytes, a pause preserves the indexed
+corpus, legacy rows remain intact, and the original
 migration chain and table constraints remain valid. Database operations use
 SQLite in temporary storage, never a configured real database.
 
 Frontend browser tests mock Auth and API requests, verify that desktop/mobile
 navigation has no notification entry and old bookmarks open the source catalog,
-and retain URL import/update, permissions, chat, history and citation coverage.
+and retain URL intake, pause, permissions, chat, history and citation coverage.

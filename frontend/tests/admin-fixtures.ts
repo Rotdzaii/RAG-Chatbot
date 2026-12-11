@@ -28,7 +28,6 @@ async function fixture(page: Page, options: { auth?: boolean; denied?: number; e
     { ...urlSource, id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', filename: 'Thông tin tuyển sinh 2025', is_active: false },
   )
   if (options.many) for (let index = 0; index < 48; index++) sources.push({ ...structuredClone(file), id: `90000000-0000-4000-8000-${String(index).padStart(12, '0')}`, filename: `Tài liệu kiểm thử ${index}.pdf` })
-  let refreshStatus: 'updated' | 'unchanged' = 'unchanged'
   let mutationError = 0
   const statusErrors = new Map<string, number>()
   let listError = 0
@@ -122,15 +121,12 @@ async function fixture(page: Page, options: { auth?: boolean; denied?: number; e
     }
     if (url.pathname.endsWith('/status')) {
       expect(request.method()).toBe('PATCH')
+      expect(request.postDataJSON()).toEqual({ is_active: false })
       const source = sources.find(item => url.pathname.includes(item.id))!
       const error = statusErrors.get(source.filename)
       if (error) { await route.fulfill({ status: error, json: { detail: 'private raw provider error' } }); return }
-      source.is_active = request.postDataJSON().is_active
+      source.is_active = false
       await route.fulfill({ json: { id: source.id, is_active: source.is_active, updated_at: source.updated_at } }); return
-    }
-    if (url.pathname.endsWith('/refresh')) {
-      expect(request.method()).toBe('POST')
-      await route.fulfill({ json: { document_id: urlSource.id, filename: urlSource.filename, chunk_count: 26, status: refreshStatus } }); return
     }
     if (request.method() === 'GET' && /^\/admin\/knowledge-sources\/[^/]+$/.test(url.pathname)) {
       const source = sources.find(item => url.pathname.endsWith(item.id))
@@ -153,7 +149,6 @@ async function fixture(page: Page, options: { auth?: boolean; denied?: number; e
     failMutations: (status: number) => { mutationError = status },
     failStatus: (filename: string, status: number) => { statusErrors.set(filename, status) },
     failLists: (status: number) => { listError = status },
-    refreshStatus: (status: 'updated' | 'unchanged') => { refreshStatus = status },
     hold: (promise?: Promise<void>) => { holdMutation = promise },
     holdLists: (promise?: Promise<void>) => { holdList = promise },
     holdPermission: (promise?: Promise<void>) => { holdPermission = promise },

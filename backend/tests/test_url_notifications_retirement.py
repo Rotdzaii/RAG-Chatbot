@@ -1,4 +1,4 @@
-"""Retire notifications while preserving manual URL ingestion and deployed schema."""
+"""Retire URL mutations while preserving ingestion and deployed notification schema."""
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
@@ -11,7 +11,7 @@ from sqlalchemy import func, inspect, select
 import test_source_activation as activation_fixture
 from main import app
 from rag.models import Chunk, Document, SourceChangeNotification
-from rag.url_sources import FetchedSource, SourceFetchError
+from rag.url_sources import FetchedSource
 
 
 class URLNotificationRetirementTests(unittest.TestCase):
@@ -36,7 +36,6 @@ class URLNotificationRetirementTests(unittest.TestCase):
     def save_legacy_notification(self, source_id):
         with self.sessions() as session:
             document = session.get(Document, source_id)
-            document.is_active = False
             legacy = SourceChangeNotification(
                 document_id=source_id, baseline_hash=document.content_hash,
                 observed_hash=sha256(b"historical observation").hexdigest(),
@@ -54,37 +53,29 @@ class URLNotificationRetirementTests(unittest.TestCase):
             self.assertEqual(self.client.post(f"/admin/source-change-notifications/{uuid4()}/read").status_code, 404)
             sessions.assert_not_called()
 
-    def test_url_import_and_manual_refresh_preserve_metadata_activation_and_legacy_rows(self):
+    def test_url_import_and_pause_preserve_metadata_index_and_legacy_rows(self):
         source_id = self.upload()
         legacy_id = self.save_legacy_notification(source_id)
         self.fixture.embed.reset_mock()
-        for content, expected in ((b"changed fixture", "updated"), (b"changed fixture", "unchanged")):
-            with patch("rag.admin_router.fetch_source", return_value=FetchedSource(
-                self.url, "fixture.txt", "text/plain", content,
-            )) as fetch:
-                response = self.client.post(f"/admin/knowledge-sources/{source_id}/refresh")
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()["status"], expected)
-            self.assertEqual(response.json()["document_id"], str(source_id))
-            fetch.assert_called_once_with(self.url)
-            with self.sessions() as session:
-                source = session.get(Document, source_id)
-                self.assertEqual((source.category, source.audience, source.is_active), ("policy", "staff", False))
-                self.assertEqual(source.content_hash, sha256(content).hexdigest())
-                self.assertIsNotNone(source.last_checked_at)
-                self.assertEqual(session.scalar(select(Chunk.content).where(Chunk.document_id == source_id)), "changed fixture")
-                legacy = session.get(SourceChangeNotification, legacy_id)
-                self.assertEqual(legacy.baseline_hash, sha256(b"original fixture").hexdigest())
-                self.assertEqual(legacy.observed_hash, sha256(b"historical observation").hexdigest())
-                self.assertIsNone(legacy.read_at)
-                self.assertEqual(session.scalar(select(func.count(SourceChangeNotification.id))), 1)
-        self.fixture.embed.assert_called_once()
+        self.assertEqual(self.fixture.status(source_id, False).status_code, 200)
+        self.assertEqual(self.fixture.status(source_id, True).status_code, 422)
+        with self.sessions() as session:
+            source = session.get(Document, source_id)
+            self.assertEqual((source.category, source.audience, source.is_active), ("policy", "staff", False))
+            self.assertEqual(source.content_hash, sha256(b"original fixture").hexdigest())
+            self.assertEqual(session.scalar(select(Chunk.content).where(Chunk.document_id == source_id)), "original fixture")
+            legacy = session.get(SourceChangeNotification, legacy_id)
+            self.assertEqual(legacy.baseline_hash, sha256(b"original fixture").hexdigest())
+            self.assertEqual(legacy.observed_hash, sha256(b"historical observation").hexdigest())
+            self.assertIsNone(legacy.read_at)
+            self.assertEqual(session.scalar(select(func.count(SourceChangeNotification.id))), 1)
+        self.fixture.embed.assert_not_called()
         # The legacy relationship still performs its normal cleanup on source deletion.
         self.assertEqual(self.client.delete(f"/admin/knowledge-sources/{source_id}").status_code, 204)
         with self.sessions() as session:
             self.assertIsNone(session.get(SourceChangeNotification, legacy_id))
 
-    def test_failed_refresh_preserves_corpus_and_historical_notifications(self):
+    def test_retired_url_refresh_does_not_fetch_or_modify_the_index(self):
         source_id = self.upload()
         legacy_id = self.save_legacy_notification(source_id)
         with self.sessions() as session:
@@ -92,9 +83,15 @@ class URLNotificationRetirementTests(unittest.TestCase):
             before = (previous.content_hash, previous.updated_at, previous.last_checked_at)
             chunk_ids = session.scalars(select(Chunk.id).where(Chunk.document_id == source_id)).all()
         self.fixture.embed.reset_mock()
-        with patch("rag.admin_router.fetch_source", side_effect=SourceFetchError("Source is unavailable")):
+        self.assertNotIn("/admin/knowledge-sources/{source_id}/refresh", app.openapi()["paths"])
+        with (
+            patch("rag.admin_router.fetch_source") as fetch,
+            patch("rag.admin_router.SessionLocal") as sessions,
+        ):
             response = self.client.post(f"/admin/knowledge-sources/{source_id}/refresh")
-        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.status_code, 404)
+        fetch.assert_not_called()
+        sessions.assert_not_called()
         self.fixture.embed.assert_not_called()
         with self.sessions() as session:
             current = session.get(Document, source_id)
@@ -102,11 +99,10 @@ class URLNotificationRetirementTests(unittest.TestCase):
             self.assertEqual(session.scalars(select(Chunk.id).where(Chunk.document_id == source_id)).all(), chunk_ids)
             self.assertIsNotNone(session.get(SourceChangeNotification, legacy_id))
 
-    def test_url_mutations_still_require_admin_before_fetch_or_database_access(self):
+    def test_url_intake_still_requires_admin_before_fetch_or_database_access(self):
         self.fixture.as_user(uuid4())
         with patch("rag.admin_router.fetch_source") as fetch, patch("rag.admin_router.SessionLocal") as sessions:
             self.assertEqual(self.client.post("/admin/knowledge-sources/url", json={"url": self.url}).status_code, 403)
-            self.assertEqual(self.client.post(f"/admin/knowledge-sources/{uuid4()}/refresh").status_code, 403)
             fetch.assert_not_called()
             sessions.assert_not_called()
 
