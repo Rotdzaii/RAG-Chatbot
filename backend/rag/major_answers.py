@@ -31,13 +31,19 @@ _COHORT = re.compile(r"\bk[0-9]{2,3}\b", re.I)
 _FIELD_START = r"(?:^|[\r\n]|[.;][ \t]+)[ \t]*"
 _FIELD_END = r"(?=[ \t]*(?:[;\r\n]|[.](?![0-9])|$))"
 _COHORT_LABEL = r"(?:khóa|khoá|cohort)[ \t]*[:：][ \t]*"
+_CREDIT_LABEL = r"(?:tổng(?: số)? tín chỉ|total (?:number of )?credits)"
+_UNDISCLOSED_CREDITS = (
+    rf"{_FIELD_START}(?:tài liệu(?: này)? (?:không|chưa) (?:công bố|nêu|ghi) {_CREDIT_LABEL}"
+    rf"|(?:the |this )?document does not (?:publish|state|list) (?:the )?{_CREDIT_LABEL}){_FIELD_END}"
+)
 _FIELD_PATTERNS = (
-    (re.compile(r"\b(?:tổng số tín chỉ|total credits)\b", re.I),
-     rf"{_FIELD_START}(?:tổng(?: số)? tín chỉ|total credits)[ \t]*[:：][ \t]*"
-     rf"([0-9]+)(?:[ \t]*(?:tín chỉ|credits?))?{_FIELD_END}", ("tín chỉ", "credits", "単位")),
+    (re.compile(rf"\b{_CREDIT_LABEL}\b", re.I),
+     rf"{_FIELD_START}{_CREDIT_LABEL}[ \t]*[:：][ \t]*"
+     rf"([0-9]+)(?:[ \t]*(?:tín chỉ|credits?))?{_FIELD_END}",
+     _UNDISCLOSED_CREDITS, ("tín chỉ", "credits", "単位")),
     (re.compile(r"\b(?:thời gian đào tạo|thời lượng đào tạo|program duration)\b", re.I),
      rf"{_FIELD_START}(?:thời gian đào tạo|thời lượng đào tạo|program duration)[ \t]*[:：][ \t]*"
-     rf"([0-9]+(?:[,.][0-9]+)?)[ \t]*(?:năm|years?){_FIELD_END}", ("năm", "years", "年")),
+     rf"([0-9]+(?:[,.][0-9]+)?)[ \t]*(?:năm|years?){_FIELD_END}", None, ("năm", "years", "年")),
 )
 _DECLARED_COHORT = re.compile(
     rf"{_FIELD_START}{_COHORT_LABEL}(k[0-9]{{2,3}})\b", re.I,
@@ -48,6 +54,7 @@ _DECLARED_COHORT = re.compile(
 class _DeclaredField:
     search_pattern: str
     value_pattern: re.Pattern
+    undisclosed_pattern: re.Pattern | None
     units: tuple[str, str, str]
     cohort: str | None
 
@@ -60,14 +67,16 @@ def _declared_field(criterion: str | None, question: str) -> _DeclaredField | No
     if len(cohorts) > 1 or re.search(r"\b20[0-9]{2}\b", scope):
         return None
     cohort = next(iter(cohorts), None)
-    for label, field, units in _FIELD_PATTERNS:
+    for label, field, undisclosed, units in _FIELD_PATTERNS:
         if label.search(criterion):
-            pattern = field
+            pattern = rf"(?:{field}|{undisclosed})" if undisclosed else field
             if cohort:
                 header = rf"{_FIELD_START}{_COHORT_LABEL}{cohort}\b"
                 between = r"(?:[^\r\n]|[\r\n])*"
-                pattern = rf"(?:{header}{between}{field}|{field}{between}{header})"
-            return _DeclaredField(pattern, re.compile(field, re.I), units, cohort)
+                pattern = rf"(?:{header}{between}{pattern}|{pattern}{between}{header})"
+            return _DeclaredField(
+                pattern, re.compile(field, re.I), re.compile(undisclosed, re.I) if undisclosed else None, units, cohort,
+            )
     return None
 
 
@@ -77,6 +86,7 @@ def _declared_cell(
     if field is None:
         return None
     values = {}
+    undisclosed_index = None
     for index in sorted(allowed):
         source = sources[index]
         found_cohorts = {value.casefold() for value in _DECLARED_COHORT.findall(source)}
@@ -84,6 +94,14 @@ def _declared_cell(
             continue
         for match in field.value_pattern.finditer(source):
             values.setdefault(match[1].replace(",", "."), index)
+        if undisclosed_index is None and field.undisclosed_pattern and field.undisclosed_pattern.search(source):
+            undisclosed_index = index
+    if not values and undisclosed_index is not None:
+        text = {
+            "en": "The cited document does not publish the total credits",
+            "ja": "引用資料には総単位数の記載がありません",
+        }.get(language, "Tài liệu trích dẫn không công bố tổng số tín chỉ")
+        return f"{text} [{undisclosed_index}].", Resolution(Outcome.INSUFFICIENT, ("missing_evidence",))
     if len(values) != 1:
         return None
     value, index = next(iter(values.items()))
