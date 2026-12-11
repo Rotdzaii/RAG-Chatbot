@@ -16,10 +16,12 @@ from rag.openrouter_streaming import cancellable, provider_events, structured_ou
 from rag.question_drafts import live_draft
 from rag.progress import notify
 from rag.provider_errors import MODEL_CALL_ERRORS, log_provider_failure
+from rag.weather_evidence import conflicting_forecast
 from rag.question_outcomes import Outcome, Resolution, mark_executed
 
 
 GENERAL_UNAVAILABLE = "Hiện chưa thể trả lời phần kiến thức chung. Bạn có thể thử lại sau."
+WEB_DISABLED = "Tìm kiếm web đang tắt cho cuộc trò chuyện này. Hãy bật Mở rộng tìm kiếm để tra cứu."
 WEB_UNAVAILABLE = "Hiện chưa thể xác minh thông tin cập nhật từ web. Bạn có thể thử lại sau."
 WEB_INSUFFICIENT = "Chưa tìm được nguồn web đủ căn cứ để trả lời câu hỏi này."
 _WEB_INSTRUCTION = (
@@ -29,6 +31,9 @@ _WEB_INSTRUCTION = (
     "Answer in plain text and leave source URLs to the citation annotations. "
     "For time-sensitive requests, verify the date, location and requested time range. "
     "If sources cover only part of the request, cite the supported part and say what is missing. "
+    "When asked for current weather, report current conditions only unless a forecast is requested. "
+    "For a forecast, report one high and one low per place and date. If cited forecasts disagree, "
+    "say the value could not be verified and omit the disputed temperature. "
     "Do not infer hourly conditions from a daily summary or extrapolate missing hours. "
     "If the sources cannot support an answer, output exactly NO_EVIDENCE."
 )
@@ -135,7 +140,7 @@ def _assistant_text_blocks(item):
                 yield index, block
 
 
-async def _stream_web_result(params, draft):
+async def _stream_web_result(params, draft, question):
     text = ""
     annotations = {}
 
@@ -149,7 +154,7 @@ async def _stream_web_result(params, draft):
         kind = event.get("type")
         if kind == "response.output_text.delta":
             text += event["delta"]
-            draft.answer(text)
+            draft.answer("" if conflicting_forecast(question, text) else text)
         elif kind == "response.output_text.annotation.added":
             record_citation(event.get("output_index"), event.get("content_index"), event["annotation"])
         elif kind == "response.output_item.done":
@@ -190,7 +195,7 @@ def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnsw
         }
         streamed_annotations = {}
         if draft := live_draft():
-            payload, streamed_annotations = cancellable(lambda: _stream_web_result(params, draft))
+            payload, streamed_annotations = cancellable(lambda: _stream_web_result(params, draft, question))
         else:
             response = httpx.post(
                 f"{OPENROUTER_API_BASE}/responses",
@@ -237,4 +242,6 @@ def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnsw
         return None, Resolution(Outcome.INSUFFICIENT, (
             "web_citations_filtered" if has_url_citations else "web_citations_missing",
         ))
+    if conflicting_forecast(question, answer):
+        return None, Resolution(Outcome.INSUFFICIENT, ("conflicting_web_evidence",))
     return WebAnswer(text=answer, sources=list(sources.values())), Resolution(Outcome.ANSWERED)

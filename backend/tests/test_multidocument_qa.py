@@ -533,6 +533,50 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertNotIn("15 triệu", result["answer"])
         self.assertEqual(result["sources"], [])
 
+    def test_valid_marker_cannot_support_undocumented_tuition(self):
+        self.seed("Ngành: Kiến trúc\nMã ngành: 7580101\nHọc phần: Đồ án.")
+        self.plan(["Kiến trúc"])
+        self.db.model.return_value = GroundedModelStub(lambda _: "Học phí là 987 triệu đồng [1].")
+        result = self.ask("Học phí ngành Kiến trúc?")
+        self.assertIn("Chưa đủ thông tin", result["answer"])
+        self.assertNotIn("987", result["answer"])
+        self.assertEqual(result["sources"], [])
+        self.plan([])
+        generic = self.ask("Học phí trong tài liệu là bao nhiêu?")
+        self.assertNotIn("987", generic["answer"])
+        self.assertEqual(generic["sources"], [])
+
+    def test_explicit_duration_survives_distance_cutoff_for_the_correct_cohort(self):
+        names = ["Marketing", "Kỹ thuật phần mềm"]
+        sheets = [
+            self.seed("Ngành: Marketing\nKhóa: K80\nTổng số tín chỉ: 126 tín chỉ.\nThời gian đào tạo: 3,5 năm."),
+            self.seed("Ngành: Kỹ thuật phần mềm\nKhóa: K80\nThời gian đào tạo: 4 năm.", tilt=5.0),
+        ]
+        self.seed("Ngành: Kỹ thuật phần mềm\nKhóa: K81\nThời gian đào tạo: 5 năm.", tilt=3.0)
+        self.seed("Ngành: Kỹ thuật phần mềm\nKhóa: K80\nThời gian đào tạo: 6 năm.", active=False)
+        self.plan(names, compare=True, topic="Theo tài liệu khóa K80")
+        self.structured.invoke.return_value["comparison_criteria"] = ["Tổng số tín chỉ", "Thời gian đào tạo"]
+
+        def respond(prompt):
+            system, prompt_message = prompt.to_messages()
+            context, question = prompt_message.content.split("Question:", 1)
+            if "Chỉ xét ngành Marketing" in question:
+                self.assertIn("126 tín chỉ", context)
+                return comparison_column(["126 tín chỉ [1]", "3,5 năm [1]"])
+            self.assertIn("4 năm", context)
+            self.assertNotIn("5 năm", context)
+            self.assertNotIn("6 năm", context)
+            self.assertNotIn("Tổng số tín chỉ (đoạn", question)
+            return comparison_column(["4 năm [2]"])
+
+        generation = Mock()
+        generation.with_structured_output.return_value = GroundedModelStub(respond)
+        self.db.model.return_value = generation
+        result = self.ask("So sánh tổng số tín chỉ và thời gian đào tạo khóa K80 của Marketing và Kỹ thuật phần mềm.")
+        self.assertIn("| Thời gian đào tạo | 3,5 năm [1] | 4 năm [2] |", result["answer"])
+        self.assertIn("126 tín chỉ [1] | Chưa đủ thông tin", result["answer"])
+        self.assertEqual([row["document_id"] for row in result["sources"]], list(map(str, sheets)))
+
     def test_switch_followup_and_ambiguous_referent_use_owned_history(self):
         self.seed("Ngành: Kiến trúc")
         b = self.seed("Ngành: Ngôn ngữ Nhật")
@@ -616,7 +660,7 @@ class MultiDocumentTests(unittest.TestCase):
 
                 def answer(prompt):
                     system, user = prompt.to_messages()
-                    self.assertIn(f"response language is {language}", system.content)
+                    self.assertIn(f"entire answer in {language}.", system.content)
                     self.assertIn(question, user.content)
                     self.assertNotIn(search_query, user.content)
                     return generated

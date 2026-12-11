@@ -44,6 +44,13 @@ _ASSISTANT_INVENTORY = re.compile(
     r"bạn có thể trả lời (?:về )?(?:bao nhiêu ngành|những ngành nào))[?.!]*",
     re.I,
 )
+# A recognizably English turn keeps its language even if the planner's output
+# follows the language of the Vietnamese retrieval query.
+_ENGLISH_QUESTION = re.compile(
+    r"^(?:please\s+)?(?:(?:in|for)\s+)?"
+    r"(?:what|which|when|where|who|how|why|can you|could you|does|is there)\b",
+    re.I,
+)
 QUERY_PROCESSING_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
@@ -179,5 +186,5 @@ def process_query(
         include_internal=decision.include_internal,
         external_parts=tuple(decision.external_parts),
         search_query=decision.search_query,
-        answer_language=decision.answer_language,
+        answer_language="en" if _ENGLISH_QUESTION.match(normalized) else decision.answer_language,
     )

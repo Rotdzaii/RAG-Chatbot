@@ -14,7 +14,7 @@ from answer_fixture import GroundedModelStub
 from sqlalchemy import select
 
 import test_source_activation as fixture
-from rag.external_answers import GENERAL_UNAVAILABLE, WEB_INSUFFICIENT, WEB_UNAVAILABLE, GeneralAnswer
+from rag.external_answers import GENERAL_UNAVAILABLE, WEB_DISABLED, WEB_INSUFFICIENT, WEB_UNAVAILABLE, GeneralAnswer
 from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE
 from rag.langchain_pipeline import GroundedAnswer
 from rag.models import Chunk, Document, Message, QuestionTurn
@@ -140,9 +140,9 @@ class QuestionRoutingTests(unittest.TestCase):
         self.choose(routes=[("web", question)])
         first = self.ask(question)
         conversation = first["conversation_id"]
-        self.assertIn(WEB_UNAVAILABLE, first["answer"])
+        self.assertIn(WEB_DISABLED, first["answer"])
         self.assertEqual(calls, [])
-        self.assertIn(WEB_UNAVAILABLE, self.ask(
+        self.assertIn(WEB_DISABLED, self.ask(
             question, conversation_id=conversation, web_search_enabled=True,
         )["answer"])
         self.assertEqual(calls, [])
@@ -164,10 +164,10 @@ class QuestionRoutingTests(unittest.TestCase):
         history = self.db.client.get(f"{path}/messages").json()
         self.assertEqual(history[-1]["web_answer"], result["web_answer"])
         switched = self.ask(question, diverse_answers=True)
-        self.assertIn(WEB_UNAVAILABLE, switched["answer"])
+        self.assertIn(WEB_DISABLED, switched["answer"])
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.db.client.patch(path, json={"web_search_enabled": False}).status_code, 200)
-        self.assertIn(WEB_UNAVAILABLE, self.ask(question, conversation_id=conversation)["answer"])
+        self.assertIn(WEB_DISABLED, self.ask(question, conversation_id=conversation)["answer"])
         self.assertEqual(len(calls), 1)
 
     def test_web_clarification_uses_only_saved_public_question_and_new_detail(self):
@@ -193,14 +193,64 @@ class QuestionRoutingTests(unittest.TestCase):
         self.seed("Quy định nghỉ học VLU: xin phép trước buổi học.")
         self.db.model.return_value = GroundedModelStub(lambda _: "Xin phép trước buổi học [1].")
         self.choose(internal=internal, routes=[("web", PUBLIC)])
-        result = self.ask(f"{internal} và {PUBLIC}", web_search_enabled=True)
+        question = f"{internal} và {PUBLIC}"
+        disabled = self.ask(question)
+        self.assertIn("Xin phép trước buổi học [1]", disabled["answer"])
+        self.assertIn(WEB_DISABLED, disabled["answer"])
+        self.assertNotIn(WEB_UNAVAILABLE, disabled["answer"])
+        self.assertFalse(calls)
+
+        result = self.ask(question, web_search_enabled=True)
         self.assertIn("Xin phép trước buổi học [1]", result["answer"])
         self.assertIn(WEB_UNAVAILABLE, result["answer"])
+        self.assertNotIn(WEB_DISABLED, result["answer"])
+        self.assertEqual(disabled["sources"], result["sources"])
         self.assertNotIn("private detail", result["answer"])
         self.assertEqual(calls[0]["input"][-1]["content"], PUBLIC)
         self.choose(routes=[("web", internal)])
         self.assertIn("[1]", self.ask(internal, web_search_enabled=True)["answer"])
         self.assertEqual(len(calls), 1)
+
+    def test_conflicting_daily_forecast_is_not_published(self):
+        weather = "Thời tiết hiện tại ở Hà Nội như thế nào?"
+        self.choose(routes=[("web", weather)])
+        forecast = (
+            "## Thời tiết cho Hà Nội\n"
+            "Điều kiện hiện tại: Có mây, 68°F (20°C).\n"
+            "* Thứ Sáu, tháng 12 11: Thấp: 63°F (17°C), Cao: 68°F (20°C)\n"
+            "* Thứ Bảy, tháng 12 12: Thấp: 67°F (19°C), Cao: 72°F (22°C)\n"
+            "Dự báo cho hôm nay, 11 tháng 12 năm 2026:\n"
+            "- **Nhiệt độ cao nhất**: 25°C"
+        )
+        calls = self.web_transport(answer=forecast)
+        for response in (
+            self.ask(weather, web_search_enabled=True),
+            self.stream({"question": weather, "web_search_enabled": True, "request_id": str(uuid4())})[-1]["response"],
+        ):
+            self.assertIn(WEB_INSUFFICIENT, response["answer"])
+            self.assertNotIn("web_answer", response)
+            self.assertNotIn("25°C", response["answer"])
+        self.assertEqual(len(calls), 2)
+        self.web_transport(answer=forecast.replace("25°C", "20°C"))
+        self.assertEqual(self.ask(weather, web_search_enabled=True)["web_answer"]["sources"][0]["url"], WEB_URL)
+
+    def test_english_course_question_keeps_language_across_vietnamese_search_rewrite(self):
+        self.seed("Học phần NET-241 được bố trí ở học kỳ 4.")
+        received = []
+        en = "Which semester is NET-241 taught in?"
+        vi = "Học phần NET-241 được dạy ở học kỳ nào?"
+        self.db.model.return_value = GroundedModelStub(
+            lambda prompt: received.append(prompt.to_messages()[0].content)
+            or ("NET-241 is taught in semester 4 [1]." if "entire answer in en." in received[-1]
+                else "NET-241 học ở học kỳ 4 [1].")
+        )
+        self.choose(internal=vi)
+        self.plan.return_value.update(search_query=vi, answer_language="vi")
+        english = self.ask(en)
+        vietnamese = self.ask(vi)
+        self.assertIn("is taught in semester 4", english["answer"])
+        self.assertIn("học kỳ 4", vietnamese["answer"])
+        self.assertEqual(english["sources"], vietnamese["sources"])
 
     def test_web_answer_without_public_citations_reports_insufficient_evidence(self):
         self.web_transport(cite=False)
@@ -399,7 +449,7 @@ class QuestionRoutingTests(unittest.TestCase):
                          ["query", "retrieval", "generation", "validation"])
         response = frames[-1]["response"]
         self.assertIn("Cần xin phép trước buổi học [1]", response["answer"])
-        self.assertIn(WEB_UNAVAILABLE, response["answer"])
+        self.assertIn(WEB_DISABLED, response["answer"])
         self.assertNotIn("grounding", response)
         self.assertEqual(len(response["sources"]), 1)
         self.model_factory.assert_not_called()

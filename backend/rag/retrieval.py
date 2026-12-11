@@ -64,10 +64,10 @@ class RetrievedChunk:
 
 def retrieve_chunks(
     session: Session, query: str, top_k: int = 5, *, filters: RetrievalFilters | None = None,
-    subject_headers: tuple[UUID, ...] | None = None,
+    subject_headers: tuple[UUID, ...] | None = None, declared_field_pattern: str | None = None,
 ) -> list[RetrievedChunk]:
     return _retrieve(session, query, top_k=top_k, max_distance=configured_max_cosine_distance(),
-                     filters=filters, subject_headers=subject_headers)
+                     filters=filters, subject_headers=subject_headers, declared_field_pattern=declared_field_pattern)
 
 
 def retrieve_candidates(
@@ -145,6 +145,7 @@ def _retrieve(
     session: Session, query: str, *, top_k: int, max_distance: float | None,
     filters: RetrievalFilters | None = None,
     subject_headers: tuple[UUID, ...] | None = None,
+    declared_field_pattern: str | None = None,
 ) -> list[RetrievedChunk]:
     if not query.strip():
         raise ValueError("Query must not be blank")
@@ -187,7 +188,8 @@ def _retrieve(
         statement = statement.where(Document.id.in_(subject_docs))
     scoped = statement
     room_pattern = None
-    patterns = ()
+    # Reserve an explicitly labelled field only within an identified major.
+    patterns = (declared_field_pattern,) if subject_headers is not None and declared_field_pattern else ()
     prerequisite = None
     if max_distance is not None and subject_headers is None:
         prerequisite = _prerequisite_identifier_pattern(query)

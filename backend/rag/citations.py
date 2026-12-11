@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from decimal import Decimal
 import re
 
 
@@ -38,3 +40,59 @@ def cited_source_indices(answer: str, source_count: int) -> tuple[int, ...]:
                 indices.append(index)
                 seen.add(index)
     return tuple(indices)
+
+
+# Match explicit VND amounts, including usual compact Vietnamese units.
+_VND_AMOUNT = re.compile(
+    r"(?<![\w.,])(?P<number>\d+(?:[.,]\d+)*|\d{1,3}(?:[ \u00a0]\d{3})+)"
+    r"\s*(?:(?P<scale>nghìn|ngàn|triệu|tỷ|tỉ)(?:\s*(?:đồng|vnđ|vnd|₫)"
+    r"|(?=\s*(?:$|[\[\],.;:()!?/]|mỗi\b)))|đồng|vnđ|vnd|₫)(?!\w)",
+    re.I,
+)
+_VND_SCALE = {"nghìn": 1000, "ngàn": 1000, "triệu": 1000000, "tỷ": 1000000000, "tỉ": 1000000000}
+_ADJACENT_CITATIONS = re.compile(rf"{_CITATION_GROUP.pattern}(?:[ \t]*{_CITATION_GROUP.pattern})*")
+
+
+_DRAFT_MONEY = re.compile(r"\b(?:học phí|lệ phí|tuition)\b[^.\n]{0,80}\d", re.I)
+
+
+def citation_safe_draft(answer: str) -> str:
+    """Wait for grounded-answer validation before publishing monetary claims."""
+    answer = strip_unverified_citation_locations(answer)
+    return "" if _VND_AMOUNT.search(answer) or _DRAFT_MONEY.search(answer) else answer
+
+
+def _vnd_amounts(text: str) -> set[Decimal | str]:
+    amounts = set()
+    for match in _VND_AMOUNT.finditer(text):
+        number = re.sub(r"\s", "", match["number"])
+        scale = match["scale"]
+        if scale is None or number.count(".") + number.count(",") > 1:
+            # Whole đồng is normally written with groups of three digits.
+            if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", number):
+                number = re.sub(r"[.,]", "", number)
+        if number.count(".") + number.count(",") > 1:
+            # Keep ambiguous punctuation literal so the same written amount
+            # can be quoted, while unrelated numbers cannot support it.
+            amounts.add(match[0].strip().casefold())
+        else:
+            amounts.add(Decimal(number.replace(",", ".")) * _VND_SCALE.get((scale or "").casefold(), 1))
+    return amounts
+
+
+def monetary_claims_supported(answer: str, sources: Mapping[int, str]) -> bool:
+    """Require each stated VND amount to occur in a source cited for that clause."""
+    if not _VND_AMOUNT.search(answer):
+        return True
+    start = 0
+    for references in _ADJACENT_CITATIONS.finditer(answer):
+        amounts = _vnd_amounts(answer[start:references.start()])
+        if amounts:
+            evidence = set()
+            for ref in _CITATION_GROUP.finditer(references[0]):
+                for index in _SEPARATOR.split(ref[1]):
+                    evidence.update(_vnd_amounts(sources.get(int(index), "")))
+            if not amounts.issubset(evidence):
+                return False
+        start = references.end()
+    return not _vnd_amounts(answer[start:])
