@@ -549,33 +549,25 @@ class MultiDocumentTests(unittest.TestCase):
     def test_explicit_duration_survives_distance_cutoff_for_the_correct_cohort(self):
         names = ["Marketing", "Kỹ thuật phần mềm"]
         sheets = [
-            self.seed("Ngành: Marketing\nKhóa: K80\nTổng số tín chỉ: 126 tín chỉ.\nThời gian đào tạo: 3,5 năm."),
-            self.seed("Ngành: Kỹ thuật phần mềm\nKhóa: K80\nThời gian đào tạo: 4 năm.", tilt=5.0),
+            self.seed("Ngành: Marketing\nKhóa: K80\nTổng số tín chỉ: 126 tín chỉ. Thời gian đào tạo: 3,5 năm.", tilt=5.0),
+            self.seed("Ngành: Kỹ thuật phần mềm\nKhóa: K80\nTài liệu không công bố tổng số tín chỉ. Thời gian đào tạo: 4 năm.", tilt=5.0),
         ]
         self.seed("Ngành: Kỹ thuật phần mềm\nKhóa: K81\nThời gian đào tạo: 5 năm.", tilt=3.0)
         self.seed("Ngành: Kỹ thuật phần mềm\nKhóa: K80\nThời gian đào tạo: 6 năm.", active=False)
-        self.plan(names, compare=True, topic="Theo tài liệu khóa K80")
+        # The known facts are inline, outside the vector cutoff, and qualify
+        # by the original K80 question even when the planner omits that scope.
+        self.plan(names, compare=True, topic="Theo tài liệu")
         self.structured.invoke.return_value["comparison_criteria"] = ["Tổng số tín chỉ", "Thời gian đào tạo"]
-
-        def respond(prompt):
-            system, prompt_message = prompt.to_messages()
-            context, question = prompt_message.content.split("Question:", 1)
-            if "Chỉ xét ngành Marketing" in question:
-                self.assertIn("126 tín chỉ", context)
-                return comparison_column(["126 tín chỉ [1]", "3,5 năm [1]"])
-            self.assertIn("4 năm", context)
-            self.assertNotIn("5 năm", context)
-            self.assertNotIn("6 năm", context)
-            self.assertNotIn("Tổng số tín chỉ (đoạn", question)
-            return comparison_column(["4 năm [2]"])
-
-        generation = Mock()
-        generation.with_structured_output.return_value = GroundedModelStub(respond)
-        self.db.model.return_value = generation
-        result = self.ask("So sánh tổng số tín chỉ và thời gian đào tạo khóa K80 của Marketing và Kỹ thuật phần mềm.")
-        self.assertIn("| Thời gian đào tạo | 3,5 năm [1] | 4 năm [2] |", result["answer"])
-        self.assertIn("126 tín chỉ [1] | Chưa đủ thông tin", result["answer"])
-        self.assertEqual([row["document_id"] for row in result["sources"]], list(map(str, sheets)))
+        question = "So sánh tổng số tín chỉ và thời gian đào tạo khóa K80 của Marketing và Kỹ thuật phần mềm."
+        first = self.ask(question)
+        second = self.ask(question)
+        self.assertEqual((first["answer"], first["sources"]), (second["answer"], second["sources"]))
+        self.assertIn("| Thời gian đào tạo | 3,5 năm [1] | 4 năm [2] |", first["answer"])
+        self.assertIn("126 tín chỉ [1] | Chưa đủ thông tin", first["answer"])
+        self.assertNotIn("| 5 năm", first["answer"])
+        self.assertNotIn("| 6 năm", first["answer"])
+        self.assertEqual([row["document_id"] for row in first["sources"]], list(map(str, sheets)))
+        self.db.model.assert_not_called()
 
     def test_switch_followup_and_ambiguous_referent_use_owned_history(self):
         self.seed("Ngành: Kiến trúc")

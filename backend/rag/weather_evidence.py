@@ -1,5 +1,13 @@
-"""Reject incompatible daily temperatures reported for the same forecast."""
+"""Verify observations and reject incompatible temperatures in a forecast."""
+from datetime import datetime, timedelta
 import re
+import unicodedata
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from rag.extraction import extract_text
 
 
 _WEATHER = re.compile(r"\b(?:thời tiết|dự báo|weather|forecast)\b", re.I)
@@ -58,3 +66,101 @@ def conflicting_forecast(question: str, answer: str) -> bool:
             if abs(previous - celsius) > 0.6:
                 return True
     return False
+
+
+_CURRENT_WEATHER = re.compile(r"\b(?:hiện tại|bây giờ|current(?:ly)?|right now)\b", re.I)
+_FORECAST_REQUEST = re.compile(r"\b(?:dự báo|forecast|ngày mai|tomorrow|tuần tới|next week)\b", re.I)
+_STATION_PATH = re.compile(r"/(?:kttvsitee?|kttv)/vi-VN/1/(?P<page>[a-z0-9-]+-w[0-9]+\.html)", re.I)
+_TIMESTAMP = re.compile(r"Cập nhật:\s*([0-9]{1,2})h([0-9]{2})?\s+([0-9]{1,2}/[0-9]{1,2}/[0-9]{4})")
+_TEMPERATURE = re.compile(r"(?:^|\n)Nhiệt độ\s*:\s*(-?[0-9]{1,2}(?:[.,][0-9]+)?)\s*°C\b")
+_HUMIDITY = re.compile(r"(?:^|\n)Độ ẩm\s*:\s*([0-9]{1,3})(?:\s*%)?(?=\n|$)")
+_CONDITION = re.compile(r"(?:^|\n)Thời tiết\s*:\s*([^\n]{1,120})")
+_ICT = ZoneInfo("Asia/Ho_Chi_Minh")
+_MAX_BULLETIN_AGE = timedelta(hours=3)
+_MAX_BULLETIN_BYTES = 512 * 1024
+
+
+def requires_current_observation(question: str) -> bool:
+    return bool(_WEATHER.search(question) and _CURRENT_WEATHER.search(question) and not _FORECAST_REQUEST.search(question))
+
+
+def _official_station_url(link: str) -> str | None:
+    try:
+        parts = urlsplit(link)
+        if (parts.scheme == "https" and parts.netloc.lower() in {"kttv.gov.vn", "www.kttv.gov.vn"}
+                and (station := _STATION_PATH.fullmatch(parts.path))):
+            return "https://" + parts.netloc.lower() + parts.path
+    except ValueError:
+        return None
+    return None
+
+
+def _location_words(text: str) -> str:
+    ascii_text = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
+    return " ".join(re.findall(r"[a-z0-9]+", "".join(c for c in ascii_text if not unicodedata.combining(c))))
+
+
+def _station_matches(label: str, question: str) -> bool:
+    words = f" {_location_words(question)} "
+    names = (_location_words(name) for name in re.split(r"[()]", label))
+    names = (re.sub(r"^(?:tp|thanh pho|tinh)\s+", "", name) for name in names)
+    return any(name and f" {name} " in words for name in names)
+
+
+def _read_bulletin(url: str) -> bytes | None:
+    body = bytearray()
+    with httpx.stream("GET", url, timeout=6.0, follow_redirects=False) as response:
+        response.raise_for_status()
+        if "text/html" not in response.headers.get("content-type", "").lower():
+            return None
+        for chunk in response.iter_bytes():
+            if len(body) + len(chunk) > _MAX_BULLETIN_BYTES:
+                return None
+            body.extend(chunk)
+    return bytes(body)
+
+
+def _render_observation(question: str, raw: bytes, now: datetime) -> str | None:
+    html = raw.decode("utf-8-sig")
+    station = re.search(r"<h1\b[^>]*>\s*Thời tiết\s+([^<]{1,100})</h1\s*>", html, re.I)
+    if station is None:
+        return None
+    location = extract_text(station[1].encode(), "text/html")
+    if not _station_matches(location, question):
+        return None
+    # Parse only the current-reading list. The page also contains navigation,
+    # daily forecasts, and forecasts with their own timestamps.
+    current = re.search(r">\s*Thời tiết hiện tại\s*</a\s*>([\s\S]*?)</ul\s*>", html[station.end():], re.I)
+    if current is None:
+        return None
+    block = extract_text(current[1].encode(), "text/html")
+    time, temp = _TIMESTAMP.search(block), _TEMPERATURE.search(block)
+    if time is None or temp is None:
+        return None
+    updated = datetime.strptime(time[3], "%d/%m/%Y").replace(
+        hour=int(time[1]), minute=int(time[2] or 0), tzinfo=_ICT,
+    )
+    if not timedelta() <= now - updated <= _MAX_BULLETIN_AGE:
+        return None
+    humidity, condition = _HUMIDITY.search(block), _CONDITION.search(block)
+    rh = int(humidity[1]) if humidity and int(humidity[1]) <= 100 else None
+    stamp = updated.strftime("%H:%M, %d/%m/%Y")
+    if re.search(r"\bweather\b", question, re.I):
+        detail = f", humidity {rh}%" if rh is not None else ""
+        return f"Observation for {location}, updated at {stamp} (Vietnam time): {temp[1]}°C{detail}."
+    detail = f", độ ẩm {rh}%" if rh is not None else ""
+    sky = f" {condition[1].strip().rstrip('.')}." if condition else ""
+    return f"Quan trắc tại {location}, cập nhật lúc {stamp} (giờ Việt Nam): {temp[1]}°C{detail}.{sky}"
+
+
+def verified_current_observation(question: str, citations: list[str]) -> tuple[str, str] | None:
+    """Render only current measurements from a cited, location-matched station."""
+    stations = dict.fromkeys(url for link in citations if (url := _official_station_url(link)))
+    for url in list(stations)[:2]:
+        try:
+            raw = _read_bulletin(url)
+            if raw and (answer := _render_observation(question, raw, datetime.now(_ICT))):
+                return answer, url
+        except (httpx.HTTPError, ValueError):
+            continue
+    return None

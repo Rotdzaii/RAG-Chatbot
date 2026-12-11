@@ -28,31 +28,69 @@ _CODE_CRITERION = re.compile(r"^mã(?: số)? ngành\b")
 _MAJOR_CODE = re.compile(r"\bmã(?: số)? ngành\s*[:：]?\s*[0-9]{7}\b")
 _INTAKE_YEAR = re.compile(r"\b(?:nhập học|tuyển sinh)(?:\s+năm)?\s*[:：]?\s*(20[0-9]{2})\b")
 _COHORT = re.compile(r"\bk[0-9]{2,3}\b", re.I)
+_FIELD_START = r"(?:^|[\r\n]|[.;][ \t]+)[ \t]*"
+_FIELD_END = r"(?=[ \t]*(?:[;\r\n]|[.](?![0-9])|$))"
+_COHORT_LABEL = r"(?:khóa|khoá|cohort)[ \t]*[:：][ \t]*"
 _FIELD_PATTERNS = (
     (re.compile(r"\b(?:tổng số tín chỉ|total credits)\b", re.I),
-     r"(?:tổng(?: số)? tín chỉ|total credits)[ \t]*[:：][ \t]*[0-9]+"),
+     rf"{_FIELD_START}(?:tổng(?: số)? tín chỉ|total credits)[ \t]*[:：][ \t]*"
+     rf"([0-9]+)(?:[ \t]*(?:tín chỉ|credits?))?{_FIELD_END}", ("tín chỉ", "credits", "単位")),
     (re.compile(r"\b(?:thời gian đào tạo|thời lượng đào tạo|program duration)\b", re.I),
-     r"(?:thời gian đào tạo|thời lượng đào tạo|program duration)[ \t]*[:：][ \t]*"
-     r"[0-9]+(?:[,.][0-9]+)?[ \t]*(?:năm|years?)"),
+     rf"{_FIELD_START}(?:thời gian đào tạo|thời lượng đào tạo|program duration)[ \t]*[:：][ \t]*"
+     rf"([0-9]+(?:[,.][0-9]+)?)[ \t]*(?:năm|years?){_FIELD_END}", ("năm", "years", "年")),
+)
+_DECLARED_COHORT = re.compile(
+    rf"{_FIELD_START}{_COHORT_LABEL}(k[0-9]{{2,3}})\b", re.I,
 )
 
 
-def _declared_field(criterion: str | None, question: str) -> str | None:
+@dataclass(frozen=True)
+class _DeclaredField:
+    search_pattern: str
+    value_pattern: re.Pattern
+    units: tuple[str, str, str]
+    cohort: str | None
+
+
+def _declared_field(criterion: str | None, question: str) -> _DeclaredField | None:
     if criterion is None:
         return None
-    cohorts = {match.casefold() for match in _COHORT.findall(f"{question} {criterion}")}
-    # A year or ambiguous cohort needs the normal semantic path unless an
-    # explicit single cohort can be verified on the same excerpt.
-    if len(cohorts) > 1 or re.search(r"\b20[0-9]{2}\b", f"{question} {criterion}"):
+    scope = f"{question} {criterion}"
+    cohorts = {match.casefold() for match in _COHORT.findall(scope)}
+    if len(cohorts) > 1 or re.search(r"\b20[0-9]{2}\b", scope):
         return None
-    for label, field in _FIELD_PATTERNS:
+    cohort = next(iter(cohorts), None)
+    for label, field, units in _FIELD_PATTERNS:
         if label.search(criterion):
-            field = rf"(?:^|[\r\n])[ \t]*{field}"
-            if not cohorts:
-                return field
-            cohort = rf"(?:^|[\r\n])[ \t]*(?:khóa|khoá|cohort)[ \t]*[:：][ \t]*{next(iter(cohorts))}[ \t]*(?=$|[\r\n])"
-            return rf"(?:{cohort}(?:[^\r\n]|[\r\n])*{field}|{field}(?:[^\r\n]|[\r\n])*{cohort})"
+            pattern = field
+            if cohort:
+                header = rf"{_FIELD_START}{_COHORT_LABEL}{cohort}\b"
+                between = r"(?:[^\r\n]|[\r\n])*"
+                pattern = rf"(?:{header}{between}{field}|{field}{between}{header})"
+            return _DeclaredField(pattern, re.compile(field, re.I), units, cohort)
     return None
+
+
+def _declared_cell(
+    field: _DeclaredField | None, allowed: set[int], sources: dict[int, str], language: str | None,
+) -> tuple[str, Resolution] | None:
+    if field is None:
+        return None
+    values = {}
+    for index in sorted(allowed):
+        source = sources[index]
+        found_cohorts = {value.casefold() for value in _DECLARED_COHORT.findall(source)}
+        if len(found_cohorts) > 1 or (field.cohort and found_cohorts != {field.cohort}):
+            continue
+        for match in field.value_pattern.finditer(source):
+            values.setdefault(match[1].replace(",", "."), index)
+    if len(values) != 1:
+        return None
+    value, index = next(iter(values.items()))
+    unit = field.units[{"en": 1, "ja": 2}.get(language, 0)]
+    if language in (None, "vi"):
+        value = value.replace(".", ",")
+    return f"{value} {unit} [{index}]", Resolution(Outcome.ANSWERED)
 
 
 def _search_query(name: str, question: str, criterion: str | None) -> str:
@@ -162,7 +200,7 @@ def answer_by_major(
     config: RunnableConfig | None,
     diagnostics: QuestionDiagnostics | None = None,
     answer_language: str | None = None,
-    diverse_answers: bool = False,
+    diverse_answers: bool = False, original_question: str = "",
 ) -> tuple[str, list[Document], Resolution]:
     # Reserve each subject's share before searching. Finish all reads before
     # generation so progress stages stay ordered and the same Session is used serially.
@@ -182,11 +220,13 @@ def answer_by_major(
         ranked = []
         observations = []
         search_question = part.search_question or part.question
-        for criterion in criteria or (None,):
+        fields = [_declared_field(criterion, f"{original_question} {part.question} {search_question}")
+                  for criterion in criteria or (None,)]
+        for criterion, field in zip(criteria or (None,), fields):
             retriever = SQLAlchemyVectorRetriever(
                 session=session, filters=filters, top_k=candidate_limit,
                 subject_headers=tuple(entry.header_ids),
-                declared_field_pattern=_declared_field(criterion, f"{part.question} {search_question}"),
+                declared_field_pattern=field.search_pattern if field else None,
             ) if entry else None
             query = _search_query(name, search_question, criterion)
             with observe_search(diagnostics, name, criterion, part.question, query,
@@ -204,7 +244,7 @@ def answer_by_major(
                        enumerate(evidence.documents, len(documents) + 1)}
             for observation, eligible in zip(observations, ranked):
                 observation.record_selection(numbers, {doc.metadata["chunk_id"] for doc in eligible})
-        groups.append((name, part.question, evidence))
+        groups.append((name, part.question, evidence, fields))
         documents.extend(evidence.documents)
 
     sections: list[str] = []
@@ -212,9 +252,17 @@ def answer_by_major(
     outcomes = []
     generation = None
     first = 1
-    for name, subquestion, evidence in groups:
+    for name, subquestion, evidence, fields in groups:
         cells = evidence.missing.copy()
-        if evidence.documents:
+        sources = {index: doc.page_content[:MAX_CHUNK_CHARACTERS]
+                   for index, doc in enumerate(evidence.documents, first)}
+        covered = []
+        for i, refs in enumerate(evidence.allowed):
+            if exact := _declared_cell(fields[i], refs, sources, answer_language):
+                cells[i] = exact
+            elif refs:
+                covered.append(i)
+        if covered:
             if generation is None:
                 build_generation = grounded_comparison_chain if criteria else grounded_answer_chain
                 generation = build_generation(diverse_answers=diverse_answers)
@@ -229,7 +277,6 @@ def answer_by_major(
             }
             if answer_language is not None:
                 prompt["answer_language"] = answer_language
-            covered = [i for i, refs in enumerate(evidence.allowed) if refs]
             if criteria:
                 prompt["question"] += "\nTrả lời từng tiêu chí theo đúng thứ tự, chỉ dùng các đoạn tương ứng:\n"
                 for i in covered:
@@ -240,13 +287,11 @@ def answer_by_major(
                     raise ValueError("Comparison response does not match requested criteria")
             else:
                 replies = [generation.invoke(prompt, config=config)]
-            sources = {index: doc.page_content[:MAX_CHUNK_CHARACTERS]
-                       for index, doc in enumerate(evidence.documents, first)}
             for i, reply in zip(covered, replies):
                 cells[i] = _checked_cell(
                     reply.answer, reply.resolution, evidence.allowed[i], sources, len(documents), missing,
                 )
-            first += len(evidence.documents)
+        first += len(evidence.documents)
         texts, resolutions = zip(*cells)
         outcomes.extend(resolutions)
         if criteria:
@@ -258,7 +303,7 @@ def answer_by_major(
 
     if criteria:
         label = {"en": "Criterion", "ja": "項目"}.get(answer_language, "Tiêu chí")
-        rows = [_table_row([label, *(name for name, _, _ in groups)]),
+        rows = [_table_row([label, *(name for name, _, _, _ in groups)]),
                 _table_row(["---"] * (1 + len(groups)))]
         for index, criterion in enumerate(criteria):
             rows.append(_table_row([criterion, *(column[index] for column in columns)]))
