@@ -26,6 +26,7 @@ class MultiDocumentTests(unittest.TestCase):
         self.db = fixture.SourceActivationTests()
         self.db.setUp()
         self.addCleanup(self.db.doCleanups)
+        self.db.as_user(uuid4())
         self.resolver = Mock()
         for target, value in (("rag.qa.process_query", process_query),
                               ("rag.query_processing._get_query_model", self.resolver)):
@@ -263,6 +264,7 @@ class MultiDocumentTests(unittest.TestCase):
         question = "Ngành Marketing học bao lâu?"
         old = "Ngành: Marketing\nThời gian đào tạo: 3,5 năm.".encode()
         new = "Ngành: Marketing\nThời gian đào tạo: 4 năm.".encode()
+        self.db.as_user(self.db.admin)
         upload = self.db.client.post("/documents", files={"file": ("A1.txt", old, "text/plain")})
         self.assertEqual(upload.status_code, 201, upload.text)
         document_id = upload.json()["document_id"]

@@ -44,6 +44,9 @@ def retrieved_chunk(
 
 class QuestionAnswerApiTests(unittest.TestCase):
     def setUp(self) -> None:
+        from config import settings
+
+        self.enterContext(patch.object(settings, "admin_user_id", uuid4(), create=True))
         self.previous_overrides = app.dependency_overrides.copy()
         app.dependency_overrides.clear()
         self.user_id = uuid4()

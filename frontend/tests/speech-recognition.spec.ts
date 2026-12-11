@@ -78,6 +78,49 @@ const createdAt = '2026-12-09T01:00:00Z'
 const voiceLabel = 'Bắt đầu nhập bằng giọng nói'
 const stopLabel = 'Dừng nhập bằng giọng nói'
 
+test('blank typing stays disabled and empty speech explains why nothing was sent', async ({ page }) => {
+  await fixture(page)
+  await installSpeechFixture(page)
+  const questions: string[] = []
+  await page.route('**/questions/stream', route => {
+    questions.push(route.request().postDataJSON().question)
+    return route.abort()
+  })
+  await page.goto('/chat')
+  const question = page.getByRole('textbox', { name: 'Câu hỏi của bạn', exact: true })
+  const send = page.getByRole('button', { name: 'Gửi câu hỏi', exact: true })
+  const voice = page.getByRole('button', { name: voiceLabel, exact: true })
+  await question.fill('   ')
+  await expect(send).toBeDisabled()
+  await question.press('Enter')
+  await expect(page.locator('.speech-recognition-error')).toHaveCount(0)
+  await expect(page.locator('.chat-turn')).toHaveCount(0)
+
+  await question.fill('')
+  for (const outcome of ['end', 'no-speech'] as const) {
+    await voice.click()
+    await page.evaluate(outcome => {
+      const recognition = window.speechFixture.sessions.at(-1)!
+      if (outcome === 'no-speech') recognition.error('no-speech')
+      else {
+        recognition.result('   ', true)
+        recognition.end()
+      }
+    }, outcome)
+    const error = page.getByRole('alert').filter({ hasText: 'Chưa nhận được âm thanh' })
+    await expect(error).toBeVisible()
+    await expect(send).toBeDisabled()
+    await question.press('Enter')
+    await expect(error).toBeVisible()
+    await expect(page.locator('.chat-turn')).toHaveCount(0)
+  }
+  expect(questions).toEqual([])
+  await question.fill('NET-241 học kỳ nào?')
+  await expect(send).toBeEnabled()
+  await send.click()
+  await expect.poll(() => questions).toEqual(['NET-241 học kỳ nào?'])
+})
+
 test('adds only final Vietnamese speech to the draft and submits it as ordinary chat text', async ({ page }) => {
   await fixture(page)
   await installSpeechFixture(page, 'webkit')

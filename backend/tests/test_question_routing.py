@@ -15,7 +15,6 @@ from sqlalchemy import select
 
 import test_source_activation as fixture
 from rag.external_answers import GENERAL_UNAVAILABLE, WEB_INSUFFICIENT, WEB_UNAVAILABLE, GeneralAnswer
-from rag.conversations import GROUNDING_EXPIRED
 from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE
 from rag.langchain_pipeline import GroundedAnswer
 from rag.models import Chunk, Document, Message, QuestionTurn
@@ -37,6 +36,8 @@ class QuestionRoutingTests(unittest.TestCase):
         self.db = fixture.SourceActivationTests()
         self.db.setUp()
         self.addCleanup(self.db.doCleanups)
+        self.user = uuid4()
+        self.db.as_user(self.user)
         self.query_model = Mock()
         self.plan = self.query_model.with_structured_output.return_value.invoke
         self.sdk = Mock()
@@ -303,12 +304,12 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertNotEqual(last["sources"][0]["document_id"], first["sources"][0]["document_id"])
         self.sdk.assert_called_once()
 
-    def test_history_and_replay_remove_legacy_grounding_from_storage(self):
+    def test_history_and_replay_preserve_legacy_web_answer_and_saved_links(self):
         self.seed("Quy định VLU: xin phép nghỉ học trước buổi học.")
         self.choose(internal="Quy định nghỉ học VLU")
         self.db.model.return_value = GroundedModelStub(lambda _: "Nội bộ nguyên vẹn [1].")
-        for cleanup in ("history", "replay"):
-            with self.subTest(cleanup=cleanup):
+        for operation in ("history", "replay"):
+            with self.subTest(operation=operation):
                 payload = {"question": "Quy định nghỉ học VLU", "request_id": str(uuid4())}
                 result = self.stream(payload)[-1]["response"]
                 with self.db.sessions() as session:
@@ -318,20 +319,25 @@ class QuestionRoutingTests(unittest.TestCase):
                     row.content += f"\n\n**Thông tin cập nhật từ web**\n\n{WEB_TEXT} [2]"
                     row.citations = [*row.citations, {"kind": "web", "citation": 2, "url": WEB_URL,
                                                     "title": "Nguồn cũ", "search_suggestions_html": SUGGESTIONS}]
+                    stored_content, stored_citations = row.content, row.citations
                     session.commit()
-                if cleanup == "history":
+                if operation == "history":
                     history = self.db.client.get(f"/conversations/{result['conversation_id']}/messages")
                     self.assertEqual(history.status_code, 200)
-                    content, citations = (history.json()[-1][key] for key in ("content", "citations"))
+                    message = history.json()[-1]
+                    self.assertEqual(message["content"], stored_content)
+                    self.assertEqual(message["citations"], stored_citations)
                 else:
-                    replay = self.stream(payload)[-1]["response"]
-                    content, citations = replay["answer"], replay["sources"]
-                    self.assertNotIn("grounding", replay)
-                self.assertEqual(content, result["answer"] + "\n\n" + GROUNDING_EXPIRED)
-                self.assertEqual(citations, result["sources"])
+                    message = self.stream(payload)[-1]["response"]
+                    self.assertEqual(message["answer"], stored_content)
+                    self.assertEqual(message["sources"], result["sources"])
+                    self.assertNotIn("grounding", message)
+                self.assertEqual(message["web_answer"], {
+                    "text": "", "sources": [{"title": "Nguồn cũ", "url": WEB_URL}],
+                })
                 with self.db.sessions() as session:
                     row = session.get(Message, row_id)
-                    self.assertEqual((row.content, row.citations), (content, citations))
+                    self.assertEqual((row.content, row.citations, row.web_answer), (stored_content, stored_citations, None))
         self.sdk.assert_not_called()
 
     def test_mixed_general_and_partial_clarification_keep_the_internal_section(self):
@@ -398,7 +404,7 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertEqual(len(response["sources"]), 1)
         self.model_factory.assert_not_called()
         with self.db.sessions() as session:
-            turn = session.get(QuestionTurn, (self.db.admin, request_id))
+            turn = session.get(QuestionTurn, (self.user, request_id))
             self.assertIn("search_disabled", turn.reasons)
             self.assertNotIn("web", turn.executed_routes)
 

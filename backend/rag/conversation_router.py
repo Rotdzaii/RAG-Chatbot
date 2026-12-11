@@ -6,17 +6,16 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
-from auth import AuthenticatedUser, get_authenticated_user
+from auth import AuthenticatedUser, require_chat_user
 from database import SessionLocal
 from rag.conversations import (
     delete_owned_conversation,
-    expire_legacy_grounding,
     list_owned_conversations,
     list_owned_messages,
     update_owned_conversation,
 )
 from rag.models import Conversation
-from rag.external_answers import WebAnswer
+from rag.external_answers import WebAnswer, legacy_web_answer
 from rag.progress import Stage
 
 
@@ -107,7 +106,7 @@ def _unavailable(_error: SQLAlchemyError) -> HTTPException:
 
 @router.get("", response_model=list[ConversationItem])
 def get_conversations(
-    authenticated_user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+    authenticated_user: Annotated[AuthenticatedUser, Depends(require_chat_user)],
 ) -> list[ConversationItem]:
     session = SessionLocal()
     try:
@@ -126,7 +125,7 @@ def get_conversations(
 )
 def create_conversation(
     request: ConversationCreate,
-    authenticated_user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+    authenticated_user: Annotated[AuthenticatedUser, Depends(require_chat_user)],
 ) -> ConversationItem:
     session = SessionLocal()
     now = datetime.now(timezone.utc)
@@ -155,7 +154,7 @@ def create_conversation(
 def patch_conversation(
     conversation_id: UUID,
     request: ConversationUpdate,
-    authenticated_user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+    authenticated_user: Annotated[AuthenticatedUser, Depends(require_chat_user)],
 ) -> ConversationItem:
     session = SessionLocal()
     try:
@@ -184,7 +183,7 @@ def patch_conversation(
 @router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_conversation(
     conversation_id: UUID,
-    authenticated_user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+    authenticated_user: Annotated[AuthenticatedUser, Depends(require_chat_user)],
 ) -> Response:
     session = SessionLocal()
     try:
@@ -205,7 +204,7 @@ def remove_conversation(
 @router.get("/{conversation_id}/messages", response_model=list[MessageItem])
 def get_conversation_messages(
     conversation_id: UUID,
-    authenticated_user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+    authenticated_user: Annotated[AuthenticatedUser, Depends(require_chat_user)],
 ) -> list[MessageItem]:
     session = SessionLocal()
     try:
@@ -214,13 +213,12 @@ def get_conversation_messages(
         )
         if messages is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
-        cleaned = False
+        result = []
         for message in messages:
-            cleaned |= expire_legacy_grounding(message)
-        result = [MessageItem.model_validate(item).model_copy(update=getattr(item, "stop_details", None) or {})
-                  for item in messages]
-        if cleaned:
-            session.commit()
+            item = MessageItem.model_validate(message)
+            if item.role == "assistant" and item.web_answer is None:
+                item.web_answer = legacy_web_answer(item.citations)
+            result.append(item.model_copy(update=getattr(message, "stop_details", None) or {}))
         return result
     except SQLAlchemyError as error:
         raise _unavailable(error) from error

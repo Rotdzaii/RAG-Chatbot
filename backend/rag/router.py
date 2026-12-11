@@ -12,18 +12,16 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from sqlalchemy import delete
 from sqlalchemy.exc import SQLAlchemyError
 
-from auth import AuthenticatedUser, get_authenticated_user, require_admin
+from auth import AuthenticatedUser, require_admin, require_chat_user
 from database import SessionLocal
 from rag.conversations import (
     create_title_from_question,
-    expire_grounded_text,
-    expire_legacy_grounding,
     get_owned_conversation,
     list_recent_owned_messages,
     recall_previous_user_message,
     update_owned_conversation,
 )
-from rag.external_answers import GroundedResult, WebAnswer, WebSource
+from rag.external_answers import GroundedResult, WebAnswer, WebSource, legacy_web_answer
 from rag.ingestion import ingest_document, ingestion_error_detail
 from rag.ocr import OCRFailed, OCRUnavailable
 from rag.models import Conversation, Message, QuestionDraft
@@ -95,8 +93,10 @@ class QuestionResponse(BaseModel):
 
 
 def saved_response(message: Message) -> QuestionResponse:
-    return QuestionResponse(answer=message.content, sources=message.citations or [],
-                            conversation_id=message.conversation_id, web_answer=getattr(message, "web_answer", None),
+    citations = message.citations or []
+    return QuestionResponse(answer=message.content, sources=[source for source in citations if source.get("kind") != "web"],
+                            conversation_id=message.conversation_id,
+                            web_answer=getattr(message, "web_answer", None) or legacy_web_answer(citations),
                             **(getattr(message, "stop_details", None) or {}))
 
 
@@ -115,7 +115,7 @@ def question_fingerprint(request: QuestionRequest) -> str:
 @router.post("/questions", response_model=QuestionResponse)
 def answer_question_request(
     request: QuestionRequest,
-    authenticated_user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+    authenticated_user: Annotated[AuthenticatedUser, Depends(require_chat_user)],
     http_response: Response = None,
 ) -> QuestionResponse:
     token = None
@@ -160,12 +160,7 @@ def _answer_question_request(
                 if owned is None or user_message is None or user_message.citations != expected:
                     raise HTTPException(status_code=409, detail="Question request does not match")
                 notify("validation")
-                cleaned = expire_legacy_grounding(saved)
-                replay = saved_response(saved)
-                if cleaned:
-                    check_connected()
-                    session.commit()
-                return replay
+                return saved_response(saved)
         conversation = None
         if request.conversation_id is not None:
             conversation = get_owned_conversation(
@@ -237,12 +232,15 @@ def _answer_question_request(
         ]
         if progress and progress.draft is not None:
             progress.draft.claim(session)
+        stored_web_answer = result.web_answer
+        if stored_web_answer is None and result.grounding:
+            stored_web_answer = WebAnswer(text=result.grounding.text, sources=result.grounding.sources)
         conversation, assistant_id = _save_pair(
             session, authenticated_user.id, request, conversation, diverse_answers, web_search_enabled,
             progress.request_id if progress else None, progress.fingerprint if progress else None,
-            content=expire_grounded_text(result.answer) if result.grounding else result.answer,
+            content=result.answer,
             citations=[source.model_dump(mode="json") for source in sources],
-            web_answer=result.web_answer.model_dump(mode="json") if result.web_answer else None,
+            web_answer=stored_web_answer.model_dump(mode="json") if stored_web_answer else None,
             pending_web_question=result.pending_web_question,
         )
         response = QuestionResponse(
@@ -376,7 +374,7 @@ def _save_pair(session, user_id, request, conversation, diverse_answers, web_sea
 
 
 @router.post("/questions/{request_id}/stop", response_model=QuestionResponse)
-def stop_question(request_id: UUID, user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)]):
+def stop_question(request_id: UUID, user: Annotated[AuthenticatedUser, Depends(require_chat_user)]):
     with SessionLocal() as session, session.begin():
         # Competing DELETEs serialize across backend processes. Only the winner
         # may create the message pair, and its commit publishes both together.

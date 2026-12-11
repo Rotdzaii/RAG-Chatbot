@@ -313,7 +313,7 @@ test('preview distinguishes a 503 and can reopen the same PDF after service reco
   expect(mock.requests).toEqual([pdfVersion, pdfVersion])
 })
 
-test('live grounding preserves text and displays Search Suggestions, and reload expires the whole block', async ({ page, context }) => {
+test('live grounding displays suggestions and reopened history preserves the legacy answer and link', async ({ page, context }) => {
   await fixture(page)
   const url = 'https://grounding.example.test/weather?z=2&a=1'
   const searchUrl = 'https://www.google.com/search?q=thoi+tiet'
@@ -344,8 +344,10 @@ test('live grounding preserves text and displays Search Suggestions, and reload 
   }] : [] }))
   await page.route('**/conversations/*/messages', route => route.fulfill({ json: [
     { id: 'user', conversation_id: conversationId, role: 'user', content: 'Quy định và thời tiết', citations: null, created_at: stamp },
-    { id: 'assistant', conversation_id: conversationId, role: 'assistant', content: answer + '\n\n' + expiry,
-      created_at: stamp, citations: [source],
+    { id: 'assistant', conversation_id: conversationId, role: 'assistant',
+      content: answer + '\n\n**Thông tin cập nhật từ web**\n\n' + text + ' [2]',
+      created_at: stamp, citations: [source, { kind: 'web', citation: 2, title: 'Bản tin thời tiết', url }],
+      web_answer: { text: '', sources: [{ title: 'Bản tin thời tiết', url }] },
     },
   ] }))
 
@@ -376,6 +378,8 @@ test('live grounding preserves text and displays Search Suggestions, and reload 
   await page.reload()
   await page.getByRole('button', { name: 'Tra cứu hỗn hợp', exact: true }).click()
   await expect(turn.locator('.answer-content').getByRole('button', { name: 'Mở trích dẫn 1 · legacy.pdf' })).toHaveText('[1]')
-  await expect(turn.getByText(expiry)).toBeVisible()
+  await expect(turn.locator('.answer-content')).toContainText('Mưa rào.')
+  await expect(turn.getByRole('link', { name: 'Bản tin thời tiết', exact: true })).toHaveAttribute('href', url)
+  await expect(turn.getByText(expiry)).toHaveCount(0)
   await expect(grounding).toHaveCount(0)
 })

@@ -84,11 +84,13 @@ class AdminStatisticsTests(unittest.TestCase):
         self.db = fixture.SourceActivationTests()
         self.db.setUp()
         self.addCleanup(self.db.doCleanups)
+        self.chat_user = uuid4()
         p = patch("rag.admin_statistics.SessionLocal", self.db.sessions)
         p.start()
         self.addCleanup(p.stop)
 
     def ask(self, identifier=None, question="Câu hỏi riêng tư"):
+        self.db.as_user(self.chat_user)
         payload = {"question": question}
         if identifier is not None:
             payload["request_id"] = str(identifier)
@@ -96,7 +98,7 @@ class AdminStatisticsTests(unittest.TestCase):
 
     def row(self, request_id):
         with self.db.sessions() as session:
-            return session.get(QuestionTurn, (self.db.admin, request_id))
+            return session.get(QuestionTurn, (self.chat_user, request_id))
 
     def document(self):
         with self.db.sessions() as session:
@@ -141,7 +143,7 @@ class AdminStatisticsTests(unittest.TestCase):
         self.assertEqual(self.ask(request_id, question="changed payload").status_code, 409)
         with self.db.sessions() as session:
             finish_rolled_back_turn(
-                session, QuestionAttempt(self.db.admin, request_id, saved.attempt_id), QuestionExecution(),
+                session, QuestionAttempt(self.chat_user, request_id, saved.attempt_id), QuestionExecution(),
                 failure_reason="unexpected_error",
             )
             self.assertEqual(session.scalar(select(func.count()).select_from(QuestionTurn)), 1)

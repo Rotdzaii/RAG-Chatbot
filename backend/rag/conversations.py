@@ -24,25 +24,6 @@ _PREVIOUS_USER_MESSAGE_QUESTION = re.compile(
 )
 
 
-def expire_grounded_text(answer: str) -> str:
-    return f"{answer}\n\n{GROUNDING_EXPIRED}" if answer else GROUNDING_EXPIRED
-
-
-def expire_legacy_grounding(message: Message) -> bool:
-    """Discard persisted grounding from the earlier combined answer format."""
-    citations = getattr(message, "citations", None) or []
-    if message.role != "assistant" or not any(
-        isinstance(source, dict) and source.get("kind") == "web" for source in citations
-    ):
-        return False
-    prefix, marker, _ = message.content.partition(f"**{WEB_ANSWER_LABEL}**\n\n")
-    message.content = expire_grounded_text(prefix.rstrip() if marker else "")
-    message.citations = [
-        source for source in citations if isinstance(source, dict) and source.get("kind") != "web"
-    ]
-    return True
-
-
 def create_title_from_question(question: str) -> str:
     normalized = " ".join(question.split())
     if len(normalized) <= AUTO_TITLE_MAX_LENGTH:
@@ -144,10 +125,16 @@ def list_recent_owned_messages(
         # Incomplete model text stays visible in history but cannot ground a follow-up.
         if getattr(message, "stop_details", None):
             continue
-        expire_legacy_grounding(message)
         content = message.content
-        if message.role == "assistant" and content.endswith(GROUNDING_EXPIRED):
-            content = content.removesuffix(GROUNDING_EXPIRED).rstrip()
+        if message.role == "assistant":
+            # Combined legacy web text remains visible to the owner but is not
+            # included in the internal evidence used for a follow-up.
+            if any(isinstance(source, dict) and source.get("kind") == "web"
+                   for source in getattr(message, "citations", None) or ()):
+                prefix, marker, _ = content.partition(f"**{WEB_ANSWER_LABEL}**\n\n")
+                content = prefix.rstrip() if marker else ""
+            elif content.endswith(GROUNDING_EXPIRED):
+                content = content.removesuffix(GROUNDING_EXPIRED).rstrip()
         if content.strip():
             chunk_ids = _cited_chunk_ids(message) if message.role == "assistant" else set()
             history_with_sources.append((HistoryMessage(

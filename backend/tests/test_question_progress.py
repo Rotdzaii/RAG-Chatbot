@@ -39,6 +39,9 @@ def sqlite_json(_type, compiler, **kw):
 
 class QuestionProgressTests(unittest.TestCase):
     def setUp(self):
+        from config import settings
+
+        self.enterContext(patch.object(settings, "admin_user_id", uuid4(), create=True))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.engine = create_engine(f"sqlite:///{Path(temp.name) / 'isolated.db'}", connect_args={"check_same_thread": False})
@@ -219,6 +222,49 @@ class QuestionProgressTests(unittest.TestCase):
             self.assertEqual(first.result(timeout=5)[-1], second.result(timeout=5)[-1])
         self.query.assert_called_once()
         self.assertEqual(self.count(), 2)
+
+    def test_concurrent_new_questions_keep_distinct_owned_histories(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from rag.router import answer_question
+
+        entered, release = Event(), Event()
+        first_payload = self.payload(question="Câu hỏi A")
+        second_payload = self.payload(question="Câu hỏi B")
+
+        def delay_first(session, question, **options):
+            if question == first_payload["question"]:
+                entered.set()
+                self.assertTrue(release.wait(10))
+            return answer_question(session, question, **options)
+
+        self.model.return_value = GroundedModelStub(lambda _: "Validated answer [1].")
+        with (
+            patch("rag.router.answer_question", side_effect=delay_first),
+            patch("rag.conversation_router.SessionLocal", self.sessions),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            first = pool.submit(self.stream, first_payload)
+            try:
+                self.assertTrue(entered.wait(5))
+                second = pool.submit(self.stream, second_payload).result(timeout=8)[-1]
+                self.assertEqual(second[0], "result")
+                self.assertFalse(first.done())
+            finally:
+                release.set()
+            first_result = first.result(timeout=8)[-1]
+            self.assertEqual(first_result[0], "result")
+            results = (first_result[1]["response"], second[1]["response"])
+            listing = self.client.get("/conversations")
+            self.assertEqual(listing.status_code, 200)
+            self.assertEqual({item["id"] for item in listing.json()}, {result["conversation_id"] for result in results})
+            self.assertNotEqual(results[0]["conversation_id"], results[1]["conversation_id"])
+            for payload, result in zip((first_payload, second_payload), results, strict=True):
+                history = self.client.get(f"/conversations/{result['conversation_id']}/messages")
+                self.assertEqual(history.status_code, 200)
+                self.assertEqual([(item["role"], item["content"]) for item in history.json()], [
+                    ("user", payload["question"]), ("assistant", result["answer"]),
+                ])
+        self.assertEqual(self.count(), 4)
 
     def test_stop_before_first_token_replays_and_other_user_cannot_stop(self):
         from concurrent.futures import ThreadPoolExecutor
