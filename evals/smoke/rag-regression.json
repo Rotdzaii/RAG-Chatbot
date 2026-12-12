@@ -78,7 +78,7 @@
       "criteria": [
         {
           "id": "training-objectives",
-          "answer": "(?:quy trình|mô hình|tạo dáng)",
+          "answer": "(?:mục tiêu|phân tích thị trường|quy trình|tạo dáng)",
           "pages": [
             1,
             2

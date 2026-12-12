@@ -63,7 +63,7 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
     if case.get("require_quote"):
         quotes = re.findall(r"""“([^”]+)”|"([^"]+)"|«([^»]+)»|(?m:^[ \t]*>[ \t]*([^\n]+))""", result.answer)
         if not any(
-            len(quote := normal("".join(groups)).rstrip("…")) >= 18
+            len(quote := normal("".join(groups)).rstrip(".…").rstrip()) >= 18
             and any(quote.casefold() in normal(source.content).casefold() for source in cited)
             for groups in quotes
         ):

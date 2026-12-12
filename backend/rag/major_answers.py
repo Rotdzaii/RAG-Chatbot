@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from rag.citations import cited_source_indices, monetary_claims_supported
 from rag.langchain_pipeline import (
-    format_documents, grounded_answer_chain, grounded_comparison_chain, no_context_message,
+    CITATION_RETRY_PROMPT, format_documents, grounded_answer_chain, grounded_comparison_chain, no_context_message,
 )
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
 from rag.major_catalog import MajorCatalog, major_key
@@ -331,9 +331,11 @@ def answer_by_major(
             if facets:
                 prompt["question"] += (
                     " Give at most three concise points: objectives, learning outcomes and relevant courses. "
-                    "Include a short exact quotation and a bracketed source number in each supported point. "
-                    "If source line numbers were requested, explain briefly that line numbers are unavailable. "
-                    "Do not add a separate bibliography. Keep the answer within 180 words."
+                    "Include a short contiguous exact quotation and a bracketed source number within each "
+                    "point. In the coursework point, cover all relevant named courses found in the supplied "
+                    "excerpts, including applicable materials and manufacturing courses. If line numbers "
+                    "were requested, explain briefly that they are unavailable. Do not add a bibliography. "
+                    "Keep the answer within 180 words."
                 )
             if answer_language is not None:
                 prompt["answer_language"] = answer_language
@@ -346,7 +348,13 @@ def answer_by_major(
                 if len(replies) != len(covered):
                     raise ValueError("Comparison response does not match requested criteria")
             else:
-                replies = [generation.invoke(prompt, config=config)]
+                reply = generation.invoke(prompt, config=config)
+                if reply.outcome != "insufficient_evidence" and not cited_source_indices(reply.answer, len(documents)):
+                    retry = grounded_answer_chain(
+                        prompt=CITATION_RETRY_PROMPT, diverse_answers=diverse_answers, answer_language=answer_language,
+                    )
+                    reply = retry.invoke(prompt, config=config)
+                replies = [reply]
             for i, reply in zip(covered, replies):
                 cells[i] = _checked_cell(
                     reply.answer, reply.resolution, evidence.allowed[i], sources, len(documents), missing,
