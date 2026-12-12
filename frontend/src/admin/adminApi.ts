@@ -142,7 +142,11 @@ export function adminError(error: unknown): string {
   if (error instanceof ApiRequestError) {
     if (error.status === 503) {
       const ingestionMessages: Record<string, string> = {
-        'Embedding rate limited': 'Dịch vụ tạo chỉ mục đã chạm giới hạn. Hãy kiểm tra hạn mức trước khi thử lại.',
+        'Embedding rate limited': 'Dịch vụ tạo chỉ mục đang giới hạn tần suất. Hãy chờ rồi thử lại.',
+        'Embedding credentials': 'Không xác thực được khóa API của dịch vụ embedding.',
+        'Embedding forbidden': 'Dịch vụ embedding từ chối truy cập. Kiểm tra quyền và hạn mức.',
+        'Embedding budget': 'Yêu cầu tạo chỉ mục vượt ngân sách. Kiểm tra hạn mức và số dư.',
+        'Embedding timeout': 'Dịch vụ tạo chỉ mục phản hồi quá chậm. Hãy thử lại sau.',
         'Embedding unavailable': 'Không thể tạo chỉ mục cho tài liệu. Hãy kiểm tra dịch vụ embedding.',
         'Source file storage is read-only': 'Kho tệp đang ở chế độ chỉ đọc. Admin chưa thể thêm hoặc thay tệp.',
         'Source file storage write failed': 'Không thể lưu tệp gốc. Hãy kiểm tra cấu hình kho tệp.',

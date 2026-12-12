@@ -12,8 +12,8 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from auth import require_admin
 from database import SessionLocal
-from rag.index_provenance import needs_openrouter_reindex
 from rag.ingestion import SourceEmbeddingError, ingest_document, ingestion_error_detail
+from rag.source_health import index_health, openrouter_budget
 from rag.ocr import OCRFailed, OCRUnavailable
 from rag.knowledge_sources import get_knowledge_source, list_knowledge_sources
 from rag.models import Document, SourceFileVersion
@@ -42,6 +42,22 @@ router = APIRouter(
     tags=["admin"],
     dependencies=[Depends(require_admin)],
 )
+
+
+@router.get("/rag-health")
+def get_index_health(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        with SessionLocal() as session:
+            return index_health(session)
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="Database unavailable") from error
+
+
+@router.get("/openrouter-budget")
+def get_openrouter_budget(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return openrouter_budget()
 
 
 class KnowledgeSourceItem(BaseModel):
@@ -313,7 +329,9 @@ def patch_source_status(source_id: UUID, request: SourceStatusPatch) -> SourceSt
         if source is None:
             raise HTTPException(status_code=404, detail="Knowledge source not found")
         if source.is_active != request.is_active:
-            if request.is_active and needs_openrouter_reindex(source.embedding_profile):
+            # Recheck the same prerequisites displayed to the admin under the document lock.
+            paused = get_knowledge_source(session, source_id) if request.is_active else None
+            if paused and paused.openrouter_reindex_required:
                 if not request.reindex_openrouter:
                     raise HTTPException(status_code=409, detail="OpenRouter reindex required")
                 source = reindex_paused_source(session, source)

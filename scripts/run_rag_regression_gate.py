@@ -96,6 +96,7 @@ def evaluate(rubric, report):
     from rag.answer_language import detect_language
     from rag.index_provenance import current_embedding_profile
     from rag.models import Document
+    from rag.source_health import index_health
     from rag.qa import answer_question
     from rag.qa_diagnostics import QuestionDiagnostics
 
@@ -125,6 +126,13 @@ def evaluate(rubric, report):
         if set(source_by_id.values()) != set(hashes.values()):
             absent = set(hashes.values()) - set(source_by_id.values())
             report["missing_documents"] = sorted(absent)
+            return False
+        # Limit the live run to the approved, complete corpus before any model call.
+        health = index_health(session)
+        if health["active"] != len(hashes) or health["warnings"]:
+            report["index_issues"] = sorted({issue for item in health["warnings"] for issue in item["issues"]})
+            if health["active"] != len(hashes):
+                report["index_issues"].append("unexpected_documents")
             return False
         for case in rubric["cases"]:
             diagnostics = QuestionDiagnostics()
@@ -274,6 +282,8 @@ def main() -> int:
         print(f"Staging failed to start: {report['error_type']}", file=sys.stderr)
     if "missing_documents" in report:
         print(f"Missing active staging sources: {', '.join(report['missing_documents'])}", file=sys.stderr)
+    if "index_issues" in report:
+        print(f"Staging index failed checks: {', '.join(report['index_issues'])}", file=sys.stderr)
     return 0 if succeeded else 1
 
 

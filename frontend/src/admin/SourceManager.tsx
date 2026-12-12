@@ -8,6 +8,7 @@ import type { SourceAction } from './SourceActions'
 import { adminError, deleteSource, getSource, getSourceDownload, importSourceURL, listSources, replaceSourceFile, setSourceStatus, sourceDownloadError, sourceFile } from './adminApi'
 import type { KnowledgeSource } from './adminApi'
 import { useAdminMutation, useAdminResource } from './adminHooks'
+import { SourceHealth } from './SourceHealth'
 import { SourceSearch } from './SourceSearch'
 
 const pageSize = 20
@@ -81,10 +82,15 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
     const failures: StatusFailure[] = []
     setStatusFailures([])
     void mutation.run(async () => {
-      const results = await Promise.allSettled(sources.map(item => setSourceStatus(token, item.id, nextActive, item.openrouter_reindex_required)))
-      results.forEach((result, index) => {
-        if (result.status === 'rejected') failures.push({ source: sources[index], reason: result.reason })
-      })
+      // Avoid starting a full page of embedding jobs at once.
+      const batchSize = nextActive && sources.some(item => item.openrouter_reindex_required) ? 2 : sources.length
+      for (let offset = 0; offset < sources.length; offset += batchSize) {
+        const batch = sources.slice(offset, offset + batchSize)
+        const results = await Promise.allSettled(batch.map(item => setSourceStatus(token, item.id, nextActive, item.openrouter_reindex_required)))
+        results.forEach((result, index) => {
+          if (result.status === 'rejected') failures.push({ source: batch[index], reason: result.reason })
+        })
+      }
       const count = sources.length - failures.length
       return count ? `Đã ${nextActive ? 'mở lại' : 'tạm ngưng'} ${count} tài liệu.` : ''
     }, () => {
@@ -148,6 +154,7 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
     <div className="admin-section-heading admin-sources-heading"><div><h1>Quản lý tài liệu</h1><p>Quản lý tài liệu dùng để trả lời và dẫn nguồn.</p></div><button className="admin-button admin-button--primary" disabled={mutation.pending} onClick={() => open({ action: 'add' })}>+ Thêm tài liệu</button></div>
     {mutation.message && <p className="admin-feedback admin-feedback--success" role="status">{mutation.message}</p>}
     {mutation.error && !dialog && <p className="admin-feedback admin-feedback--error" role="alert">{mutation.error}</p>}
+    <SourceHealth token={token} revision={revision} onFailure={onFailure} />
     {statusFailures.length > 0 && <div className="admin-feedback admin-feedback--error admin-status-failures">
       <div role="alert">
         <strong>Không thể {active ? 'tạm ngưng' : 'mở lại'} {statusFailures.length} tài liệu sau:</strong>

@@ -18,7 +18,8 @@ from rag.question_drafts import cancellable_search
 # of a VLU program overview. Never scan body text for mentions of other majors.
 _HEADER = re.compile(
     r"\A(?:(?:nguồn thử nghiệm:|trang giới thiệu ngành |chương trình đào tạo\b)[^\n]*\n)?"
-    r"(?:trường:[^\n]*\n)?(?:tên ngành(?: đào tạo)?|ngành(?: đào tạo)?):[ \t]*(?P<name>[^\n]+)",
+    r"(?:trường:[^\n]*\n)?(?:(?:tên )?ngành(?: đào tạo)?|major|program(?:me)? name)"
+    r"[ \t]*[:：][ \t]*(?P<name>[^\n]+)",
     re.IGNORECASE,
 )
 # Official curricula may start with a numbered cover and declare the major
@@ -27,7 +28,7 @@ _PROGRAM_COVER = re.compile(
     r"\A(?:[ \t]*[0-9]+[ \t]*\n)?[ \t\n]*"
     r"(?:Bộ Giáo dục và Đào tạo[ \t]*\n[ \t]*)?Trường Đại học Văn Lang[ \t]*\n"
     r"(?s:.*?)^[ \t]*Chương trình đào tạo[ \t]*$"
-    r"(?s:.*?)^[ \t]*Ngành đào tạo[ \t]*:[ \t]*(?P<name>[^\n]+)",
+    r"(?s:.*?)^[ \t]*(?:Tên )?Ngành(?: đào tạo)?[ \t]*[:：][ \t]*(?P<name>[^\n]+)",
     re.I | re.M,
 )
 # Compiled curricula have a running title, a page number and a school
@@ -42,11 +43,13 @@ _SUMMARY_COVER = re.compile(
     re.I | re.M,
 )
 PROGRAM_CODE_FIELD = (
-    r"(?:^|[\r\n])[ \t]*(?:mã[ \t]+(?:số[ \t]+)?ngành|(?:major|program)[ \t]+code)"
+    r"(?:^|[\r\n])[ \t]*(?:mã[ \t]+(?:số[ \t]+)?ngành(?:[ \t]+đào tạo)?|(?:major|program)[ \t]+code)"
     r"[ \t]*[:：]?[ \t\r\n]*([0-9]{7})(?=$|[^\w-])"
 )
-_COHORT_FIELD = re.compile(r"^[ \t]*(?:khóa|khoá|cohort)[ \t]*[:：][ \t]*K?([0-9]{2,3})\b", re.I | re.M)
-_TRAILING_PROGRAM_CODE = re.compile(r"[ \t]+mã(?: số| ngành)?[ \t]*:[ \t]*[0-9]{7}[ \t]*$", re.I)
+_TRAILING_PROGRAM_CODE = re.compile(
+    r"[ \t]+(?:mã(?: số(?: ngành)?| ngành(?: đào tạo)?)?|(?:major|program) code)"
+    r"[ \t]*[:：][ \t]*([0-9]{7})[ \t]*$", re.I,
+)
 _OVERVIEW = re.compile(r"\Atổng quan\n(?P<name>[^\n]+?) là ngành học\b", re.IGNORECASE)
 _NAME = re.compile(r"[^\W\d_][\w &\-–—()]{0,119}")
 # These translations identify an already verified local program. An alias
@@ -79,6 +82,7 @@ def _identify_subject(content: str) -> tuple[str | None, str]:
     if match is None:
         return None, "unrecognized_declaration" if opening else "empty_opening_chunk"
     name = _TRAILING_PROGRAM_CODE.sub("", match["name"]).strip()
+    name = re.sub(r"[ \t]+[-–—][ \t]*K\d{2,3}$", "", name, flags=re.I)
     if not _NAME.fullmatch(name) or re.search(r"\b(?:chuyên ngành|ngành)\b", name, re.I):
         return None, "invalid_subject_name"
     if major_key(name) in {"chưa xác định", "chưa cập nhật", "đang cập nhật", "không rõ"}:
@@ -87,17 +91,26 @@ def _identify_subject(content: str) -> tuple[str | None, str]:
     if match.re == _OVERVIEW:
         name = re.sub(r" \([^()]+\)$", "", name)
     # A sheet with several subject declarations needs manual disambiguation.
-    if re.search(r"^[ \t]*(?:tên ngành(?: đào tạo)?|ngành(?: đào tạo)?)[ \t]*:", opening[match.end():], re.I | re.M):
+    if re.search(r"^[ \t]*(?:(?:tên )?ngành(?: đào tạo)?|major|program(?:me)? name)[ \t]*[:：]", opening[match.end():], re.I | re.M):
         return None, "multiple_declarations"
-    return name, "overview_definition" if match.re == _OVERVIEW else "subject_header"
+    name = _ENGLISH_ALIASES.get(major_key(name), name)
+    return name[0].upper() + name[1:], "overview_definition" if match.re == _OVERVIEW else "subject_header"
 
 
-def _opening_cohort(content: str) -> str | None:
+def opening_fields(content: str) -> tuple[str | None, set[str]]:
+    """Read only the program declaration, never an unrelated 'Mã số' in body text."""
     opening = unicodedata.normalize("NFC", content.strip()).replace("\r\n", "\n")
-    numbers = set(_COHORT_FIELD.findall(opening))
-    if cover := _SUMMARY_COVER.match(opening):
-        numbers.update(value for value in (cover["intake"], cover["cohort"]) if value)
-    return "k" + numbers.pop() if len(numbers) == 1 else None
+    match = _HEADER.match(opening) or _PROGRAM_COVER.match(opening) or _SUMMARY_COVER.match(opening)
+    if not match:
+        return None, set()
+    numbers = set()
+    if match.re == _SUMMARY_COVER:
+        numbers.update(value for value in (match["intake"], match["cohort"]) if value)
+    name = _TRAILING_PROGRAM_CODE.sub("", match["name"]).strip()
+    if label := re.search(r"[ \t]+[-–—][ \t]*K([0-9]{2,3})$", name, re.I):
+        numbers.add(label[1])
+    code = _TRAILING_PROGRAM_CODE.search(match["name"])
+    return code[1] if code else None, {"k" + value for value in numbers}
 
 
 def subject_name(content: str) -> str | None:
@@ -109,7 +122,6 @@ class MajorEvidence:
     name: str
     source: RetrievedChunk
     header_ids: list[UUID] = field(default_factory=list)
-    cohort_codes: dict[str, dict[str, RetrievedChunk]] = field(default_factory=dict)
 
 
 @dataclass
@@ -123,6 +135,8 @@ class MajorCatalog:
             r"[?!.] (?:please answer in (?:english|vietnamese)|hãy trả lời bằng tiếng (?:anh|việt))[.!]?$",
             "", major_key(question),
         )
+        if reverse := re.fullmatch(r"(?:ngành )?(.+?) (?:có )?mã (?:số )?ngành(?: đào tạo)? là (?:gì|bao nhiêu)[?!.]*", text):
+            text = "mã ngành " + reverse[1]
         match = re.fullmatch(
             r"(?:mã (?:số )?ngành(?: đào tạo)?(?: của)?|(?:what (?:is|are) the )?(?:major|program) codes? (?:for|of)) "
             r"(.+?)(?: (?:lần lượt )?là (?:gì|bao nhiêu)|,? respectively)?[?!.]*", text,
@@ -130,15 +144,18 @@ class MajorCatalog:
         if not match:
             return []
         pairs = []
-        for part in re.split(r", (?:và |and )?| (?:và|and) ", match[1]):
-            item = re.fullmatch(r"(?:ngành )?(.+?) (?:khóa |khoá |cohort )?(k[0-9]{2,3})", part)
+        for part in re.split(r"(?<=\d)(?:, (?:và |and )?| (?:và|and) )", match[1]):
+            item = re.fullmatch(
+                r"(?:ngành )?(.+?) (?:(?:(?:khóa|khoá|cohort) k?|k)([0-9]{2,3})"
+                r"|(?:(?:năm )?(?:tuyển sinh|nhập học)(?: năm)?|intake(?: year)?) (20[0-9]{2}))", part,
+            )
             if not item:
                 return []
             key = _ENGLISH_ALIASES.get(item[1], item[1])
             if not _NAME.fullmatch(key):
                 return []
             entry = self.majors.get(key)
-            pairs.append((entry.name if entry else key, item[2]))
+            pairs.append((entry.name if entry else key, "k" + item[2] if item[2] else item[3]))
         return pairs if any(major_key(name) in self.majors for name, _ in pairs) else []
 
     def named_in(self, question: str) -> list[str]:
@@ -209,8 +226,4 @@ def read_major_catalog(session: Session, filters: RetrievalFilters | None, *,
             )
             entry = catalog.majors.setdefault(key, MajorEvidence(name, source))
             entry.header_ids.append(row.chunk_id)
-            if cohort := _opening_cohort(row.content):
-                codes = entry.cohort_codes.setdefault(cohort, {})
-                for code in re.findall(PROGRAM_CODE_FIELD, row.content[:1000], re.I):
-                    codes.setdefault(code, source)
     return catalog

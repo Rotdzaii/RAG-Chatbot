@@ -13,7 +13,7 @@ from sqlalchemy import delete, select
 import test_source_activation as fixture
 from rag.major_catalog import read_major_catalog, subject_name
 from rag.langchain_pipeline import GroundedAnswer
-from rag.models import Chunk, Document, Message, QuestionTurn
+from rag.models import Chunk, Document, Message, QuestionTurn, SourceFileVersion
 from rag.qa import answer_question
 from rag.qa_diagnostics import QuestionDiagnostics
 from rag.query_processing import process_query
@@ -236,6 +236,61 @@ class MultiDocumentTests(unittest.TestCase):
                 self.assertIsNone(subject_name(text))
         self.assertEqual(subject_name("Tổng quan\nDesign (Thiết kế) là ngành học về tạo hình."), "Design")
         self.assertEqual(subject_name("Trường: Đại học Văn Lang\nNgành: Âm nhạc\nPhạm vi: K32"), "Âm nhạc")
+
+    def seed_curriculum_pages(self, header, body, *, changed=False):
+        with self.db.sessions.begin() as session:
+            doc = Document(id=uuid4(), filename="tài liệu.pdf", mime_type="application/pdf")
+            version = SourceFileVersion(content_hash="a"*64, mime_type=doc.mime_type, byte_size=123)
+            doc.file_versions.append(version)
+            for i, (text, page) in enumerate(((header, 1), (body, 39))):
+                if i and changed:
+                    version = SourceFileVersion(content_hash="b"*64, mime_type=doc.mime_type, byte_size=100)
+                    doc.file_versions.append(version)
+                doc.chunks.append(Chunk(content=text, page_start=page, page_end=page,
+                                        chunk_index=i, source_file_version=version))
+            session.add(doc)
+            return str(doc.id)
+
+    def test_cross_page_code_is_scoped_and_works_without_the_provider(self):
+        document = self.seed_curriculum_pages(
+            "1\nTrường Đại học Văn Lang\nChương trình đào tạo\nNgành đào tạo: Thiết kế công nghiệp   Mã số: 7210402",
+            "Theo Quy chế tuyển sinh năm 2021\nLƯU ĐỒ CHƯƠNG TRÌNH MÔN HỌC NGÀNH TKCN - K27",
+        )
+        self.resolver.side_effect = TimeoutError
+        for question, expected in (
+            ("Ngành Thiết kế công nghiệp khóa 27 có mã ngành là gì?", "Mã ngành là"),
+            ("What is the major code for Industrial Design K27?", "The major code is"),
+            ("Mã ngành Thiết kế công nghiệp K27 là gì? Hãy trả lời bằng tiếng Anh.", "The major code is"),
+            ("What is the program code for Industrial Design cohort 27? Please answer in Vietnamese.", "Mã ngành là"),
+        ):
+            result = self.ask(question)
+            self.assertIn(expected + " 7210402 [1][2]", result["answer"])
+            self.assertEqual([(s["document_id"], s["page_start"]) for s in result["sources"]],
+                             [(document, 1), (document, 39)])
+        for scope in ("K28", "tuyển sinh năm 2021"):
+            answer = self.ask(f"Mã ngành Thiết kế công nghiệp {scope} là gì?")
+            self.assertEqual(answer["sources"], [])
+            self.assertNotIn("7210402", answer["answer"])
+        self.assertEqual(self.ask("Mã ngành Thiết kế công nghiệp K27 là gì?", top_k=1)["sources"], [])
+        self.resolver.assert_not_called()
+
+    def test_cross_page_lookup_rejects_other_documents_versions_and_unsupported_fields(self):
+        self.seed_curriculum_pages("Tên ngành: Thiết kế công nghiệp\nMã ngành: 7210402", "Khóa: K27", changed=True)
+        self.seed("Ngành: Thiết kế công nghiệp\nKhóa: K27\nMã số: 7777777")
+        self.seed("Ngành: Thiết kế công nghiệp\nMã ngành: 7210402")
+        self.seed_curriculum_pages("Ngành: Thiết kế công nghiệp\nMã ngành: 7210402",
+                                   "Lưu đồ chương trình môn học ngành KTPM - K27\nKhóa: K27")
+        self.seed_curriculum_pages("Ngành: Thiết kế công nghiệp\nMã ngành: 7210402", "Ngành: Khác\nKhóa: K27")
+        self.seed_curriculum_pages("Ngành: Thiết kế công nghiệp\nMã ngành: 7210402", "Khóa: K27\nKhóa: K25")
+        result = self.ask("Mã ngành Thiết kế công nghiệp K27 là gì?")
+        self.assertEqual(result["sources"], [])
+        self.assertNotRegex(result["answer"], r"\d{7}")
+
+    def test_intake_year_and_english_fields_do_not_imply_a_cohort(self):
+        self.seed("Program name: Software Engineering\nMajor code: 7480103\nIntake year: 2020")
+        self.assertIn("7480103 [1]", self.ask("Mã số ngành Kỹ thuật phần mềm tuyển sinh năm 2020 là gì?")["answer"])
+        self.assertEqual(self.ask("Mã ngành Kỹ thuật phần mềm K26 là gì?")["sources"], [])
+        self.assertIsNone(subject_name("Major: Software Engineering\nProgram name: Industrial Design"))
 
     def seed_compiled_programs(self):
         business = self.seed("Bản biên soạn\n1\nTRƯỜNG ĐẠI HỌC VĂN LANG • DỮ LIỆU KIỂM THỬ\n"

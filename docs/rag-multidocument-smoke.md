@@ -64,7 +64,9 @@ try {
 ## Cổng hồi quy trước khi cập nhật develop
 
 Bộ ca `evals/smoke/rag-regression.json` chứa bốn câu báo lỗi, hai chiều yêu cầu đổi ngôn ngữ,
-một ca hỏi theo mã học phần và một ca thiếu dữ kiện thật. Câu mã ngành K26 phải trả
+một ca hỏi theo mã học phần và một ca thiếu dữ kiện thật. Năm ca bổ sung kiểm tra
+mã ngành K27 bằng hai ngôn ngữ với căn cứ ở trang 1 và 39, câu hỏi hai khóa khác nhau,
+năm tuyển sinh 2020 và khóa K29 chưa được xác nhận. Câu mã ngành K26 phải trả
 đúng thứ tự Quản trị kinh doanh và Kỹ thuật phần mềm, mỗi mã dẫn đến trang 1
 của đúng PDF. Cổng kiểm tra ngôn ngữ câu
 trả lời, dữ kiện và trích dẫn PDF theo hash, trang, nội dung. Với ca phân tích nghề
@@ -74,7 +76,8 @@ Chuẩn bị ba PDF khớp SHA-256 trong bộ ca gồm hai ngành K26 và Thiế
 staging đã chạy migration, dùng cùng profile embedding với runner. Dùng runtime
 `staging` đã cấu hình riêng, hoặc database loopback tên `rag_regression_staging`
 với runtime local cho lần chạy staging trên máy. Cổng truy vấn corpus trong giao dịch chỉ đọc và dừng nếu thiếu bản tài liệu đang bật
-hoặc profile không khớp. Sau đó, cổng chạy lại bốn câu có `sse: true` qua API SSE, dùng một tài khoản
+hoặc profile không khớp. Cổng cũng dừng nếu kho bật thêm nguồn ngoài bộ ca, có bản trùng,
+thiếu đoạn, thiếu vector hoặc có cảnh báo nhận diện chương trình. Sau đó, cổng chạy lại sáu câu có `sse: true` qua API SSE, dùng một tài khoản
 thử được tạo trong tiến trình và dọn các lượt thử khỏi staging sau khi chạy.
 
 Từ `backend` của checkout PR đã commit, chạy sau khi biến môi trường staging và

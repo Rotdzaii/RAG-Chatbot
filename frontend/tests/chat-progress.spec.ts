@@ -140,7 +140,7 @@ async function streamingFixture(page: Page, history = false) {
       requests[index].response.write(frame.subarray(0, split))
       requests[index].response.end(frame.subarray(split))
     },
-    error(index = 0) { requests[index].response.end(`event: error\ndata: ${JSON.stringify({ request_id: requests[index].body.request_id, status: 503, detail: 'private provider detail' })}\n\n`) },
+    error(index = 0, detail = 'private provider detail') { requests[index].response.end(`event: error\ndata: ${JSON.stringify({ request_id: requests[index].body.request_id, status: 503, detail })}\n\n`) },
     async close() { for (const item of requests) item.response.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) },
   }
 }
@@ -676,6 +676,20 @@ for (const width of [1440, 390]) {
     } finally { await mock.close() }
   })
 }
+
+test('SSE budget failure explains the limit without signing the user out', async ({ page }) => {
+  const mock = await streamingFixture(page)
+  try {
+    await page.goto('/chat')
+    await send(page)
+    await mock.received()
+    mock.error(0, 'AI service budget')
+    await expect(page.locator('.message-error')).toContainText('Dịch vụ AI tạm thời vượt hạn mức')
+    await expect(page.getByRole('button', { name: 'Thử lại', exact: true })).toBeVisible()
+  } finally {
+    await mock.close()
+  }
+})
 
 for (const failure of ['error-event', 'disconnect']) {
   test(`SSE HTTP mock: ${failure} stops waiting, safe retry reuses request ID and turn`, async ({ page }) => {

@@ -1,12 +1,13 @@
 from dataclasses import dataclass, replace
 import re
+from time import perf_counter
 from typing import Literal, Sequence
 from uuid import UUID
 
 from langchain_core.documents import Document
 from sqlalchemy.orm import Session
 
-from rag.answer_language import AnswerLanguageError, language_error_message
+from rag.answer_language import AnswerLanguageError, explicit_answer_language, language_error_message
 from rag.citations import cited_source_indices, strip_unverified_citation_locations
 from rag.embeddings import uses_ollama_embeddings, uses_openrouter_embeddings
 from rag.external_answers import (
@@ -208,7 +209,21 @@ def answer_question(
     web_search_enabled: bool = False,
 ) -> QuestionAnswer:
     notify("query")
-    query_result = _recover_mixed_question(process_query(question, history), question)
+    # A fully specified code lookup is deterministic even during a provider outage.
+    catalog = None
+    started = perf_counter()
+    if _PROGRAM_FACT_REQUEST.search(question) and re.search(r"\b(?:k?\d{2,3}|20\d{2})\b", question, re.I):
+        catalog = read_major_catalog(session, filters)
+    if catalog and catalog.code_requests(question):
+        language = explicit_answer_language(question) or (
+            "en" if re.match(r"\s*(?:what|major|program)\b", question, re.I) else "vi"
+        )
+        query_result = QueryProcessingResult(
+            action="search", standalone_query=question, clarification=None, history_used=False,
+            elapsed_ms=(perf_counter() - started) * 1000, answer_language=language,
+        )
+    else:
+        query_result = _recover_mixed_question(process_query(question, history), question)
     targeted_local_question = _PROGRAM_FACT_REQUEST.search(question) or (
         _PROGRAM_CONTEXT.search(question) and (
             curriculum_course(question) or (
@@ -217,7 +232,7 @@ def answer_question(
         )
     )
     if query_result.action == "clarify" and targeted_local_question:
-        catalog = read_major_catalog(session, filters)
+        catalog = catalog or read_major_catalog(session, filters)
         names = catalog.named_in(question)
         if len(names) == 1 or catalog.code_requests(question):
             query_result = replace(query_result, action="search", scope="answer", standalone_query=question,
@@ -257,6 +272,7 @@ def answer_question(
         else:
             result = _answer_internal(
                 session, question, query_result, top_k, history, filters, diagnostics, diverse_answers,
+                catalog=catalog,
             )
     except AnswerLanguageError:
         result = QuestionAnswer(
@@ -366,7 +382,7 @@ def _answer_internal(
     session: Session, question: str, query_result: QueryProcessingResult, top_k: int,
     history: Sequence[HistoryMessage], filters: RetrievalFilters | None,
     diagnostics: QuestionDiagnostics | None,
-    diverse_answers: bool,
+    diverse_answers: bool, *, catalog: MajorCatalog | None = None,
 ) -> QuestionAnswer:
     from config import settings
 
@@ -376,13 +392,12 @@ def _answer_internal(
 
     config = {"callbacks": [LangChainTraceHandler()]} if getattr(settings, "rag_trace_enabled", False) else None
     parts = query_result.major_queries
-    catalog = None
     codes = []
     if query_result.scope in ("answer", "compare") and (
         parts or (_PROGRAM_CONTEXT.search(question) and (curriculum_course(question) or curriculum_course(standalone)))
         or _PROGRAM_FACT_REQUEST.search(question)
     ):
-        catalog = read_major_catalog(session, filters)
+        catalog = catalog or read_major_catalog(session, filters)
         if query_result.answer_language in (None, "vi", "en", "ja"):
             codes = catalog.code_requests(question)
         if codes:
@@ -422,7 +437,9 @@ def _answer_internal(
             else:
                 resolution = Resolution(Outcome.ANSWERED)
         elif codes:
-            answer, sources, resolution = answer_cohort_codes(catalog, codes, query_result.answer_language)
+            answer, sources, resolution = answer_cohort_codes(
+                session, catalog, codes, query_result.answer_language, filters, top_k,
+            )
         else:
             if history and len(parts) == 1:
                 focus = _resolve_major_followup(catalog, question, history, parts[0])

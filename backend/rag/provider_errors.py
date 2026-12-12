@@ -39,7 +39,9 @@ def provider_status_code(error: BaseException) -> int | None:
     if isinstance(error, ProviderCallError):
         return error.provider_status_code
     for item in exception_chain(error):
-        for attribute in ("status_code", "code"):
+        if isinstance(item, httpx.HTTPStatusError):
+            return item.response.status_code
+        for attribute in ("provider_status_code", "status_code", "code"):
             try:
                 value = getattr(item, attribute, None)
             except Exception:  # pragma: no cover - defensive for provider properties
@@ -51,6 +53,23 @@ def provider_status_code(error: BaseException) -> int | None:
             ):
                 return value
     return None
+
+
+def provider_failure(error: BaseException) -> str | None:
+    """Map provider errors to public, non-sensitive categories only."""
+    status = provider_status_code(error)
+    reason = {401: "credentials", 402: "budget", 403: "forbidden", 408: "timeout",
+              429: "rate_limit", 504: "timeout"}.get(status)
+    if reason:
+        return reason
+    if getattr(error, "provider_error_kind", None) == "timeout" or provider_error_kind(error) == "timeout":
+        return "timeout"
+    return None
+
+
+def question_error_detail(error: BaseException, fallback: str) -> str:
+    reason = provider_failure(error)
+    return f"AI service {reason}" if reason else fallback
 
 
 class ProviderCallError(RuntimeError):
