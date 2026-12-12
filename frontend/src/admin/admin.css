@@ -15,6 +15,8 @@
 .admin-button:hover:not(:disabled) { border-color: #929ab0; background: #f8f9fc; }
 .admin-button--primary { background: var(--vlu-red); border-color: var(--vlu-red); color: #fff; }
 .admin-button--primary:hover:not(:disabled) { background: #b91a2c; border-color: #b91a2c; }
+.admin-button--resume { background: #167044; border-color: #167044; color: #fff; }
+.admin-button--resume:hover:not(:disabled) { background: #105533; border-color: #105533; }
 .admin-button--danger-text { border-color: transparent; background: transparent; color: #b7192b; }
 .admin-full-width { width: 100%; }
 .admin-source-list { padding: 0; margin: 0; list-style: none; }

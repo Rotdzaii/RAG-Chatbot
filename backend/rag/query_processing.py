@@ -11,7 +11,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import ValidationError
 
-from rag.answer_language import detect_language
+from rag.answer_language import detect_language, explicit_answer_language
 from rag.chat_models import chat_model
 from rag.openrouter_streaming import structured_output
 from rag.query_contract import (
@@ -175,10 +175,13 @@ def process_query(
         len(history),
         elapsed_ms,
     )
-    language = decision.requested_answer_language
+    language = explicit_answer_language(question)
     if language is None:
-        language = "en" if _ENGLISH_QUESTION.match(normalized) else (
-            decision.answer_language or detect_language(normalized)
+        # The planner can mistake translated search text or earlier turns for a
+        # language request. Determine the default from this user's turn first.
+        current_turn = re.sub(r"^(?:(?:\d+[.)]|[-*>])\s+)+", "", normalized).strip(' “…”"')
+        language = "en" if _ENGLISH_QUESTION.match(current_turn) else (
+            detect_language(current_turn) or decision.answer_language
         )
     return QueryProcessingResult(
         action=decision.action,

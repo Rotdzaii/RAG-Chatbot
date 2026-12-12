@@ -117,23 +117,30 @@ class SourceActivationTests(unittest.TestCase):
                 migration["downgrade"]()
             self.assertEqual(connection.exec_driver_sql("SELECT id FROM documents ORDER BY id").scalars().all(), [1, 2])
 
-    def test_pause_is_admin_only_strict_idempotent_and_does_not_reindex(self):
+    def test_status_is_admin_only_strict_idempotent_and_does_not_reindex(self):
         source_id = self.seed()
         self.embed.reset_mock()
         first = self.status(source_id, False)
         self.assertEqual(first.status_code, 200, first.text)
         second = self.status(source_id, False)
         self.assertEqual(first.json()["updated_at"].rstrip("Z"), second.json()["updated_at"].rstrip("Z"))
-        for invalid in (True, "false", 0, None):
+        for invalid in ("true", "false", 0, 1, None):
             self.assertEqual(self.status(source_id, invalid).status_code, 422)
         self.assertEqual(self.client.patch(f"/admin/knowledge-sources/{source_id}/status", json={"is_active": False, "filename": "ignored"}).status_code, 422)
         self.assertEqual(self.status(uuid4(), False).status_code, 404)
         self.assertFalse(self.client.get(f"/admin/knowledge-sources/{source_id}").json()["is_active"])
+        resumed = self.status(source_id, True)
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        self.assertTrue(resumed.json()["is_active"])
+        self.assertEqual(
+            self.status(source_id, True).json()["updated_at"].rstrip("Z"),
+            resumed.json()["updated_at"].rstrip("Z"),
+        )
         self.embed.assert_not_called()
         self.as_user(uuid4())
-        self.assertEqual(self.status(source_id, False).status_code, 403)
+        self.assertEqual(self.status(source_id, True).status_code, 403)
         del app.dependency_overrides[get_authenticated_user]
-        self.assertEqual(self.status(source_id, False).status_code, 401)
+        self.assertEqual(self.status(source_id, True).status_code, 401)
 
     def test_state_filter_counts_pages_and_detail_without_hiding_disabled_sources(self):
         enabled = self.seed()
@@ -169,9 +176,9 @@ class SourceActivationTests(unittest.TestCase):
             candidates = retrieve_candidates(session, "Question", top_k=20)
         scorer = Mock(side_effect=lambda rows: list(reversed(rows)))
         self.assertEqual([row.document_id for row in scorer(candidates)], [enabled])
-        self.assertEqual(self.status(disabled, True).status_code, 422)
+        self.assertEqual(self.status(disabled, True).status_code, 200)
         with self.sessions() as session:
-            self.assertEqual(retrieve_chunks(session, "Question", top_k=1)[0].document_id, enabled)
+            self.assertEqual(retrieve_chunks(session, "Question", top_k=1)[0].document_id, disabled)
 
     def test_paused_file_replacement_keeps_paused_state(self):
         for mime, name, content in (
@@ -187,7 +194,7 @@ class SourceActivationTests(unittest.TestCase):
                 version = session.scalar(select(SourceFileVersion).where(SourceFileVersion.document_id == source_id).order_by(SourceFileVersion.created_at.desc()))
             self.assertEqual(self.client.get(f"/source-files/{version.id}").content, content)
 
-    def test_pause_preserves_saved_answers_citations_and_original_access(self):
+    def test_resume_restores_retrieval_with_the_original_version_and_saved_citations(self):
         source_id = self.seed()
         owner = uuid4()
         self.as_user(owner)
@@ -204,12 +211,12 @@ class SourceActivationTests(unittest.TestCase):
         self.assertEqual(paused.json()["sources"], [])
         self.assertEqual(self.client.get(f"/source-files/{version_id}").content, b"old document")
         self.as_user(self.admin)
-        self.assertEqual(self.status(source_id, True).status_code, 422)
+        self.assertEqual(self.status(source_id, True).status_code, 200)
         self.as_user(owner)
-        still_paused = self.client.post("/questions", json={"question": "Question"})
-        self.assertEqual(still_paused.status_code, 200, still_paused.text)
-        self.assertEqual(still_paused.json()["sources"], [])
-        self.assertEqual(self.model.call_count, 1)
+        reopened = self.client.post("/questions", json={"question": "Question"})
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        self.assertEqual(reopened.json()["sources"][0]["source_file_version_id"], version_id)
+        self.assertEqual(self.model.call_count, 2)
         with self.sessions() as session:
             self.assertEqual([(session.get(Message, id).id, session.get(Message, id).content, session.get(Message, id).citations) for id, _, _ in saved], saved)
 

@@ -164,8 +164,8 @@ export function adminError(error: unknown): string {
   return 'Thao tác chưa hoàn tất. Hãy thử lại sau.'
 }
 
-export async function pauseSource(token: string, id: string) {
+export async function setSourceStatus(token: string, id: string, active: boolean) {
   return (await authorizedRequest(`/admin/knowledge-sources/${encodeURIComponent(id)}/status`, token, {
-    method: 'PATCH', body: JSON.stringify({ is_active: false }),
+    method: 'PATCH', body: JSON.stringify({ is_active: active }),
   })).json()
 }

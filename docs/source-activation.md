@@ -1,14 +1,14 @@
-# Tạm ngưng nguồn tri thức
+# Tạm ngưng và mở lại nguồn tri thức
 
 ## API và trạng thái
 
 `PATCH /admin/knowledge-sources/{source_id}/status` nhận JSON
-`{"is_active": false}` và yêu cầu quyền Admin. Body chỉ nhận boolean `false`.
+`{"is_active": false}` để tạm ngưng hoặc `{"is_active": true}` để mở lại. Route yêu cầu quyền Admin và nhận giá trị boolean.
 Thiếu xác thực trả 401, sai quyền trả 403,
 không tìm thấy nguồn 404, body/UUID không hợp lệ 422, lỗi DB 503 an toàn.
 
-API chỉ đổi `is_active` và `updated_at` của nguồn đang hoạt động. Tạm ngưng không
-tạo embedding hay chỉ mục mới. Gửi lại yêu cầu tạm ngưng giữ timestamp.
+API cập nhật `is_active` và `updated_at` khi trạng thái thay đổi. Mở lại dùng
+chỉ mục sẵn có của tài liệu. Gửi lại cùng trạng thái giữ nguyên timestamp.
 Transaction lỗi rollback về trạng thái trước.
 
 `GET /admin/knowledge-sources?is_active=true|false` lọc cả tổng số lẫn trang kết
@@ -31,8 +31,9 @@ Tắt nguồn ảnh hưởng truy vấn/câu hỏi mới. Không sửa câu tr�
 message đã lưu; không thu hồi original đã được trích dẫn trong hội thoại thuộc
 người dùng. `GET /source-files/{version_id}` giữ kiểm tra quyền hiện có.
 
-Thay file PDF/TXT giữ nguyên trạng thái của nguồn. Giao diện chỉ có điều khiển
-tạm ngưng trong tab Đang sử dụng, cho từng nguồn hoặc các nguồn được chọn.
+Thay file PDF/TXT giữ trạng thái của nguồn. Trong tab Tạm ngưng, chọn một hoặc
+nhiều tài liệu trên trang hiện tại rồi nhấn nút **Mở lại**. Nguồn được mở lại
+xuất hiện trong tab Đang sử dụng và tham gia các lượt tìm kiếm mới.
 
 ## Migration và phạm vi
 
@@ -56,7 +57,7 @@ Activation tests dùng SQLite và storage tạm; mock embedding, query processin
 và generation. Query retrieval thật được thực thi trong SQLite bằng
 hàm cosine thay pgvector, với nguồn tắt gần hơn nguồn bật để phát hiện việc lọc
 sai sau LIMIT. Kiểm tra migration backfill/default/downgrade, strict body,
-phân quyền, idempotency, từ chối bật lại, phân trang theo trạng thái, thay PDF/TXT,
+phân quyền, idempotency, truy xuất sau khi mở lại, phân trang theo trạng thái, thay PDF/TXT,
 rollback, câu hỏi mới và bất biến của answer/citation cũ.
 
 Fixture chỉ thay biểu diễn JSONB/VECTOR cho SQLite; không gọi Gemini, URL thật

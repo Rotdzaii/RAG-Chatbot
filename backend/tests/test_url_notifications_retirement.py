@@ -58,7 +58,6 @@ class URLNotificationRetirementTests(unittest.TestCase):
         legacy_id = self.save_legacy_notification(source_id)
         self.fixture.embed.reset_mock()
         self.assertEqual(self.fixture.status(source_id, False).status_code, 200)
-        self.assertEqual(self.fixture.status(source_id, True).status_code, 422)
         with self.sessions() as session:
             source = session.get(Document, source_id)
             self.assertEqual((source.category, source.audience, source.is_active), ("policy", "staff", False))

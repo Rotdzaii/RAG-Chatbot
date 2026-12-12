@@ -766,7 +766,8 @@ class MultiDocumentTests(unittest.TestCase):
 
         question = "What is the major code and training duration for Software Engineering at Van Lang\nUniversity?"
         self.structured.invoke.return_value = {
-            "action": "search", "standalone_query": question, "answer_language": "en",
+            "action": "search", "standalone_query": question, "answer_language": "vi",
+            "requested_answer_language": "vi",
             "major_queries": [{"major": "Software Engineering", "question": question}],
         }
         self.db.model.side_effect = AssertionError("Labeled fields should not require answer generation")
@@ -786,6 +787,41 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertIn("Mã ngành là 7480999", result["answer"])
         self.assertIn("3,5 năm", result["answer"])
         self.assertEqual([source["page_start"] for source in result["sources"]], [1])
+
+    def test_requested_objective_keeps_its_own_excerpt_if_generation_only_cites_outcomes(self):
+        name = "Thiết kế công nghiệp"
+        question = f"Phân tích mục tiêu đào tạo và chuẩn đầu ra ngành {name}."
+        objective = "Chương trình cung cấp kiến thức nền tảng về thiết kế sản phẩm và phân tích thị trường."
+        with self.db.sessions() as session:
+            rows = [
+                (1, f"Ngành: {name}\n1. Mục tiêu\n1.1. Mục tiêu chung:\n{objective}"),
+                (3, "Chuẩn đầu ra\nELO 3: Sinh viên phát triển ý tưởng, phác thảo và dựng mô hình."),
+            ]
+            session.add(Document(
+                filename="career.pdf", mime_type="application/pdf", is_active=True,
+                chunks=[Chunk(
+                    chunk_index=index, page_start=page, page_end=page, content=content,
+                    embedding=[1.] + [0.] * 767,
+                ) for index, (page, content) in enumerate(rows)],
+            ))
+            session.commit()
+
+        self.structured.invoke.return_value = {
+            "action": "search", "standalone_query": question, "answer_language": "vi",
+            "major_queries": [{"major": name, "question": question}],
+        }
+
+        def answer(prompt):
+            context = prompt.to_messages()[1].content
+            match = re.search(r"\[(\d+)\]\nFilename: career\.pdf\nChunk index: 1", context)
+            self.assertIsNotNone(match)
+            return f"Sinh viên phát triển ý tưởng, phác thảo và dựng mô hình [{match[1]}]."
+
+        self.db.model.return_value = GroundedModelStub(answer)
+        result = self.ask(question)
+        citations_by_page = {source["page_start"]: source["citation"] for source in result["sources"]}
+        self.assertEqual(set(citations_by_page), {1, 3})
+        self.assertIn(f"> “{objective}” [{citations_by_page[1]}]", result["answer"])
 
     def test_named_curriculum_course_recovers_scope_and_reserves_both_exact_records(self):
         name = "Thiết kế công nghiệp"

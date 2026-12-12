@@ -120,6 +120,33 @@ class QueryProcessingTests(unittest.TestCase):
         self.assertIn("current question has priority", rendered)
         self.assertIn("Never force a new", rendered)
 
+    def test_response_language_comes_from_the_current_turn_or_literal_request(self) -> None:
+        history = [HistoryMessage(role="user", content="Trả lời bằng tiếng Việt nhé.")]
+        english = "What is the major code and training duration for Software Engineering at Van Lang University?"
+        vietnamese = "Mã ngành và thời gian đào tạo ngành Kỹ thuật phần mềm tại Đại học Văn Lang là gì?"
+        model, _ = query_model_returning(QueryDecision(
+            action="search", standalone_query=english, search_query=vietnamese,
+            answer_language="vi", requested_answer_language="vi",
+        ))
+        cases = (
+            (english, "en"),
+            ("1. " + english, "en"),
+            ('What does "Please answer in Vietnamese" mean?', "en"),
+            (english + " Please answer in Vietnamese.", "vi"),
+            (vietnamese + " Hãy trả lời bằng tiếng Anh nhé.", "en"),
+            (vietnamese + " Could you answer in English?", "en"),
+            (vietnamese + " Cậu trả lời bằng tiếng Anh đi.", "en"),
+            ("In French, " + english, "fr"),
+            ("日本語で答えてください。 " + english, "ja"),
+            (vietnamese, "vi"),
+        )
+        with patch("rag.query_processing._get_query_model", return_value=model):
+            for question, expected in cases:
+                with self.subTest(question=question):
+                    result = process_query(question, history)
+                    self.assertEqual(result.answer_language, expected)
+                    self.assertEqual(result.search_query, vietnamese)
+
     def test_provider_failure_is_distinct_and_logs_no_content(self) -> None:
         model, structured = query_model_returning({})
         provider_error = ResponseError(

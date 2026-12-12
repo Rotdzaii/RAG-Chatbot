@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from fastapi.responses import Response
 from google.genai.errors import APIError
 from langchain_google_genai._common import GoogleGenerativeAIError
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -292,14 +292,7 @@ def get_knowledge_source_detail(source_id: UUID) -> KnowledgeSourceItem:
 
 class SourceStatusPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    is_active: Literal[False]
-
-    @field_validator("is_active", mode="before")
-    @classmethod
-    def validate_pause(cls, value: object) -> Literal[False]:
-        if value is not False:
-            raise ValueError("Only pausing a source is supported (is_active must be false)")
-        return False
+    is_active: StrictBool
 
 
 class SourceStatusResponse(BaseModel):
@@ -315,8 +308,8 @@ def patch_source_status(source_id: UUID, request: SourceStatusPatch) -> SourceSt
         source = session.scalar(select(Document).where(Document.id == source_id).with_for_update())
         if source is None:
             raise HTTPException(status_code=404, detail="Knowledge source not found")
-        if source.is_active:
-            source.is_active = False
+        if source.is_active != request.is_active:
+            source.is_active = request.is_active
             source.updated_at = datetime.now(timezone.utc)
         response = SourceStatusResponse(id=source.id, is_active=source.is_active, updated_at=source.updated_at)
         session.commit()

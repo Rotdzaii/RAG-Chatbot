@@ -24,8 +24,10 @@ _MISSING = "Chưa đủ thông tin trong các tài liệu đang sử dụng."
 _BUDGET = "Chưa đủ ngân sách đoạn trích để trả lời tiêu chí này."
 MAX_CHUNK_CHARACTERS = 1000  # Also bounds evidence from legacy or externally indexed chunks.
 MIN_CANDIDATES_PER_SEARCH = 10
+_OBJECTIVE_REQUEST = r"\bmục tiêu đào tạo\b"
+_OBJECTIVE_HEADING = r"(?:^|[\r\n])[ \t]*(?:[0-9.]+[ \t]+)?mục tiêu(?:[ \t]+(?:chung|cụ thể))?(?=$|[^\w-])"
 _CURRICULUM_FACETS = (
-    (r"\bmục tiêu đào tạo\b", r"(?:^|[\r\n])[ \t]*(?:[0-9.]+[ \t]+)?mục tiêu(?:[ \t]+(?:chung|cụ thể))?(?=$|[^\w-])"),
+    (_OBJECTIVE_REQUEST, _OBJECTIVE_HEADING),
     (r"\bchuẩn đầu ra\b", r"(?:^|[\r\n])[ \t]*(?:[0-9.]+[ \t]+)?chuẩn đầu ra(?=$|[^\w-])"),
     (r"\bnội dung (?:các )?học phần\b",
      r"(?:^|[\r\n])[ \t]*[0-9]{1,3}[ \t]+[0-9]{2}[a-z]{2,8}[0-9]{3,8}[ \t]+[^\r\n]+[0-9]+[ \t]*tc(?=$|[^\w-])"),
@@ -151,6 +153,38 @@ def _course_passages(hits: list[Document], course: str) -> list[Document]:
             passages.append(hit.model_copy(update={"page_content": hit.page_content[row.start():end].strip()}))
             break
     return passages or hits
+
+
+def _with_training_objective_excerpt(
+    answer: str, sources: dict[int, str], question: str, language: str | None,
+) -> str:
+    if not re.search(_OBJECTIVE_REQUEST, question, re.I):
+        return answer
+    cited = cited_source_indices(answer, max(sources, default=0))
+    if not cited:
+        return answer
+    objective_sources = {
+        index: list(re.finditer(_OBJECTIVE_HEADING, source, re.I))
+        for index, source in sources.items()
+    }
+    if any(objective_sources.get(index) for index in cited):
+        return answer
+    # Publish the verified passage as a separate excerpt when generation omitted
+    # its reference. This keeps the new citation attached to the source's words.
+    for index, headings in objective_sources.items():
+        for heading in reversed(headings):
+            remainder = sources[index][heading.end():].lstrip(" \t:\r\n")
+            paragraph = re.split(r"\r?\n[ \t]*(?:\r?\n|(?:\d+\.)+[ \t])", remainder, maxsplit=1)[0]
+            snippet = " ".join(paragraph.split())
+            if len(snippet) < 35 or "[" in snippet or "”" in snippet:
+                continue
+            if len(snippet) > 200:
+                snippet = snippet[:200].rsplit(" ", 1)[0] + "…"
+            label = {
+                "en": "Training objectives in the source", "ja": "資料に記載されている教育目標",
+            }.get(language, "Mục tiêu đào tạo trong tài liệu")
+            return f"{answer}\n\n{label}:\n\n> “{snippet}” [{index}]"
+    return answer
 
 
 def _with_original_excerpts(answer: str, sources: dict[int, str], question: str) -> str:
@@ -520,7 +554,9 @@ def answer_by_major(
         if criteria:
             columns.append(list(texts))
         else:
-            text = _with_original_excerpts(texts[0], sources, f"{original_question} {subquestion}")
+            question = f"{original_question} {subquestion}"
+            text = _with_training_objective_excerpt(texts[0], sources, question, answer_language)
+            text = _with_original_excerpts(text, sources, question)
             if _LINE_REQUEST.search(original_question) and cited_source_indices(text, len(documents)):
                 limitation = {
                     "en": "Verified line numbers are unavailable. See the citations for page locations when available.",

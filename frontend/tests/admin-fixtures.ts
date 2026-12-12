@@ -121,11 +121,12 @@ async function fixture(page: Page, options: { auth?: boolean; denied?: number; e
     }
     if (url.pathname.endsWith('/status')) {
       expect(request.method()).toBe('PATCH')
-      expect(request.postDataJSON()).toEqual({ is_active: false })
+      const change = request.postDataJSON()
+      expect(change).toEqual({ is_active: expect.any(Boolean) })
       const source = sources.find(item => url.pathname.includes(item.id))!
       const error = statusErrors.get(source.filename)
       if (error) { await route.fulfill({ status: error, json: { detail: 'private raw provider error' } }); return }
-      source.is_active = false
+      source.is_active = change.is_active
       await route.fulfill({ json: { id: source.id, is_active: source.is_active, updated_at: source.updated_at } }); return
     }
     if (request.method() === 'GET' && /^\/admin\/knowledge-sources\/[^/]+$/.test(url.pathname)) {

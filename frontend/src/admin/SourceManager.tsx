@@ -5,7 +5,7 @@ import { downloadFile } from '../downloadFile'
 import { AdminDialog } from './AdminDialog'
 import { SourceActions } from './SourceActions'
 import type { SourceAction } from './SourceActions'
-import { adminError, deleteSource, getSource, getSourceDownload, importSourceURL, listSources, pauseSource, replaceSourceFile, sourceDownloadError, sourceFile } from './adminApi'
+import { adminError, deleteSource, getSource, getSourceDownload, importSourceURL, listSources, replaceSourceFile, setSourceStatus, sourceDownloadError, sourceFile } from './adminApi'
 import type { KnowledgeSource } from './adminApi'
 import { useAdminMutation, useAdminResource } from './adminHooks'
 import { SourceSearch } from './SourceSearch'
@@ -52,10 +52,10 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
   const allSelected = items.length > 0 && selectedItems.length === items.length
 
   useEffect(() => {
-    if (dialog || !restoreTabFocus.current) return
+    if (dialog || mutation.pending || !restoreTabFocus.current) return
     restoreTabFocus.current = false
     selectedTab.current?.focus({ preventScroll: true })
-  }, [dialog])
+  }, [dialog, mutation.pending])
 
   function changePage(nextOffset: number) {
     setSelected(new Set())
@@ -75,16 +75,17 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
     mutation.clear()
   }
 
-  function pauseSources(sources: KnowledgeSource[]) {
+  function changeSourceStatus(sources: KnowledgeSource[], nextActive: boolean) {
+    if (mutation.pending || !sources.length) return
     const failures: StatusFailure[] = []
     setStatusFailures([])
     void mutation.run(async () => {
-      const results = await Promise.allSettled(sources.map(item => pauseSource(token, item.id)))
+      const results = await Promise.allSettled(sources.map(item => setSourceStatus(token, item.id, nextActive)))
       results.forEach((result, index) => {
         if (result.status === 'rejected') failures.push({ source: sources[index], reason: result.reason })
       })
       const count = sources.length - failures.length
-      return count ? `Đã tạm ngưng ${count} tài liệu.` : ''
+      return count ? `Đã ${nextActive ? 'mở lại' : 'tạm ngưng'} ${count} tài liệu.` : ''
     }, () => {
       failures.forEach(({ reason }) => onFailure(reason))
       setStatusFailures(failures)
@@ -97,6 +98,11 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
       close()
       reload()
     })
+  }
+
+  function changeSelectedStatus(sources: KnowledgeSource[]) {
+    if (active) open({ action: 'status', sources })
+    else changeSourceStatus(sources, true)
   }
 
   function validatedFile() {
@@ -143,10 +149,10 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
     {mutation.error && !dialog && <p className="admin-feedback admin-feedback--error" role="alert">{mutation.error}</p>}
     {statusFailures.length > 0 && <div className="admin-feedback admin-feedback--error admin-status-failures">
       <div role="alert">
-        <strong>Không thể tạm ngưng {statusFailures.length} tài liệu sau:</strong>
+        <strong>Không thể {active ? 'tạm ngưng' : 'mở lại'} {statusFailures.length} tài liệu sau:</strong>
         <ul>{statusFailures.map(({ source, reason }) => <li key={source.id}><strong>{source.filename}</strong> · {adminError(reason)}</li>)}</ul>
       </div>
-      <button className="admin-button" disabled={mutation.pending} onClick={() => open({ action: 'status', sources: statusFailures.map(({ source }) => source) })}>Thử lại các mục lỗi</button>
+      <button className="admin-button" disabled={mutation.pending} onClick={() => changeSelectedStatus(statusFailures.map(({ source }) => source))}>Thử lại các mục lỗi</button>
     </div>}
     <div className="admin-register__tabs" role="tablist" aria-label="Trạng thái tài liệu">
       {sourceTabs.map(tab => <button
@@ -177,21 +183,23 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
         </button>
       </div>}
       <div className="admin-source-columns">
-        {active ? <input id="admin-source-select-all" className="admin-source-checkbox" type="checkbox" aria-label="Chọn tất cả tài liệu trên trang này"
+        <input id="admin-source-select-all" className="admin-source-checkbox" type="checkbox" aria-label="Chọn tất cả tài liệu trên trang này"
           checked={allSelected} disabled={mutation.pending || !items.length}
           ref={input => { if (input) input.indeterminate = selectedItems.length > 0 && !allSelected }}
-          onChange={event => setSelected(new Set(event.target.checked ? items.map(item => item.id) : []))} /> : <span />}
-        {active ? <label className="admin-source-select-label" htmlFor="admin-source-select-all">
+          onChange={event => setSelected(new Set(event.target.checked ? items.map(item => item.id) : []))} />
+        <label className="admin-source-select-label" htmlFor="admin-source-select-all">
           {selectedItems.length ? <span role="status">Đã chọn {selectedItems.length}</span> : <><span className="admin-source-column-name">Tên tài liệu</span><span className="admin-source-select-page">Chọn cả trang</span></>}
-        </label> : <span>Tên tài liệu</span>}
+        </label>
         <span className="admin-source-date">Cập nhật</span>
-        {active && <button className="admin-button admin-source-status-button" disabled={!selectedItems.length || mutation.pending}
-          onClick={() => open({ action: 'status', sources: selectedItems })}>Tạm ngưng</button>}
+        <button type="button" className={active ? 'admin-button admin-source-status-button' : 'admin-button admin-source-status-button admin-button--resume'}
+          disabled={!selectedItems.length || mutation.pending} onClick={() => changeSelectedStatus(selectedItems)}>
+          {active ? 'Tạm ngưng' : 'Mở lại'}
+        </button>
       </div>
       {page.loading ? <p className="admin-empty" role="status">Đang tải tài liệu…</p> : page.error ? <div className="admin-empty"><p role="alert">{page.error}</p><button className="admin-button" onClick={reload}>Thử tải lại</button></div>
         : !items.length ? <div className="admin-empty"><h3>Chưa có tài liệu trong danh sách này</h3>{(filename.trim() || sourceType || active) && <p>{filename.trim() ? 'Thử từ khóa khác, xóa từ khóa hoặc thay đổi bộ lọc.' : sourceType ? 'Thử thay đổi hoặc xóa bộ lọc.' : 'Chọn + Thêm tài liệu để tải PDF, TXT hoặc nhập URL VLU.'}</p>}</div>
           : <ul className="admin-source-list">{items.map(item => <li className="admin-source-row" key={item.id}>
-            {active ? <input className="admin-source-checkbox" type="checkbox" aria-label={`Chọn ${item.filename}`} checked={selected.has(item.id)} disabled={mutation.pending}
+            <input className="admin-source-checkbox" type="checkbox" aria-label={`Chọn ${item.filename}`} checked={selected.has(item.id)} disabled={mutation.pending}
               onChange={event => {
                 const checked = event.target.checked
                 setSelected(current => {
@@ -200,7 +208,7 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
                   else next.delete(item.id)
                   return next
                 })
-              }} /> : <span />}
+              }} />
             <div className="admin-source-name-cell">
               <span className={`admin-file-badge admin-file-badge--${item.source_type}`} aria-hidden="true">{item.source_type === 'url' ? 'URL' : item.mime_type === 'application/pdf' ? 'PDF' : 'TXT'}</span>
               <div className="admin-source-info">
@@ -245,7 +253,7 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
         </fieldset><MutationFeedback pending={mutation.pending} error={mutation.error} /></div><footer className="admin-dialog__actions"><button type="button" className="admin-button" disabled={mutation.pending} onClick={close}>Hủy</button><button type="submit" className="admin-button admin-button--primary" disabled={mutation.pending}>{mutation.pending ? 'Đang xử lý…' : 'Thêm tài liệu'}</button></footer>
       </form> : dialog.action === 'status' ? <form aria-busy={mutation.pending} onSubmit={event => {
         event.preventDefault()
-        if (!mutation.pending) pauseSources(dialog.sources)
+        changeSourceStatus(dialog.sources, false)
       }}>
         <div className="admin-dialog-body">
           {dialog.sources.length === 1 ? <p className="admin-dialog__filename">{dialog.sources[0].filename}</p> :
