@@ -1,9 +1,10 @@
 from contextlib import suppress
 from datetime import datetime
 import re
+from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import case, delete, select, update
 from sqlalchemy.orm import Session
 
 from rag.models import Chunk, Conversation, Document, Message
@@ -15,6 +16,8 @@ from rag.query_contract import (
     HistoryMessage,
 )
 
+
+ReadAction = Literal["unread", "read", "opened", "visible_reply"]
 
 AUTO_TITLE_MAX_LENGTH = 80
 GROUNDING_EXPIRED = "Kết quả tra cứu web đã hết hạn khi xem lại cuộc trò chuyện."
@@ -187,6 +190,7 @@ def update_owned_conversation(
     diverse_answers: bool | None = None,
     web_search_enabled: bool | None = None,
     updated_at: datetime,
+    new_reply: bool = False,
 ) -> Conversation | None:
     values: dict[str, object] = {"updated_at": updated_at}
     if title is not None:
@@ -197,6 +201,10 @@ def update_owned_conversation(
         values["diverse_answers"] = diverse_answers
     if web_search_enabled is not None:
         values["web_search_enabled"] = web_search_enabled
+    if new_reply:
+        # A deliberate unread marker stays in place until the user opens the conversation.
+        values["read_status"] = case((Conversation.read_status == "manual", "manual"), else_="reply")
+        values["read_version"] = Conversation.read_version + 1
 
     statement = (
         update(Conversation)
@@ -206,8 +214,33 @@ def update_owned_conversation(
         )
         .values(**values)
         .returning(Conversation)
+        .execution_options(populate_existing=True)
     )
     return session.scalar(statement)
+
+
+def update_owned_read_state(
+    session: Session,
+    conversation_id: UUID,
+    user_id: UUID,
+    action: ReadAction,
+    version: int | None,
+) -> Conversation | None:
+    statement = update(Conversation).where(
+        Conversation.id == conversation_id, Conversation.user_id == user_id,
+    )
+    if action in ("opened", "visible_reply"):
+        # A stale read acknowledgement cannot clear a new reply or a manual marker.
+        statement = statement.where(Conversation.read_version == version)
+        if action == "visible_reply":
+            statement = statement.where(Conversation.read_status == "reply")
+        else:
+            statement = statement.where(Conversation.read_status != "read")
+    updated = session.scalar(statement.values(
+        read_status="manual" if action == "unread" else "read",
+        read_version=Conversation.read_version + 1,
+    ).returning(Conversation))
+    return updated if updated is not None else get_owned_conversation(session, conversation_id, user_id)
 
 
 def delete_owned_conversation(

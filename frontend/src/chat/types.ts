@@ -1,4 +1,4 @@
-import type { PartialAnswer, QuestionResponse, QuestionStage } from '../api'
+import type { ConversationReadState, PartialAnswer, QuestionResponse, QuestionStage } from '../api'
 
 export type PendingTurn = {
   status: 'pending'
@@ -31,6 +31,8 @@ export type Conversation = {
   draft: string
   turns: ChatTurn[]
   isPinned: boolean
+  readState: ConversationReadState
+  visibleReadVersion?: number
   diverseAnswers: boolean
   webSearchEnabled: boolean
   createdAt: number
@@ -45,7 +47,9 @@ export type PendingRequest = {
   createsConversation: boolean
 }
 
-export type ConversationActionKind = 'rename' | 'pin' | 'delete'
+export type ConversationHistoryAction = 'rename' | 'pin' | 'delete' | 'share' | 'read' | 'unread'
+
+export type ConversationActionKind = 'rename' | 'pin' | 'delete' | 'read' | 'share'
 
 export type ConversationActionState = {
   conversationId: string
