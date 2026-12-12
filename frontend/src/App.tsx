@@ -85,6 +85,15 @@ function friendlyError(error: unknown, fallback: string) {
       return 'Cuộc trò chuyện không còn tồn tại hoặc bạn không có quyền truy cập.'
     }
     if (error.kind === 'validation') return error.message
+    if (error.kind === 'server') {
+      switch (error.message) {
+        case 'AI service rate_limit': return 'Dịch vụ AI đang giới hạn tần suất. Vui lòng chờ rồi thử lại.'
+        case 'AI service budget': return 'Dịch vụ AI tạm thời vượt hạn mức. Vui lòng báo quản trị viên nếu lỗi tiếp diễn.'
+        case 'AI service credentials':
+        case 'AI service forbidden': return 'Dịch vụ AI từ chối truy cập. Vui lòng báo quản trị viên.'
+        case 'AI service timeout': return 'Dịch vụ AI phản hồi quá chậm. Vui lòng thử lại sau.'
+      }
+    }
   }
   return fallback
 }

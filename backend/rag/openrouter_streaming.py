@@ -57,6 +57,13 @@ async def provider_events(endpoint, payload):
                     if data:
                         event = json.loads(data)
                         if event.get("error") or event.get("type") in {"error", "response.failed"}:
+                            failure = event.get("error") or (event.get("response") or {}).get("error")
+                            code = failure.get("code") if isinstance(failure, dict) else None
+                            if isinstance(code, int) and 400 <= code <= 599:
+                                raise httpx.HTTPStatusError(
+                                    "OpenRouter stream failed", request=response.request,
+                                    response=httpx.Response(code, request=response.request),
+                                )
                             raise httpx.RemoteProtocolError("OpenRouter stream failed")
                         yield event
 

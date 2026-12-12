@@ -13,6 +13,7 @@ from rag.langchain_pipeline import (
 )
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
 from rag.major_catalog import PROGRAM_CODE_FIELD, MajorCatalog, major_display_name, major_key
+from rag.program_evidence import read_program_records
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import MajorQuery
 from rag.retrieval import RetrievedChunk, curriculum_course
@@ -407,24 +408,38 @@ def _select_evidence(
 
 
 def answer_cohort_codes(
-    catalog: MajorCatalog, pairs: list[tuple[str, str]], language: str | None,
+    session: Session, catalog: MajorCatalog, pairs: list[tuple[str, str]], language: str | None,
+    filters: RetrievalFilters | None, top_k: int,
 ) -> tuple[str, list[RetrievedChunk], Resolution]:
-    # As with inventory, these are exact fields on the active, filtered covers.
-    # A vector cutoff could hide a conflicting code in a lower-ranked copy.
+    wanted = {major_key(name) for name, _ in pairs}
+    headers = {header for name in wanted if name in catalog.majors for header in catalog.majors[name].header_ids}
+    records = read_program_records(session, filters, headers=headers)
     sections, sources, outcomes = [], [], []
-    for name, cohort in pairs:
-        entry = catalog.majors.get(major_key(name))
-        codes = entry.cohort_codes.get(cohort, {}) if entry else {}
-        if len(codes) == 1:
-            code, source = next(iter(codes.items()))
-            sources.append(source)
-            label = {"en": "The major code is", "ja": "専攻コードは"}.get(language, "Mã ngành là")
-            text = f"{label} {code} [{len(sources)}]."
-            outcomes.append(Resolution(Outcome.ANSWERED))
+    for name, qualifier in pairs:
+        matches = {}
+        for record in records:
+            if not record.name or major_key(record.name) != major_key(name):
+                continue
+            if evidence := record.evidence(qualifier):
+                matches.setdefault(next(iter(record.codes)), evidence)
+        if len(matches) == 1:
+            code, evidence = next(iter(matches.items()))
+            if len(sources) + len(evidence) > top_k:
+                text = {"en": "More excerpts are required.", "ja": "引用数の上限です。"}.get(language, _BUDGET)
+                outcomes.append(Resolution(Outcome.INSUFFICIENT, ("context_budget",)))
+            else:
+                label = {"en": "The major code is", "ja": "専攻コードは"}.get(language, "Mã ngành là")
+                citations = "".join(f"[{len(sources) + i}]" for i in range(1, len(evidence) + 1))
+                text = f"{label} {code} {citations}."
+                sources.extend(evidence)
+                outcomes.append(Resolution(Outcome.ANSWERED))
         else:
             text = no_context_message(language) if language in ("en", "ja") else _MISSING
             outcomes.append(Resolution(Outcome.INSUFFICIENT, ("missing_evidence",)))
-        sections.append(f"**{major_display_name(name, language)} {cohort.upper()}**\n\n{text}")
+        scope = qualifier.upper() if qualifier.startswith("k") else {
+            "en": f"{qualifier} intake", "ja": f"{qualifier}年度入学",
+        }.get(language, f"tuyển sinh năm {qualifier}")
+        sections.append(f"**{major_display_name(name, language)} {scope}**\n\n{text}")
     return "\n\n".join(sections), sources, combine_resolutions(outcomes)
 
 

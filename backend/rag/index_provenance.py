@@ -26,8 +26,8 @@ def current_embedding_profile() -> str:
     return f"{MODEL}:{OUTPUT_DIMENSIONALITY}:l2:v1"
 
 
-def needs_openrouter_reindex(profile: str | None) -> bool:
-    return uses_openrouter_embeddings() and profile != OPENROUTER_EMBEDDING_PROFILE
+def needs_openrouter_reindex(profile: str | None, *, incomplete: bool = False) -> bool:
+    return uses_openrouter_embeddings() and (profile != OPENROUTER_EMBEDDING_PROFILE or incomplete)
 
 
 def current_chunking_profile(mime_type: str) -> str:

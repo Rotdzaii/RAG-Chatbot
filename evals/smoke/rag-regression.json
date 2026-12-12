@@ -244,6 +244,144 @@
         }
       ],
       "forbid": "chưa đủ thông tin"
+    },
+    {
+      "id": "k27-cross-page",
+      "language": "vi",
+      "sse": true,
+      "outcomes": [
+        "answered"
+      ],
+      "question": "Mã ngành Thiết kế công nghiệp K27 là gì?",
+      "criteria": [
+        {
+          "id": "industrial-code",
+          "source": "industrial",
+          "citation": 1,
+          "answer": "Thiết kế công nghiệp K27.{0,34}\\b7210402\\s*\\[1\\]\\[2\\]",
+          "pages": [
+            1
+          ],
+          "evidence": "Ngành đào tạo:\\s*Thiết kế công nghiệp\\s+Mã số:\\s*7210402\\b"
+        },
+        {
+          "id": "industrial-cohort",
+          "source": "industrial",
+          "citation": 2,
+          "answer": "Thiết kế công nghiệp K27.{0,34}\\b7210402\\s*\\[1\\]\\[2\\]",
+          "pages": [
+            39
+          ],
+          "evidence": "Lưu đồ chương trình môn học ngành TKCN\\s*[-–—]\\s*K27\\b"
+        }
+      ]
+    },
+    {
+      "id": "k27-cross-page-en",
+      "language": "en",
+      "outcomes": [
+        "answered"
+      ],
+      "question": "What is the major code for Industrial Design K27?",
+      "criteria": [
+        {
+          "id": "industrial-code",
+          "source": "industrial",
+          "citation": 1,
+          "answer": "Industrial Design K27.{0,34}\\b7210402\\s*\\[1\\]\\[2\\]",
+          "pages": [
+            1
+          ],
+          "evidence": "Ngành đào tạo:\\s*Thiết kế công nghiệp\\s+Mã số:\\s*7210402\\b"
+        },
+        {
+          "id": "industrial-cohort",
+          "source": "industrial",
+          "citation": 2,
+          "answer": "Industrial Design K27.{0,34}\\b7210402\\s*\\[1\\]\\[2\\]",
+          "pages": [
+            39
+          ],
+          "evidence": "Lưu đồ chương trình môn học ngành TKCN\\s*[-–—]\\s*K27\\b"
+        }
+      ]
+    },
+    {
+      "id": "different-cohorts",
+      "language": "vi",
+      "sse": true,
+      "outcomes": [
+        "answered"
+      ],
+      "question": "Mã ngành của Kỹ thuật phần mềm K26 và Thiết kế công nghiệp K27 lần lượt là gì?",
+      "criteria": [
+        {
+          "id": "software-code",
+          "source": "software",
+          "citation": 1,
+          "answer": "Kỹ thuật phần mềm K26.{0,30}\\b7480103\\s*\\[1\\]",
+          "pages": [
+            1
+          ],
+          "evidence": "Khóa 26.*ngành Kỹ thuật phần mềm.*Mã ngành\\s*7480103\\b"
+        },
+        {
+          "id": "industrial-code",
+          "source": "industrial",
+          "citation": 2,
+          "answer": "Thiết kế công nghiệp K27.{0,34}\\b7210402\\s*\\[2\\]\\[3\\]",
+          "pages": [
+            1
+          ],
+          "evidence": "Ngành đào tạo:\\s*Thiết kế công nghiệp\\s+Mã số:\\s*7210402\\b"
+        },
+        {
+          "id": "industrial-cohort",
+          "source": "industrial",
+          "citation": 3,
+          "answer": "Thiết kế công nghiệp K27.{0,34}\\b7210402\\s*\\[2\\]\\[3\\]",
+          "pages": [
+            39
+          ],
+          "evidence": "Lưu đồ chương trình môn học ngành TKCN\\s*[-–—]\\s*K27\\b"
+        }
+      ]
+    },
+    {
+      "id": "software-intake",
+      "language": "vi",
+      "outcomes": [
+        "answered"
+      ],
+      "question": "Mã số ngành Kỹ thuật phần mềm tuyển sinh năm 2020 là gì?",
+      "criteria": [
+        {
+          "id": "intake",
+          "source": "software",
+          "citation": 1,
+          "answer": "Kỹ thuật phần mềm tuyển sinh năm 2020.{0,30}\\b7480103\\s*\\[1\\]",
+          "pages": [
+            1
+          ],
+          "evidence": "ngành Kỹ thuật phần mềm.*Tuyển sinh năm 2020.*Mã ngành\\s*7480103\\b"
+        }
+      ]
+    },
+    {
+      "id": "unverified-cohort",
+      "language": "vi",
+      "outcomes": [
+        "insufficient_evidence"
+      ],
+      "question": "Mã ngành Thiết kế công nghiệp K29 là gì?",
+      "uncited": true,
+      "forbid": "\\b[0-9]{7}\\b",
+      "criteria": [
+        {
+          "id": "no-guess",
+          "answer": "chưa đủ thông tin"
+        }
+      ]
     }
   ]
 }

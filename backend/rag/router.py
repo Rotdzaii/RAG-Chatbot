@@ -27,7 +27,7 @@ from rag.ingestion import ingest_document, ingestion_error_detail
 from rag.ocr import OCRFailed, OCRUnavailable
 from rag.models import Conversation, Message, QuestionDraft
 from rag.qa import QuestionAnswer, answer_question
-from rag.provider_errors import ProviderCallError
+from rag.provider_errors import ProviderCallError, question_error_detail
 from rag.query_processing import QueryProcessingError
 from rag.question_outcomes import Outcome, QuestionExecution, Resolution, current_execution
 from rag.question_tracking import (
@@ -286,7 +286,7 @@ def _answer_question_request(
             "provider_error" if error.category in {"provider", "timeout"} else "query_processing_error"
         ))
         raise HTTPException(
-            status_code=503, detail="Question processing is unavailable"
+            status_code=503, detail=question_error_detail(error, "Question processing is unavailable")
         ) from error
     except (
         SQLAlchemyError,
@@ -304,7 +304,8 @@ def _answer_question_request(
             reason = "provider_error"
         finish_rolled_back_turn(session, attempt, execution, failure_reason=reason)
         raise HTTPException(
-            status_code=503, detail="Question answering is unavailable"
+            status_code=503, detail=(question_error_detail(error, "Question answering is unavailable")
+                                     if reason == "provider_error" else "Question answering is unavailable")
         ) from error
     except Exception:
         session.rollback()

@@ -4,9 +4,10 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 from sqlalchemy.orm import Session
 
+from rag.embeddings import uses_openrouter_embeddings
 from rag.index_provenance import needs_openrouter_reindex
 from rag.models import Chunk, Document
 from rag.source_metadata import normalize_filter
@@ -41,11 +42,14 @@ class KnowledgeSourcePage:
     offset: int
 
 
-def _knowledge_source_statement():
+def _knowledge_source_statement(*, check_resume: bool = True):
+    missing_vectors = (func.count(Chunk.id).filter(Chunk.embedding.is_(None))
+                       if check_resume and uses_openrouter_embeddings() else literal(0))
     chunk_counts = (
         select(
             Chunk.document_id.label("document_id"),
             func.count(Chunk.id).label("chunk_count"),
+            missing_vectors.label("missing_vectors"),
         )
         .group_by(Chunk.document_id)
         .subquery()
@@ -68,6 +72,7 @@ def _knowledge_source_statement():
         Document.created_at,
         Document.updated_at,
         func.coalesce(chunk_counts.c.chunk_count, 0).label("chunk_count"),
+        func.coalesce(chunk_counts.c.missing_vectors, 0).label("missing_vectors"),
     ).outerjoin(chunk_counts, chunk_counts.c.document_id == Document.id)
 
 
@@ -89,7 +94,9 @@ def _map_knowledge_source(row: Mapping[str, Any]) -> KnowledgeSourceRecord:
         updated_at=row["updated_at"],
         chunk_count=int(row["chunk_count"]),
         is_active=row["is_active"],
-        openrouter_reindex_required=not row["is_active"] and needs_openrouter_reindex(row.get("embedding_profile")),
+        openrouter_reindex_required=not row["is_active"] and needs_openrouter_reindex(
+            row.get("embedding_profile"), incomplete=not row["chunk_count"] or bool(row.get("missing_vectors")),
+        ),
     )
 
 
@@ -122,7 +129,7 @@ def list_knowledge_sources(
     total = int(session.scalar(total_statement) or 0)
 
     statement = (
-        _knowledge_source_statement()
+        _knowledge_source_statement(check_resume=is_active is not True)
         .where(*filters)
         .order_by(Document.created_at.desc(), Document.id.desc())
         .limit(limit)

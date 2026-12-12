@@ -83,6 +83,17 @@ async function fixture(page: Page, options: { auth?: boolean; denied?: number; e
       } })
       return
     }
+    if (url.pathname === '/admin/rag-health') {
+      const active = sources.filter(item => item.is_active)
+      const warnings = active.filter(item => item.filename === 'new.pdf').map(item =>
+        ({ id: item.id, filename: item.filename, issues: ['code', 'cohort'] }))
+      await route.fulfill({ json: { active: active.length, profile: 'test', chunks: 4, compatible_vectors: 4, warnings } })
+      return
+    }
+    if (url.pathname === '/admin/openrouter-budget') {
+      await route.fulfill({ json: { status: 'low', remaining_usd: 0.05 } })
+      return
+    }
     const isMutation = request.method() !== 'GET'
     if (isMutation && holdMutation) await holdMutation
     if (isMutation && mutationError) { await route.fulfill({ status: mutationError, json: { detail: 'private raw provider error' } }); return }

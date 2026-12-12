@@ -11,7 +11,7 @@ from rag.embeddings import embed_documents
 from rag.extraction import PageSpan, extract_content
 from rag.index_provenance import current_chunking_profile, current_embedding_profile
 from rag.models import Chunk, Document, SourceFileVersion
-from rag.provider_errors import MODEL_CALL_ERRORS, ProviderCallError, provider_error_kind, provider_status_code
+from rag.provider_errors import MODEL_CALL_ERRORS, ProviderCallError, provider_error_kind, provider_failure, provider_status_code
 from rag.source_files import (
     SourceFileWriteError, SourceFileWritesDisabled, check_source_file_write, cleanup_version,
     make_supabase_object_key, store_source_file,
@@ -33,7 +33,10 @@ def ingestion_error_detail(error: Exception) -> str | None:
         kind = provider_error_kind(cause)
         logger.warning("[RAG] ingestion stage=embedding exception=%s kind=%s status=%s",
                        type(cause).__name__, kind, provider_status_code(cause))
-        return "Embedding rate limited" if kind == "rate_limit" else "Embedding unavailable"
+        if kind == "rate_limit":
+            return "Embedding rate limited"
+        reason = provider_failure(cause)
+        return f"Embedding {reason}" if reason else "Embedding unavailable"
     if isinstance(error, SourceFileWritesDisabled):
         logger.warning("[RAG] ingestion stage=storage reason=writes_disabled")
         return "Source file storage is read-only"

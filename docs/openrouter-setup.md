@@ -1,5 +1,7 @@
 # Dùng OpenRouter cho VLU
 
+Xem [các bước phát hành và kiểm tra chỉ mục trên Render](render-openrouter-checklist.md) cho kho đã chuyển sang OpenRouter.
+
 Bản Windows thử dùng `openai/gpt-4.1-mini` cho xử lý câu hỏi và sinh đáp án,
 cùng `openai/text-embedding-3-small` ở 768 chiều. Trên Render, đặt cả hai
 provider là OpenRouter khi kho Supabase đã có chỉ mục OpenRouter tương ứng.

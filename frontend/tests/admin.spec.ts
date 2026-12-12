@@ -366,6 +366,13 @@ for (const kind of ['pdf', 'txt', 'url']) {
     await dialog.getByRole('button', { name: 'Thêm tài liệu', exact: true }).click()
     await expect(dialog).toHaveCount(0)
     await expect(page.getByRole('heading', { name: kind === 'url' ? 'new-source' : `new.${kind}`, exact: true })).toBeVisible()
+    if (kind === 'pdf') {
+      const health = page.locator('.admin-source-health')
+      await expect(health).toContainText('Sắp hết hạn mức')
+      await expect(health).toContainText('1 tài liệu cần kiểm tra')
+      await health.locator('summary').click()
+      await expect(health.getByRole('listitem')).toContainText('new.pdf — chưa đọc được mã ngành, chưa đọc được khóa')
+    }
     const request = mock.requests.filter(request => request.method() === 'POST').at(-1)!
     if (kind === 'url') expect(request.postDataJSON()).toEqual({ url: 'https://www.vlu.edu.vn/new-source' })
     else {
