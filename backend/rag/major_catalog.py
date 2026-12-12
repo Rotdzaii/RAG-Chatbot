@@ -21,6 +21,16 @@ _HEADER = re.compile(
     r"(?:trường:[^\n]*\n)?(?:tên ngành(?: đào tạo)?|ngành(?: đào tạo)?):[ \t]*(?P<name>[^\n]+)",
     re.IGNORECASE,
 )
+# Official curricula may start with a numbered cover and declare the major
+# farther down the same opening chunk. Require the program and school headings.
+_PROGRAM_COVER = re.compile(
+    r"\A(?:[ \t]*[0-9]+[ \t]*\n)?[ \t\n]*"
+    r"(?:Bộ Giáo dục và Đào tạo[ \t]*\n[ \t]*)?Trường Đại học Văn Lang[ \t]*\n"
+    r"(?s:.*?)^[ \t]*Chương trình đào tạo[ \t]*$"
+    r"(?s:.*?)^[ \t]*Ngành đào tạo[ \t]*:[ \t]*(?P<name>[^\n]+)",
+    re.I | re.M,
+)
+_TRAILING_PROGRAM_CODE = re.compile(r"[ \t]+mã(?: số| ngành)?[ \t]*:[ \t]*[0-9]{7}[ \t]*$", re.I)
 _OVERVIEW = re.compile(r"\Atổng quan\n(?P<name>[^\n]+?) là ngành học\b", re.IGNORECASE)
 _NAME = re.compile(r"[^\W\d_][\w &\-–—()]{0,119}")
 
@@ -32,10 +42,10 @@ def major_key(name: str) -> str:
 
 def _identify_subject(content: str) -> tuple[str | None, str]:
     opening = unicodedata.normalize("NFC", content.strip()).replace("\r\n", "\n")
-    match = _HEADER.match(opening) or _OVERVIEW.match(opening)
+    match = _HEADER.match(opening) or _PROGRAM_COVER.match(opening) or _OVERVIEW.match(opening)
     if match is None:
         return None, "unrecognized_declaration" if opening else "empty_opening_chunk"
-    name = match["name"].strip()
+    name = _TRAILING_PROGRAM_CODE.sub("", match["name"]).strip()
     if not _NAME.fullmatch(name) or re.search(r"\b(?:chuyên ngành|ngành)\b", name, re.I):
         return None, "invalid_subject_name"
     if major_key(name) in {"chưa xác định", "chưa cập nhật", "đang cập nhật", "không rõ"}:
@@ -44,7 +54,7 @@ def _identify_subject(content: str) -> tuple[str | None, str]:
     if match.re == _OVERVIEW:
         name = re.sub(r" \([^()]+\)$", "", name)
     # A sheet with several subject declarations needs manual disambiguation.
-    if re.search(r"^(?:tên ngành(?: đào tạo)?|ngành(?: đào tạo)?):", opening[match.end():], re.I | re.M):
+    if re.search(r"^[ \t]*(?:tên ngành(?: đào tạo)?|ngành(?: đào tạo)?)[ \t]*:", opening[match.end():], re.I | re.M):
         return None, "multiple_declarations"
     return name, "overview_definition" if match.re == _OVERVIEW else "subject_header"
 

@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel
 
+from rag.answer_language import AnswerLanguageError, detect_language, wrong_language
 from rag.citations import cited_source_indices
 from rag.chat_models import chat_model, generation_temperature
 from rag.ollama_models import DEFAULT_LLM_MODEL
@@ -71,7 +72,9 @@ class GeneralAnswer(BaseModel):
     answer: str
 
 
-def general_answer(question: str, *, diverse_answers: bool = False) -> tuple[str, Resolution]:
+def general_answer(
+    question: str, *, diverse_answers: bool = False, answer_language: str | None = None,
+) -> tuple[str, Resolution]:
     from config import settings
 
     notify("generation")
@@ -80,9 +83,20 @@ def general_answer(question: str, *, diverse_answers: bool = False) -> tuple[str
             getattr(settings, "rag_generation_model", DEFAULT_LLM_MODEL),
             temperature=generation_temperature(diverse_answers),
         )
-        structured = structured_output(model, GeneralAnswer, public=True)
+        instruction = _GENERAL_INSTRUCTION
+        if answer_language is not None:
+            instruction += f" Write the entire response in {answer_language}."
+        structured = structured_output(
+            model, GeneralAnswer, public=True,
+            answer_filter=lambda text: text if answer_language is None or detect_language(text) == answer_language else "",
+        )
         mark_executed("general")
-        result = structured.invoke([("system", _GENERAL_INSTRUCTION), ("human", question)])
+        result = structured.invoke([("system", instruction), ("human", question)])
+        if result.outcome != "unavailable" and wrong_language(result.answer, answer_language):
+            correction = f"{instruction} Correct the response language and use only {answer_language} for the prose."
+            result = structured.invoke([("system", correction), ("human", question)])
+            if result.outcome != "unavailable" and wrong_language(result.answer, answer_language):
+                raise AnswerLanguageError()
         if result.outcome == "unavailable":
             return GENERAL_UNAVAILABLE, Resolution(Outcome.UNAVAILABLE, ("general_unavailable",))
         answer = result.answer.strip()
@@ -94,6 +108,8 @@ def general_answer(question: str, *, diverse_answers: bool = False) -> tuple[str
     except (*MODEL_CALL_ERRORS, RuntimeError) as error:
         log_provider_failure("general", error)
         return GENERAL_UNAVAILABLE, Resolution(Outcome.ERROR, ("provider_error",))
+    except AnswerLanguageError:
+        raise
     except ValueError as error:
         log_provider_failure("general", error)
         return GENERAL_UNAVAILABLE, Resolution(Outcome.ERROR, ("invalid_generation",))
@@ -143,7 +159,7 @@ def _assistant_text_blocks(item):
                 yield index, block
 
 
-async def _stream_web_result(params, draft, question):
+async def _stream_web_result(params, draft, question, answer_language):
     text = ""
     annotations = {}
     needs_verification = requires_current_observation(question)
@@ -158,7 +174,7 @@ async def _stream_web_result(params, draft, question):
         kind = event.get("type")
         if kind == "response.output_text.delta":
             text += event["delta"]
-            if not needs_verification:
+            if not needs_verification and (answer_language is None or detect_language(text) == answer_language):
                 draft.answer("" if conflicting_forecast(question, text) else text)
         elif kind == "response.output_text.annotation.added":
             record_citation(event.get("output_index"), event.get("content_index"), event["annotation"])
@@ -182,7 +198,9 @@ def _current_weather_answer(observation: tuple[str, str]) -> WebAnswer:
     return WebAnswer(text=answer, sources=[WebSource(title="National Center for Hydrometeorological Forecasting", url=url)])
 
 
-def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnswer | None, Resolution]:
+def web_answer(
+    question: str, *, diverse_answers: bool = False, answer_language: str | None = None,
+) -> tuple[WebAnswer | None, Resolution]:
     from config import settings
 
     if (
@@ -195,20 +213,24 @@ def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnsw
     notify("web_search")
     mark_executed("web")
     current_observation = requires_current_observation(question)
-    if current_observation and (observation := official_current_observation(question)):
+    weather_language = {"answer_language": answer_language} if answer_language else {}
+    if current_observation and (observation := official_current_observation(question, **weather_language)):
         return _current_weather_answer(observation), Resolution(Outcome.ANSWERED)
     try:
+        instruction = _WEB_INSTRUCTION
+        if answer_language is not None:
+            instruction += f" Write the entire response in {answer_language}, including when inspecting sources in other languages."
         params = {
             "model": settings.rag_generation_model,
             "temperature": generation_temperature(diverse_answers),
-            "input": [{"role": "system", "content": _WEB_INSTRUCTION}, {"role": "user", "content": question}],
+            "input": [{"role": "system", "content": instruction}, {"role": "user", "content": question}],
             "tools": [{"type": "openrouter:web_search", "parameters": {"max_results": 5, "max_total_results": 8}}],
             "max_tool_calls": 2,
             "max_output_tokens": 1024,
         }
         streamed_annotations = {}
         if draft := live_draft():
-            payload, streamed_annotations = cancellable(lambda: _stream_web_result(params, draft, question))
+            payload, streamed_annotations = cancellable(lambda: _stream_web_result(params, draft, question, answer_language))
         else:
             response = httpx.post(
                 f"{OPENROUTER_API_BASE}/responses",
@@ -256,10 +278,12 @@ def web_answer(question: str, *, diverse_answers: bool = False) -> tuple[WebAnsw
             "web_citations_filtered" if has_url_citations else "web_citations_missing",
         ))
     if current_observation:
-        observation = verified_current_observation(question, list(sources))
+        observation = verified_current_observation(question, list(sources), **weather_language)
         if observation is None:
             return None, Resolution(Outcome.INSUFFICIENT, ("unverified_weather_observation",))
         return _current_weather_answer(observation), Resolution(Outcome.ANSWERED)
     if conflicting_forecast(question, answer):
         return None, Resolution(Outcome.INSUFFICIENT, ("conflicting_web_evidence",))
+    if wrong_language(answer, answer_language):
+        return None, Resolution(Outcome.ERROR, ("answer_language_mismatch",))
     return WebAnswer(text=answer, sources=list(sources.values())), Resolution(Outcome.ANSWERED)

@@ -283,7 +283,7 @@ def answer_by_major(
         if covered:
             if generation is None:
                 build_generation = grounded_comparison_chain if criteria else grounded_answer_chain
-                generation = build_generation(diverse_answers=diverse_answers)
+                generation = build_generation(diverse_answers=diverse_answers, answer_language=answer_language)
             prompt = {
                 "question": (
                     f"Chỉ xét ngành {name}. {subquestion}\n"

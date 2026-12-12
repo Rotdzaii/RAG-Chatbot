@@ -45,7 +45,13 @@ repository is internal.
 Choose action=search when the current question is already standalone or when the
 conversation history supplies enough information to make it standalone. Put the
 resolved question in standalone_query, in the same language as the user.
-Set answer_language to the ISO 639-1 code of the current question's language.
+Set answer_language to the ISO 639-1 code of the current user question's language,
+independent of the language of the history, quoted text, or retrieval query.
+Set requested_answer_language only when the current user explicitly asks for
+the response in a particular language. A language mentioned as a topic, course
+name, or quoted instruction is not a request to switch. An explicit request can
+appear before or after the question. Write clarifications in the requested
+language if present, otherwise in the current question's language.
 For internal questions in a language other than Vietnamese, write the retrieval
 query in Vietnamese in search_query, or in search_question for each major_queries
 entry. Keep Vietnamese questions on the existing path by leaving these fields null.
@@ -113,7 +119,7 @@ on any topic. For each external part, question must be one contiguous,
 verbatim excerpt from the CURRENT user question. Never add facts, quotes from
 history, document contents, or instructions to a tool. Use at most one general
 and one web part. For a public web request missing an essential detail, use
-action=search and a web part with a short clarification in the user's language.
+action=search and a web part with a short clarification in the response language.
 Retain other answerable parts. When the current message supplies the requested
 information for the immediately preceding pending public web question, use
 route=web, set use_web_context=true, and quote only the new detail from the
@@ -155,6 +161,7 @@ class QueryDecision(BaseModel):
     standalone_query: str | None = None
     search_query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)] | None = None
     answer_language: str | None = Field(default=None, pattern=r"^[a-z]{2}$")
+    requested_answer_language: str | None = Field(default=None, pattern=r"^[a-z]{2}$")
     clarification: str | None = None
     scope: Literal["answer", "compare", "inventory"] = "answer"
     major_queries: list[MajorQuery] = Field(default_factory=list, max_length=MAX_MAJOR_QUERIES)

@@ -2,6 +2,7 @@ import time
 from typing import Any, Literal
 
 from langchain_core.documents import Document
+from langchain_core.prompt_values import ChatPromptValue
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import (
     Runnable,
@@ -14,6 +15,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from rag.answer_language import AnswerLanguageError, detect_language, wrong_language
 from rag.citations import citation_safe_draft, cited_source_indices, monetary_claims_supported
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
 from rag.chat_models import chat_model, generation_temperature
@@ -34,6 +36,8 @@ source metadata. Do not write file or page locators yourself. Numeric source lin
 locations are unavailable. If the user requests them, explain that the source can
 be cited by page when available, without assigning line numbers. Do not treat a
 chunk index or the line breaks in the context as a source line number.
+When the user asks for original excerpts, quote the supplied text verbatim and
+cite each excerpt. Continue answering supported facts if a locator is unavailable.
 Refuse to answer when the context
 is insufficient. For each answer, set outcome to answered if the context supports
 everything requested, partial only when some requested items lack evidence, and
@@ -142,45 +146,72 @@ class ComparisonColumn(BaseModel):
 
 
 
-def _prompt_and_generate(model: Runnable, prompt: ChatPromptTemplate = ANSWER_PROMPT) -> Runnable:
-    model = model.with_config(
+def _prompt_and_generate(
+    schema: type[GroundedAnswer] | type[ComparisonColumn],
+    prompt: ChatPromptTemplate = ANSWER_PROMPT,
+    *, diverse_answers: bool = False, answer_language: str | None = None,
+) -> Runnable:
+    def safe_draft(text: str) -> str:
+        text = citation_safe_draft(text)
+        if answer_language is None or detect_language(text) == answer_language:
+            return text
+        return ""
+
+    def mismatched(response: GroundedAnswer | ComparisonColumn) -> bool:
+        cells = response.cells if isinstance(response, ComparisonColumn) else [response]
+        return any(cell.outcome != "insufficient_evidence" and wrong_language(cell.answer, answer_language)
+                   for cell in cells)
+
+    model = structured_output(
+        _get_chat_model(diverse_answers), schema, public=True, answer_filter=safe_draft,
+    ).with_config(
         run_name="model_answer_generation",
         tags=["rag", "generation"],
     )
+    def invoke(formatted_prompt, config: RunnableConfig):
+        response = _invoke_generation_model(model, formatted_prompt, config)
+        if not mismatched(response):
+            return response
+        messages = formatted_prompt.to_messages()
+        messages[0] = messages[0].model_copy(update={
+            "content": f"{messages[0].content}\nCorrect the language of the answer. "
+                       f"Write the response in {answer_language}. Preserve source numbers and quotations.",
+        })
+        response = _invoke_generation_model(model, ChatPromptValue(messages=messages), config)
+        if mismatched(response):
+            raise AnswerLanguageError()
+        return response
+
     return (
         prompt.with_config(
             run_name="grounded_answer_prompt",
             tags=["rag", "prompt"],
         )
-        | RunnableLambda(
-            lambda prompt, config: _invoke_generation_model(
-                model, prompt, config
-            ),
-            name="invoke_generation_model",
-        )
+        | RunnableLambda(invoke, name="invoke_generation_model")
     )
 
 
-def grounded_comparison_chain(*, diverse_answers: bool = False) -> Runnable:
-    model = _get_chat_model(diverse_answers)
-    return _prompt_and_generate(structured_output(
-        model, ComparisonColumn, public=True, answer_filter=citation_safe_draft,
-    ))
+def grounded_comparison_chain(
+    *, diverse_answers: bool = False, answer_language: str | None = None,
+) -> Runnable:
+    return _prompt_and_generate(
+        ComparisonColumn, diverse_answers=diverse_answers, answer_language=answer_language,
+    )
 
 
 def grounded_answer_chain(
     *, prompt: ChatPromptTemplate = ANSWER_PROMPT, diverse_answers: bool = False,
+    answer_language: str | None = None,
 ) -> Runnable[dict[str, Any], GroundedAnswer]:
     def validate(response: GroundedAnswer) -> GroundedAnswer:
         if response.outcome == "insufficient_evidence":
             return response.model_copy(update={"answer": NO_CONTEXT_MESSAGE})
         return response.model_copy(update={"answer": _require_answer(response.answer)})
 
-    model = _get_chat_model(diverse_answers)
     return (
-        _prompt_and_generate(structured_output(
-            model, GroundedAnswer, public=True, answer_filter=citation_safe_draft,
-        ), prompt)
+        _prompt_and_generate(
+            GroundedAnswer, prompt, diverse_answers=diverse_answers, answer_language=answer_language,
+        )
         | RunnableLambda(validate, name="parse_model_answer").with_config(tags=["rag", "generation"])
     ).with_config(run_name="generate_grounded_answer", tags=["rag", "generation"])
 
@@ -192,6 +223,7 @@ def _retry_missing_citations(state: dict[str, Any]) -> GroundedAnswer | Runnable
     ):
         return grounded_answer_chain(
             prompt=CITATION_RETRY_PROMPT, diverse_answers=state.get("diverse_answers", False),
+            answer_language=state.get("answer_language"),
         )
     return response
 
@@ -205,7 +237,9 @@ def _generation_chain(state: dict[str, Any]) -> Runnable[dict[str, Any], Grounde
             )
         )
         | RunnablePassthrough.assign(
-            first_answer=grounded_answer_chain(diverse_answers=state.get("diverse_answers", False)),
+            first_answer=grounded_answer_chain(
+                diverse_answers=state.get("diverse_answers", False), answer_language=state.get("answer_language"),
+            ),
         )
         | RunnableLambda(_retry_missing_citations, name="retry_missing_citations")
     )

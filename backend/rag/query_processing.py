@@ -11,6 +11,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import ValidationError
 
+from rag.answer_language import detect_language
 from rag.chat_models import chat_model
 from rag.openrouter_streaming import structured_output
 from rag.query_contract import (
@@ -174,6 +175,11 @@ def process_query(
         len(history),
         elapsed_ms,
     )
+    language = decision.requested_answer_language
+    if language is None:
+        language = "en" if _ENGLISH_QUESTION.match(normalized) else (
+            decision.answer_language or detect_language(normalized)
+        )
     return QueryProcessingResult(
         action=decision.action,
         standalone_query=decision.standalone_query,
@@ -186,5 +192,5 @@ def process_query(
         include_internal=decision.include_internal,
         external_parts=tuple(decision.external_parts),
         search_query=decision.search_query,
-        answer_language="en" if _ENGLISH_QUESTION.match(normalized) else decision.answer_language,
+        answer_language=language,
     )

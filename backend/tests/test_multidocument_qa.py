@@ -676,3 +676,74 @@ class MultiDocumentTests(unittest.TestCase):
                 self.assertEqual(len(result["sources"]), citations)
                 history = self.db.client.get(f"/conversations/{result['conversation_id']}/messages").json()
                 self.assertEqual(next(message["content"] for message in history if message["role"] == "user"), question)
+
+    def test_vlu_curriculum_cover_identifies_the_major_for_scoped_search(self):
+        major = "Thiết kế công nghiệp"
+        cover = (
+            "1\n\nBỘ GIÁO DỤC VÀ ĐÀO TẠO\nTRƯỜNG ĐẠI HỌC VĂN LANG\n"
+            "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\n\nCHƯƠNG TRÌNH ĐÀO TẠO\n"
+            "Tên chương trình: Chương trình đào tạo Cử nhân thiết kế công nghiệp\n"
+            "Trình độ đào tạo: Đại học\nNgành đào tạo: Thiết kế công nghiệp   Mã số: 7210402\n"
+            "Tin học ứng dụng 2 có 2 tín chỉ."
+        )
+        self.assertEqual(subject_name(cover), major)
+        self.assertIsNone(subject_name("Cẩm nang\nThông tin tham khảo\nNgành đào tạo: " + major))
+        self.assertIsNone(subject_name(cover + "\nNgành đào tạo: Mỹ thuật"))
+        self.seed(cover)
+        question = "Tin học ứng dụng 2 của ngành Thiết kế công nghiệp có bao nhiêu tín chỉ?"
+        self.structured.invoke.return_value = {
+            "action": "search", "standalone_query": question, "answer_language": "vi",
+            "major_queries": [{"major": major, "question": question}],
+        }
+        self.db.model.return_value = GroundedModelStub(lambda _: "Tin học ứng dụng 2 có 2 tín chỉ [1].")
+        response = self.ask(question)
+        self.assertIn("2 tín chỉ [1]", response["answer"])
+        self.assertEqual(len(response["sources"]), 1)
+
+    def test_english_major_answer_retries_vietnamese_generation(self):
+        major = "Kỹ thuật phần mềm"
+        self.seed(f"Ngành: {major}\nMã ngành: 7480103\nThời gian đào tạo: 4 năm")
+        question = "What is the major code and training duration for Software Engineering at Van Lang University?"
+        search = "Mã ngành và thời gian đào tạo ngành Kỹ thuật phần mềm tại Đại học Văn Lang"
+        self.structured.invoke.return_value = {
+            "action": "search", "standalone_query": question, "answer_language": "en",
+            "major_queries": [{"major": major, "question": question, "search_question": search}],
+        }
+        vietnamese = "Mã ngành Kỹ thuật phần mềm tại Đại học Văn Lang là 7480103 và thời gian đào tạo là 4 năm [1]."
+        english = "The Software Engineering major code is 7480103 and the program lasts 4 years [1]."
+        prompts = []
+
+        def answer(prompt):
+            prompts.append(prompt.to_messages()[0].content)
+            return english if "Correct the language" in prompts[-1] else vietnamese
+
+        self.db.model.return_value = GroundedModelStub(answer)
+        response = self.db.client.post("/questions/stream", json={"question": question, "request_id": str(uuid4())})
+        self.assertEqual(response.status_code, 200, response.text)
+        frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        result = frames[-1]["response"]
+        self.assertEqual(result["answer"], english)
+        self.assertEqual(len(result["sources"]), 1)
+        self.assertEqual(len(prompts), 2)
+        self.assertTrue(all("entire answer in en." in prompt for prompt in prompts))
+        self.assertNotIn(vietnamese, response.text)
+
+        # A clear language request at the end of an English question wins over
+        # detection of the question itself. It does not change the search language.
+        explicit = question + " Please answer in Vietnamese."
+        self.structured.invoke.return_value.update(
+            standalone_query=explicit, requested_answer_language="vi",
+        )
+        prompts.clear()
+        with patch("rag.retrieval.embed_query", return_value=[1.] + [0.] * 767) as embed:
+            switched = self.ask(explicit)
+        embed.assert_called_once_with(search)
+        self.assertIn(vietnamese, switched["answer"])
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("entire answer in vi.", prompts[0])
+
+        self.structured.invoke.return_value.update(standalone_query=question, requested_answer_language=None)
+        self.db.model.return_value = GroundedModelStub(lambda _: vietnamese)
+        unavailable = self.ask(question)
+        self.assertIn("could not be generated in the requested language", unavailable["answer"])
+        self.assertEqual(unavailable["sources"], [])

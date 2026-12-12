@@ -6,6 +6,7 @@ from uuid import UUID
 from langchain_core.documents import Document
 from sqlalchemy.orm import Session
 
+from rag.answer_language import AnswerLanguageError, language_error_message
 from rag.citations import cited_source_indices, strip_unverified_citation_locations
 from rag.embeddings import uses_ollama_embeddings, uses_openrouter_embeddings
 from rag.external_answers import (
@@ -226,17 +227,27 @@ def answer_question(
             "include_internal": query_result.include_internal,
             "external_parts": [part.model_dump() for part in query_result.external_parts],
         }
-    if query_result.action == "clarify":
-        if query_result.clarification is None:
-            raise ValueError("Clarification result is missing clarification text")
-        result = _clarification(query_result, query_result.clarification)
-    elif query_result.external_parts:
-        result = _answer_routed(
-            session, question, query_result, top_k, history, filters, diagnostics, diverse_answers,
-            web_search_enabled=web_search_enabled,
+    try:
+        if query_result.action == "clarify":
+            if query_result.clarification is None:
+                raise ValueError("Clarification result is missing clarification text")
+            result = _clarification(query_result, query_result.clarification)
+        elif query_result.external_parts:
+            result = _answer_routed(
+                session, question, query_result, top_k, history, filters, diagnostics, diverse_answers,
+                web_search_enabled=web_search_enabled,
+            )
+        else:
+            result = _answer_internal(
+                session, question, query_result, top_k, history, filters, diagnostics, diverse_answers,
+            )
+    except AnswerLanguageError:
+        result = QuestionAnswer(
+            language_error_message(query_result.answer_language), [],
+            history_used=query_result.history_used, query_processing_elapsed_ms=query_result.elapsed_ms,
+            rewritten_query=query_result.standalone_query, cited_source_indices=(),
+            resolution=Resolution(Outcome.ERROR, ("answer_language_mismatch",)),
         )
-    else:
-        result = _answer_internal(session, question, query_result, top_k, history, filters, diagnostics, diverse_answers)
     notify("validation")
     return result
 
@@ -287,7 +298,9 @@ def _answer_routed(
             resolution = Resolution(Outcome.CLARIFY, ("missing_input",))
         elif part.route == "general":
             label = "Kiến thức chung"
-            answer, resolution = general_answer(excerpt, diverse_answers=diverse_answers)
+            answer, resolution = general_answer(
+                excerpt, diverse_answers=diverse_answers, answer_language=plan.answer_language,
+            )
         else:
             label = WEB_ANSWER_LABEL
             search_question = excerpt
@@ -314,7 +327,9 @@ def _answer_routed(
                 label = "Cần làm rõ"
                 resolution = Resolution(Outcome.CLARIFY, ("missing_input",))
             else:
-                public_answer, resolution = web_answer(search_question, diverse_answers=diverse_answers)
+                public_answer, resolution = web_answer(
+                    search_question, diverse_answers=diverse_answers, answer_language=plan.answer_language,
+                )
                 if public_answer is not None:
                     if draft:
                         draft.update(answer="\n\n".join(sections), web_answer=public_answer.model_dump())

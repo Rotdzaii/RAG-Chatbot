@@ -317,7 +317,9 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertIn(WEB_DISABLED, off["answer"])
         self.assertEqual(len(off["sources"]), 1)
         self.assertFalse(calls)
-        on = self.ask(question, web_search_enabled=True)
+        # Exercise the web provider error without an independent live station lookup.
+        with patch("rag.external_answers.official_current_observation", return_value=None):
+            on = self.ask(question, web_search_enabled=True)
         self.assertIn("Học kỳ 4 [1]", on["answer"])
         self.assertIn(WEB_UNAVAILABLE, on["answer"])
         self.assertEqual(on["sources"], off["sources"])

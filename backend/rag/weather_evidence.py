@@ -129,7 +129,9 @@ def _read_bulletin(url: str) -> bytes | None:
     return bytes(body)
 
 
-def _render_observation(question: str, raw: bytes, now: datetime) -> str | None:
+def _render_observation(
+    question: str, raw: bytes, now: datetime, *, answer_language: str | None = None,
+) -> str | None:
     html = raw.decode("utf-8-sig")
     station = re.search(r"<h1\b[^>]*>\s*Thời tiết\s+([^<]{1,100})</h1\s*>", html, re.I)
     if station is None:
@@ -154,9 +156,15 @@ def _render_observation(question: str, raw: bytes, now: datetime) -> str | None:
     humidity, condition = _HUMIDITY.search(block), _CONDITION.search(block)
     rh = int(humidity[1]) if humidity and int(humidity[1]) <= 100 else None
     stamp = updated.strftime("%H:%M, %d/%m/%Y")
-    if re.search(r"\bweather\b", question, re.I):
+    language = answer_language or ("en" if re.search(r"\bweather\b", question, re.I) else "vi")
+    if language == "ja":
+        detail = f"、湿度{rh}%" if rh is not None else ""
+        return f"{location}の観測値（ベトナム時間{stamp}更新）：{temp[1]}℃{detail}。"
+    if language == "en":
         detail = f", humidity {rh}%" if rh is not None else ""
         return f"Observation for {location}, updated at {stamp} (Vietnam time): {temp[1]}°C{detail}."
+    if language != "vi":
+        return None
     detail = f", độ ẩm {rh}%" if rh is not None else ""
     sky = f" {condition[1].strip().rstrip('.')}." if condition else ""
     return f"Quan trắc tại {location}, cập nhật lúc {stamp} (giờ Việt Nam): {temp[1]}°C{detail}.{sky}"
@@ -173,7 +181,9 @@ def _allows_official_source(question: str) -> bool:
     return True
 
 
-def official_current_observation(question: str) -> tuple[str, str] | None:
+def official_current_observation(
+    question: str, *, answer_language: str | None = None,
+) -> tuple[str, str] | None:
     """Use the official directory to resolve an unambiguous location independently of web search."""
     if not _allows_official_source(question):
         return None
@@ -189,11 +199,13 @@ def official_current_observation(question: str) -> tuple[str, str] | None:
     except (httpx.HTTPError, ValueError):
         return None
     if len(stations) == 1:
-        return verified_current_observation(question, list(stations))
+        return verified_current_observation(question, list(stations), answer_language=answer_language)
     return None
 
 
-def verified_current_observation(question: str, citations: list[str]) -> tuple[str, str] | None:
+def verified_current_observation(
+    question: str, citations: list[str], *, answer_language: str | None = None,
+) -> tuple[str, str] | None:
     """Render only current measurements from a cited, location-matched station."""
     if not _allows_official_source(question):
         return None
@@ -201,7 +213,7 @@ def verified_current_observation(question: str, citations: list[str]) -> tuple[s
     for url in list(stations)[:2]:
         try:
             raw = _read_bulletin(url)
-            if raw and (answer := _render_observation(question, raw, datetime.now(_ICT))):
+            if raw and (answer := _render_observation(question, raw, datetime.now(_ICT), answer_language=answer_language)):
                 return answer, url
         except (httpx.HTTPError, ValueError):
             continue
