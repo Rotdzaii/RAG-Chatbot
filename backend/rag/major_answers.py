@@ -31,6 +31,15 @@ _CURRICULUM_FACETS = (
      r"(?:^|[\r\n])[ \t]*[0-9]{1,3}[ \t]+[0-9]{2}[a-z]{2,8}[0-9]{3,8}[ \t]+[^\r\n]+[0-9]+[ \t]*tc(?=$|[^\w-])"),
 )
 
+_PROGRAM_FACTS = (
+    (r"\b(?:mã (?:số )?ngành|(?:major|program(?:me)?) code)\b",
+     r"(?:^|[\r\n])[ \t]*(?:mã[ \t]+(?:số[ \t]+)?ngành|(?:major|program)[ \t]+code)"
+     r"[ \t]*[:：]?[ \t\r\n]*[0-9]{7}(?=$|[^\w-])"),
+    (r"\b(?:thời (?:gian|lượng) đào tạo|(?:training|program(?:me)?) duration)\b",
+     r"(?:^|[\r\n])[ \t]*(?:thời[ \t]+(?:gian|lượng)[ \t]+đào[ \t\r\n]+tạo"
+     r"|(?:training|program)[ \t]+duration)[ \t]*[:：]?[ \t\r\n]*"
+     r"[0-9]+(?:[,.][0-9]+)?[ \t]+(?:năm|years?)(?=$|[^\w-])"),
+)
 _CAREER_TOPIC = re.compile(
     r"\b(?:chuyên viên|kỹ sư|nhà thiết kế)\s+([\w /–-]{4,80}?)(?=\s+(?:sau khi|khi tốt nghiệp|tại)\b)",
     re.I,
@@ -264,6 +273,10 @@ def answer_by_major(
         facets = (() if criteria or course else tuple(
             pattern for trigger, pattern in _CURRICULUM_FACETS if re.search(trigger, question_scope, re.I)
         ))
+        fact_patterns = tuple(
+            pattern for trigger, pattern in _PROGRAM_FACTS
+            if not criteria and not course and re.search(trigger, question_scope, re.I)
+        )
         related_heading = _career_course_heading(original_question) if facets else None
         if related_heading:
             facets = (related_heading, *facets)
@@ -274,7 +287,7 @@ def answer_by_major(
                 session=session, filters=filters, top_k=candidate_limit,
                 subject_headers=tuple(entry.header_ids),
                 declared_field_pattern=field.search_pattern if field else None,
-                course=course, evidence_patterns=facets, related_heading=related_heading,
+                course=course, evidence_patterns=(*facets, *fact_patterns), related_heading=related_heading,
             ) if entry else None
             query = _search_query(name, search_question, criterion)
             with observe_search(diagnostics, name, criterion, part.question, query,

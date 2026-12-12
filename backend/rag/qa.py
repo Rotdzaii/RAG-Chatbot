@@ -38,6 +38,9 @@ _COURSE_CONTEXT = re.compile(
     r"giảng dạy|cuối kỳ|chung nhóm|học phí|nhật ký đo|nộp (?:bài|sản phẩm)|course|semester|prerequisite)\b", re.I,
 )
 _PROGRAM_CONTEXT = re.compile(r"\b(?:ngành|major|degree program)\b", re.I)
+_PROGRAM_FACT_REQUEST = re.compile(
+    r"\b(?:mã (?:số )?ngành|(?:major|program) code|(?:training|program) duration|thời gian đào tạo)\b", re.I,
+)
 _QUESTION_CONNECTOR = re.compile(r"^(?:và|còn|ngoài ra|thêm nữa|and|also)\b", re.I)
 _SEPARATE_WEB_QUESTION = re.compile(
     r"^(?P<internal>[^?]+\?)\s*(?:ngoài ra|đồng thời|also|in addition)[,:]?\s+(?P<public>.+)$",
@@ -360,14 +363,22 @@ def _answer_internal(
     config = {"callbacks": [LangChainTraceHandler()]} if getattr(settings, "rag_trace_enabled", False) else None
     parts = query_result.major_queries
     catalog = None
-    if (not parts and query_result.scope == "answer" and _PROGRAM_CONTEXT.search(question)
-            and curriculum_course(standalone)):
+    if query_result.scope == "answer" and (
+        parts or (_PROGRAM_CONTEXT.search(question) and curriculum_course(standalone))
+        or _PROGRAM_FACT_REQUEST.search(question)
+    ):
         catalog = read_major_catalog(session, filters)
-        names = catalog.named_in(question)
-        if len(names) == 1:
-            parts = (MajorQuery(major=names[0], question=standalone, search_question=query_result.search_query),)
-            if diagnostics is not None:
-                diagnostics.plan["major_queries"] = [parts[0].model_dump()]
+        if not parts:
+            names = catalog.named_in(question) or catalog.named_in(query_result.search_query or standalone)
+            if len(names) == 1:
+                parts = (MajorQuery(major=names[0], question=standalone, search_question=query_result.search_query),)
+        elif len(parts) == 1 and major_key(parts[0].major) not in catalog.majors:
+            part = parts[0]
+            names = catalog.named_in(f"{part.major} {part.search_question or ''} {part.question} {standalone}")
+            if len(names) == 1:
+                parts = (part.model_copy(update={"major": names[0]}),)
+        if diagnostics is not None:
+            diagnostics.plan["major_queries"] = [part.model_dump() for part in parts]
     if query_result.scope == "inventory" or parts:
         if len(parts) > top_k:
             return _clarification(query_result, f"Bạn muốn ưu tiên tối đa {top_k} ngành nào trong lượt này?")
