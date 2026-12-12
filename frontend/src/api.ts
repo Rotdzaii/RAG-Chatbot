@@ -45,12 +45,22 @@ type TurnMetadata = RetrievedEvidence & {
   progress_stage?: QuestionStage
 }
 
+export type ConversationReadState = {
+  read_status: 'read' | 'reply' | 'manual'
+  read_version: number
+}
+
+export type ConversationReadChange =
+  | { action: 'read' | 'unread' }
+  | { action: 'opened' | 'visible_reply'; version: number }
+
 export type QuestionResponse = TurnMetadata & {
   answer: string
   sources: QuestionSource[]
   conversation_id: string
   grounding?: GroundedResult
   web_answer?: WebAnswer
+  read_state?: ConversationReadState
 }
 
 export type ConversationApiItem = {
@@ -61,7 +71,7 @@ export type ConversationApiItem = {
   web_search_enabled?: boolean
   created_at: string
   updated_at: string
-}
+} & Partial<ConversationReadState>
 
 export type ConversationMessageApiItem = TurnMetadata & {
   id: string
@@ -191,13 +201,31 @@ export async function getConversationMessages(
   accessToken: string | undefined,
   conversationId: string,
   signal?: AbortSignal,
-): Promise<ConversationMessageApiItem[]> {
+): Promise<{ messages: ConversationMessageApiItem[]; readVersion?: number }> {
   const response = await authorizedRequest(
     `/conversations/${encodeURIComponent(conversationId)}/messages`,
     accessToken,
     { signal },
   )
-  return response.json() as Promise<ConversationMessageApiItem[]>
+  const header = response.headers.get('X-Conversation-Read-Version')
+  const version = header === null ? undefined : Number(header)
+  return {
+    messages: await response.json() as ConversationMessageApiItem[],
+    readVersion: version !== undefined && Number.isSafeInteger(version) && version >= 0 ? version : undefined,
+  }
+}
+
+export async function updateConversationReadState(
+  accessToken: string | undefined,
+  conversationId: string,
+  change: ConversationReadChange,
+): Promise<ConversationReadState> {
+  const response = await authorizedRequest(
+    `/conversations/${encodeURIComponent(conversationId)}/read-state`,
+    accessToken,
+    { method: 'PATCH', body: JSON.stringify(change) },
+  )
+  return response.json() as Promise<ConversationReadState>
 }
 
 export async function updateConversation(

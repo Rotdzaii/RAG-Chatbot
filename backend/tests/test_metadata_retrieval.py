@@ -116,7 +116,8 @@ class MetadataRetrievalTests(unittest.TestCase):
         with patch("rag.router.answer_question", wraps=answer_question) as ask:
             first = self.client.post("/questions", json={"question": "policy staff"})
             self.assertEqual(first.status_code, 200, first.text)
-            self.assertEqual(set(first.json()), {"answer", "sources", "conversation_id"})
+            self.assertEqual(set(first.json()), {"answer", "sources", "conversation_id", "read_state"})
+            self.assertEqual(first.json()["read_state"], {"read_status": "reply", "read_version": 1})
             self.assertEqual(first.json()["sources"][0]["document_id"], str(wrong))
             self.assertNotIn("filters", ask.call_args.kwargs)
             self.query.assert_called_once_with("policy staff", ())

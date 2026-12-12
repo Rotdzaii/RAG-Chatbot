@@ -26,7 +26,7 @@ type ConversationDialogProps = {
   onDelete: () => Promise<boolean>
 }
 
-function ConversationDialog({
+export function ConversationDialog({
   mode,
   conversationTitle,
   isPending,

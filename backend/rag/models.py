@@ -176,6 +176,7 @@ class Conversation(Base):
     __tablename__ = "conversations"
     __table_args__ = (
         Index("ix_conversations_user_id_updated_at", "user_id", "updated_at"),
+        CheckConstraint("read_status IN ('read', 'reply', 'manual')", name="ck_conversations_read_status"),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -203,6 +204,9 @@ class Conversation(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )
+
+    read_status: Mapped[str] = mapped_column(String(8), default="read", server_default="read", nullable=False)
+    read_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
 
     messages: Mapped[list[Message]] = relationship(
         back_populates="conversation",
@@ -243,6 +247,7 @@ class Message(Base):
     web_answer: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
     pending_web_question: Mapped[str | None] = mapped_column(Text, nullable=True)
     stop_details: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    reply_read_state: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )

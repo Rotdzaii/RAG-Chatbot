@@ -1,7 +1,7 @@
 import vluLogo from '../assets/vlu-logo.svg'
 import { AccountControl } from '../auth/AccountControl'
 import type { ChatSettingsProps } from '../auth/ChatSettings'
-import { ConversationList } from './ConversationList'
+import { ConversationList, type ConversationListActions } from './ConversationList'
 import { ConversationSearchButton } from './ConversationSearchButton'
 import { SidebarIcon } from './SidebarIcon'
 import { NewConversationIcon } from './NewConversationIcon'
@@ -13,6 +13,7 @@ type ChatHistorySidebarProps = {
   isHistoryLoading: boolean
   historyError?: string
   isCollapsed: boolean
+  actions: ConversationListActions
   chatSettings: ChatSettingsProps
   onToggleCollapsed: () => void
   onSearch: () => void
@@ -28,6 +29,7 @@ export function ChatHistorySidebar({
   historyError,
   isCollapsed,
   chatSettings,
+  actions,
   onToggleCollapsed,
   onSearch,
   onCreate,
@@ -80,6 +82,7 @@ export function ChatHistorySidebar({
         activeConversationId={activeConversationId}
         isLoading={isHistoryLoading}
         loadError={historyError}
+        actions={actions}
         onRetryLoad={onRetryHistory}
         onSelect={onSelect}
       />}

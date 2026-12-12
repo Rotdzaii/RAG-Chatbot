@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import vluLogo from '../assets/vlu-logo.svg'
 import { AccountControl } from '../auth/AccountControl'
 import type { ChatSettingsProps } from '../auth/ChatSettings'
-import { ConversationList } from './ConversationList'
+import { ConversationList, type ConversationListActions } from './ConversationList'
 import { ConversationSearchButton } from './ConversationSearchButton'
 import { NewConversationIcon } from './NewConversationIcon'
 import type { Conversation } from './types'
@@ -13,6 +13,7 @@ type MobileHistoryDrawerProps = {
   activeConversationId: string | null
   isHistoryLoading: boolean
   historyError?: string
+  actions: ConversationListActions
   chatSettings: ChatSettingsProps
   onClose: () => void
   onSearch: () => void
@@ -28,6 +29,7 @@ export function MobileHistoryDrawer({
   isHistoryLoading,
   historyError,
   chatSettings,
+  actions,
   onClose,
   onSearch,
   onCreate,
@@ -129,7 +131,8 @@ export function MobileHistoryDrawer({
           activeConversationId={activeConversationId}
           isLoading={isHistoryLoading}
           loadError={historyError}
-          onRetryLoad={onRetryHistory}
+          actions={actions}
+        onRetryLoad={onRetryHistory}
           onSelect={(conversationId) => {
             onSelect(conversationId)
             onClose()

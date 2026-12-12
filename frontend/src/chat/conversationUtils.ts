@@ -1,7 +1,18 @@
-import type { ConversationApiItem } from '../api'
+import type { ConversationApiItem, ConversationReadState } from '../api'
 import type { Conversation } from './types'
 
 export const DEFAULT_CONVERSATION_TITLE = 'Cuộc trò chuyện mới'
+
+const INITIAL_READ_STATE: ConversationReadState = { read_status: 'read', read_version: 0 }
+
+export function latestReadState(
+  current: ConversationReadState,
+  incoming?: Partial<ConversationReadState>,
+): ConversationReadState {
+  if (incoming?.read_status === undefined || incoming.read_version === undefined
+      || incoming.read_version < current.read_version) return current
+  return { read_status: incoming.read_status, read_version: incoming.read_version }
+}
 
 function parseTimestamp(timestamp: string) {
   const parsed = Date.parse(timestamp)
@@ -18,6 +29,7 @@ export function createConversation(id: string, draft = ''): Conversation {
     draft,
     turns: [],
     isPinned: false,
+    readState: INITIAL_READ_STATE,
     diverseAnswers: false,
     webSearchEnabled: false,
     createdAt: now,
@@ -35,6 +47,7 @@ export function createPersistedConversation(item: ConversationApiItem): Conversa
     draft: '',
     turns: [],
     isPinned: item.is_pinned,
+    readState: latestReadState(INITIAL_READ_STATE, item),
     diverseAnswers: item.diverse_answers ?? false,
     webSearchEnabled: item.web_search_enabled ?? false,
     createdAt: parseTimestamp(item.created_at),
@@ -53,6 +66,7 @@ export function applyConversationMetadata(
     title: item.title,
     titleKind: conversation.titleKind === 'custom' ? 'custom' : 'generated',
     isPinned: item.is_pinned,
+    readState: latestReadState(conversation.readState, item),
     diverseAnswers: item.diverse_answers ?? conversation.diverseAnswers,
     webSearchEnabled: item.web_search_enabled ?? conversation.webSearchEnabled,
     createdAt: parseTimestamp(item.created_at),

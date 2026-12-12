@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from auth import AuthenticatedUser, require_admin, require_chat_user
 from database import SessionLocal
+from rag.conversation_router import ConversationReadState
 from rag.conversations import (
     create_title_from_question,
     get_owned_conversation,
@@ -85,6 +86,7 @@ class QuestionResponse(BaseModel):
     conversation_id: UUID
     grounding: GroundedResult | None = Field(default=None, exclude_if=lambda value: value is None)
     web_answer: WebAnswer | None = Field(default=None, exclude_if=lambda value: value is None)
+    read_state: ConversationReadState | None = Field(default=None, exclude_if=lambda value: value is None)
 
     status: Literal["stopped"] | None = Field(default=None, exclude_if=lambda value: value is None)
     retrieved_sources: list[QuestionSource] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -97,6 +99,7 @@ def saved_response(message: Message) -> QuestionResponse:
     return QuestionResponse(answer=message.content, sources=[source for source in citations if source.get("kind") != "web"],
                             conversation_id=message.conversation_id,
                             web_answer=getattr(message, "web_answer", None) or legacy_web_answer(citations),
+                            read_state=getattr(message, "reply_read_state", None),
                             **(getattr(message, "stop_details", None) or {}))
 
 
@@ -235,6 +238,7 @@ def _answer_question_request(
         stored_web_answer = result.web_answer
         if stored_web_answer is None and result.grounding:
             stored_web_answer = WebAnswer(text=result.grounding.text, sources=result.grounding.sources)
+        new_reply = result.resolution is None or result.resolution.outcome != Outcome.ERROR
         conversation, assistant_id = _save_pair(
             session, authenticated_user.id, request, conversation, diverse_answers, web_search_enabled,
             progress.request_id if progress else None, progress.fingerprint if progress else None,
@@ -242,6 +246,7 @@ def _answer_question_request(
             citations=[source.model_dump(mode="json") for source in sources],
             web_answer=stored_web_answer.model_dump(mode="json") if stored_web_answer else None,
             pending_web_question=result.pending_web_question,
+            new_reply=new_reply,
         )
         response = QuestionResponse(
             answer=result.answer,
@@ -249,6 +254,7 @@ def _answer_question_request(
             conversation_id=conversation.id,
             grounding=result.grounding,
             web_answer=result.web_answer,
+            read_state=ConversationReadState.model_validate(conversation) if new_reply else None,
         )
         if http_response is not None and result.grounding:
             http_response.headers["Cache-Control"] = "no-store"
@@ -317,7 +323,7 @@ def _answer_question_request(
 
 def _save_pair(session, user_id, request, conversation, diverse_answers, web_search_enabled,
                request_id, fingerprint, *, content, citations, web_answer=None,
-               pending_web_question=None, stop_details=None):
+               pending_web_question=None, stop_details=None, new_reply=False):
     def identifier(role):
         return turn_message_id(user_id, request_id, role) if request_id else uuid4()
 
@@ -333,6 +339,8 @@ def _save_pair(session, user_id, request, conversation, diverse_answers, web_sea
             web_search_enabled=web_search_enabled,
             created_at=user_message_time,
             updated_at=assistant_message_time,
+            read_status="reply" if new_reply else "read",
+            read_version=int(new_reply),
         )
         session.add(conversation)
     else:
@@ -341,6 +349,7 @@ def _save_pair(session, user_id, request, conversation, diverse_answers, web_sea
             conversation.id,
             user_id,
             updated_at=assistant_message_time,
+            new_reply=new_reply,
         )
         if conversation is None:
             session.rollback()
@@ -366,6 +375,7 @@ def _save_pair(session, user_id, request, conversation, diverse_answers, web_sea
                 web_answer=web_answer,
                 stop_details=stop_details,
                 pending_web_question=pending_web_question,
+                reply_read_state=ConversationReadState.model_validate(conversation).model_dump() if new_reply else None,
                 created_at=assistant_message_time,
             ),
         ]

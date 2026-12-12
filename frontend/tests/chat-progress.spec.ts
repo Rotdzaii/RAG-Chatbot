@@ -5,7 +5,7 @@ import type { ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { fixture } from './fixtures'
-import type { PartialAnswer, QuestionResponse, QuestionStage } from '../src/api'
+import type { ConversationReadChange, ConversationReadState, PartialAnswer, QuestionResponse, QuestionStage } from '../src/api'
 
 const conversationId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 const historyId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
@@ -32,6 +32,9 @@ async function streamingFixture(page: Page, history = false) {
   }[] = []
   let saved = false
   let historyReads = 0
+  const readStates = new Map<string, ConversationReadState>()
+  const readChanges: ConversationReadChange[] = []
+  let failHistoryLoad = false
   const independentlySaved = new Map<string, ReturnType<typeof conversation>>()
   let webSearchEnabled = false
   let savedWebAnswer: typeof webAnswer | undefined
@@ -60,7 +63,7 @@ async function streamingFixture(page: Page, history = false) {
     return route.fulfill({ json: [
       ...(saved ? [{ ...conversation(conversationId, 'Hội thoại tiến trình'), web_search_enabled: webSearchEnabled }] : []),
       ...(history ? [conversation(historyId, 'Lịch sử dài')] : []),
-      ...independentlySaved.values(),
+      ...Array.from(independentlySaved.values(), item => ({ ...item, ...readStates.get(item.id) })),
     ] })
   })
   await page.route(`**/conversations/${conversationId}`, route => {
@@ -72,18 +75,42 @@ async function streamingFixture(page: Page, history = false) {
   })
   await page.route('**/conversations/*/messages', route => {
     const id = route.request().url().split('/').at(-2)!
+    if (failHistoryLoad) return route.fulfill({ status: 503 })
     const count = id === historyId ? 35 : 1
-    return route.fulfill({ json: Array.from({ length: count }, (_, index) => [
+    const readState = readStates.get(id)
+    const headers = readState ? {
+      'Access-Control-Expose-Headers': 'X-Conversation-Read-Version',
+      'X-Conversation-Read-Version': String(readState.read_version),
+    } : undefined
+    return route.fulfill({ headers, json: Array.from({ length: count }, (_, index) => [
       { id: `user-${index}`, conversation_id: id, role: 'user', content: id === historyId ? `Câu hỏi cũ ${index}` : 'Câu hỏi kiểm thử', citations: null, created_at: stamp },
       { id: `assistant-${index}`, conversation_id: id, role: 'assistant', content: id === historyId ? `Nội dung lịch sử ${index}. `.repeat(12) : stopped?.answer ?? answer, citations: id === historyId || stopped ? [] : [source], created_at: stamp, web_answer: id === conversationId ? savedWebAnswer : undefined, ...(id === conversationId && stopped) },
     ]).flat() })
   })
+  await page.route('**/conversations/*/read-state', route => {
+    const id = route.request().url().split('/').at(-2)!
+    const change = route.request().postDataJSON() as ConversationReadChange
+    const state = readStates.get(id)!
+    readChanges.push(change)
+    if (change.action === 'read' || change.action === 'unread'
+        || (change.version === state.read_version && state.read_status === 'reply')
+        || (change.action === 'opened' && change.version === state.read_version && state.read_status === 'manual')) {
+      readStates.set(id, {
+        read_status: change.action === 'unread' ? 'manual' : 'read',
+        read_version: state.read_version + 1,
+      })
+    }
+    return route.fulfill({ json: readStates.get(id) })
+  })
   return {
     requests,
+    readChanges,
     get historyReads() { return historyReads },
-    storeConversation(id: string, title: string, text: string) {
+    setHistoryLoadFailure(fail: boolean) { failHistoryLoad = fail },
+    storeConversation(id: string, title: string, text: string, readState?: ConversationReadState) {
       independentlySaved.set(id, conversation(id, title))
-      return { answer: text, sources: [], conversation_id: id }
+      if (readState) readStates.set(id, readState)
+      return { answer: text, sources: [], conversation_id: id, read_state: readState }
     },
     sendResult(index: number, response: QuestionResponse) {
       requests[index].response.end(`event: result\ndata: ${JSON.stringify({ request_id: requests[index].body.request_id, response })}\n\n`)
@@ -161,16 +188,139 @@ test('shows both new conversations in history while their answers are still stre
     mock.sendResult(1, secondResult)
     await expect(page.getByText(secondAnswer, { exact: true })).toBeVisible()
     await expect(firstRow.getByRole('status', { name: 'Đang trả lời' })).toBeVisible()
-    await expect(history.getByRole('button')).toHaveCount(2)
+    await expect(history.locator('.conversation-select')).toHaveCount(2)
     expect(mock.historyReads).toBe(1)
 
     mock.sendResult(0, firstResult)
     await expect(history.getByRole('button', { name: 'Đã lưu cuộc trò chuyện thứ hai', exact: true })).toBeVisible()
-    await expect(history.getByRole('button')).toHaveCount(2)
+    await expect(history.locator('.conversation-select')).toHaveCount(2)
     await expect(history.getByRole('status', { name: 'Đang trả lời' })).toHaveCount(0)
     await history.getByRole('button', { name: 'Đã lưu cuộc trò chuyện thứ nhất', exact: true }).click()
     await expect(page.getByText(firstAnswer, { exact: true })).toBeVisible()
     await expect(page.getByText(secondAnswer, { exact: true })).toHaveCount(0)
+  } finally { await mock.close() }
+})
+
+for (const visibility of ['visible', 'hidden'] as const) {
+  test('a completed reply in an open ' + visibility + ' tab uses the correct read state', async ({ page }) => {
+    const mock = await streamingFixture(page)
+    const history = page.getByRole('navigation', { name: 'Danh sách cuộc trò chuyện' })
+    const dot = history.getByRole('img', { name: 'Chưa đọc' })
+    try {
+      await page.goto('/chat')
+      await send(page)
+      await mock.received()
+      await page.evaluate(state => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+      }, visibility)
+      mock.sendResult(0, mock.storeConversation(conversationId, 'Cuộc trò chuyện đang xem', answer, { read_status: 'reply', read_version: 1 }))
+      await expect(page.getByText('Câu trả lời đã được kiểm tra', { exact: false })).toBeVisible()
+      if (visibility === 'visible') {
+        await expect.poll(() => mock.readChanges).toEqual([{ action: 'visible_reply', version: 1 }])
+        await expect(dot).toHaveCount(0)
+      } else {
+        await expect(dot).toBeVisible()
+        expect(mock.readChanges).toEqual([])
+      }
+    } finally { await mock.close() }
+  })
+}
+
+test('a background reply remains unread after reload and failed open, then clears on retry', async ({ page }) => {
+  const mock = await streamingFixture(page)
+  const history = page.getByRole('navigation', { name: 'Danh sách cuộc trò chuyện' })
+  const title = 'Cuộc trò chuyện có phản hồi mới'
+  const dot = history.getByRole('img', { name: 'Chưa đọc' })
+  try {
+    await page.goto('/chat')
+    await send(page)
+    await mock.received()
+    await page.getByRole('button', { name: 'Cuộc trò chuyện mới', exact: true }).click()
+    mock.sendResult(0, mock.storeConversation(conversationId, title, answer, { read_status: 'reply', read_version: 1 }))
+    await expect(dot).toBeVisible()
+    expect(mock.readChanges).toEqual([])
+
+    await page.reload()
+    await expect(dot).toBeVisible()
+    mock.setHistoryLoadFailure(true)
+    await history.getByRole('button', { name: title, exact: true }).click()
+    await expect(page.getByText('Không thể tải nội dung cuộc trò chuyện. Vui lòng thử lại.')).toBeVisible()
+    await expect(dot).toBeVisible()
+    expect(mock.readChanges).toEqual([])
+
+    mock.setHistoryLoadFailure(false)
+    await page.getByRole('button', { name: 'Thử lại', exact: true }).click()
+    await expect(page.getByText('Câu trả lời đã được kiểm tra', { exact: false })).toBeVisible()
+    await expect(dot).toHaveCount(0)
+    expect(mock.readChanges).toEqual([{ action: 'opened', version: 1 }])
+  } finally { await mock.close() }
+})
+
+test('history menu and explicit unread preserve the open conversation until the user reopens it', async ({ page }) => {
+  const mock = await streamingFixture(page)
+  const title = 'Cuộc trò chuyện đang mở'
+  const history = page.getByRole('navigation', { name: 'Danh sách cuộc trò chuyện' })
+  const row = history.getByRole('button', { name: title, exact: true })
+  const menu = page.getByRole('menu', { name: 'Thao tác: ' + title })
+  const dot = row.getByRole('img', { name: 'Chưa đọc' })
+  mock.storeConversation(conversationId, title, answer, { read_status: 'read', read_version: 0 })
+  try {
+    await page.goto('/chat')
+    await row.click()
+    await expect(page.getByText('Câu trả lời đã được kiểm tra', { exact: false })).toBeVisible()
+    await row.click({ button: 'right' })
+    await expect(menu.getByRole('menuitem')).toHaveText([
+      'Đổi tên', 'Ghim đoạn chat', 'Đánh dấu là chưa đọc', 'Chia sẻ', 'Xóa đoạn chat',
+    ])
+    await expect(menu.getByRole('menuitem', { name: 'Đổi tên' })).toBeFocused()
+    await menu.getByRole('menuitem', { name: 'Đánh dấu là chưa đọc' }).click()
+    await expect(dot).toBeVisible()
+    await expect(row).toHaveAttribute('aria-current', 'page')
+    expect(mock.readChanges).toEqual([{ action: 'unread' }])
+
+    await history.getByRole('button', { name: 'Thao tác: ' + title }).click()
+    await expect(menu.getByRole('menuitem', { name: 'Đánh dấu là đã đọc' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await expect(dot).toBeVisible()
+
+    await row.click()
+    await expect(dot).toHaveCount(0)
+    expect(mock.readChanges).toEqual([{ action: 'unread' }, { action: 'opened', version: 1 }])
+  } finally { await mock.close() }
+})
+
+test('mobile history menu renames and pins a conversation without opening it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const mock = await streamingFixture(page)
+  const title = 'Cuộc trò chuyện trên điện thoại'
+  const newTitle = 'Đổi tên từ lịch sử'
+  const history = page.getByRole('navigation', { name: 'Danh sách cuộc trò chuyện' })
+  let savedTitle = title
+  mock.storeConversation(conversationId, title, answer, { read_status: 'reply', read_version: 1 })
+  await page.route('**/conversations/' + conversationId, route => {
+    const change = route.request().postDataJSON()
+    savedTitle = change.title ?? savedTitle
+    return route.fulfill({ json: {
+      id: conversationId, title: savedTitle, is_pinned: Boolean(change.is_pinned),
+      created_at: stamp, updated_at: stamp, read_status: 'reply', read_version: 1,
+    } })
+  })
+  try {
+    await page.goto('/chat')
+    await page.getByRole('button', { name: 'Mở lịch sử trò chuyện' }).click()
+    await history.getByRole('button', { name: 'Thao tác: ' + title }).click()
+    await page.getByRole('menuitem', { name: 'Đổi tên' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Đổi tên đoạn chat' })
+    await dialog.getByRole('textbox', { name: 'Tên cuộc trò chuyện' }).fill(newTitle)
+    await dialog.getByRole('button', { name: 'Lưu tên' }).click()
+    await expect(dialog).toHaveCount(0)
+    await history.getByRole('button', { name: 'Thao tác: ' + newTitle }).click()
+    await page.getByRole('menuitem', { name: 'Ghim đoạn chat' }).click()
+    const pinned = history.getByRole('region', { name: 'Đã ghim' })
+    await expect(pinned.getByRole('button', { name: newTitle, exact: true }).getByRole('img', { name: 'Chưa đọc' })).toBeVisible()
+    await expect(pinned.getByRole('button', { name: newTitle, exact: true })).not.toHaveAttribute('aria-current', 'page')
+    expect(mock.readChanges).toEqual([])
   } finally { await mock.close() }
 })
 
@@ -236,7 +386,7 @@ for (const stage of ['retrieval', 'generation', 'web_search'] as const) {
       await expect.poll(() => mock.requests[0].closed).toBe(true)
       expect(stopCount).toBe(1)
       await page.reload()
-      await page.getByRole('button', { name: 'Hội thoại tiến trình' }).click()
+      await page.getByRole('button', { name: 'Hội thoại tiến trình', exact: true }).click()
       await expect(page.locator('.chat-turn')).toHaveCount(1)
       await expect(page.locator('.turn-stop-status')).toContainText('Đã ngưng')
       if (partial.answer) await expect(page.locator('.answer-content')).toHaveText(partial.answer)
@@ -270,7 +420,7 @@ test('completed stop response wins a race while another conversation continues s
     await page.getByRole('button', { name: 'Ngưng trả lời' }).click()
     await expect(page.locator('.answer-content')).toContainText(answer)
     await expect(page.locator('.turn-stop-status')).toHaveCount(0)
-    await page.getByRole('button', { name: /Lịch sử dài/ }).click()
+    await page.getByRole('button', { name: 'Lịch sử dài', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Ngưng trả lời' })).toBeVisible()
     mock.success(1)
     await expect(page.locator('.answer-content').last()).toContainText(answer)

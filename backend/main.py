@@ -12,7 +12,7 @@ from database import engine
 from rag.admin_accounts import router as admin_accounts_router
 from rag.admin_router import router as admin_router
 from rag.admin_statistics import router as admin_statistics_router
-from rag.conversation_router import router as conversation_router
+from rag.conversation_router import READ_VERSION_HEADER, router as conversation_router
 from rag.router import router as documents_router
 from rag.progress_router import router as progress_router
 from rag.source_file_router import router as source_file_router
@@ -54,7 +54,7 @@ def create_app() -> FastAPI:
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "Authorization"],
-        expose_headers=["Content-Disposition"],
+        expose_headers=["Content-Disposition", READ_VERSION_HEADER],
     )
     app.include_router(documents_router)
     app.include_router(progress_router)

@@ -702,15 +702,15 @@ class MultiDocumentTests(unittest.TestCase):
 
     def test_english_major_answer_retries_vietnamese_generation(self):
         major = "Kỹ thuật phần mềm"
-        self.seed(f"Ngành: {major}\nMã ngành: 7480103\nThời gian đào tạo: 4 năm")
-        question = "What is the major code and training duration for Software Engineering at Van Lang University?"
-        search = "Mã ngành và thời gian đào tạo ngành Kỹ thuật phần mềm tại Đại học Văn Lang"
+        self.seed(f"Ngành: {major}\nChương trình dạy thiết kế, phát triển và kiểm thử phần mềm.")
+        question = "What does the Software Engineering program teach at Van Lang University?"
+        search = "Nội dung đào tạo ngành Kỹ thuật phần mềm tại Đại học Văn Lang"
         self.structured.invoke.return_value = {
             "action": "search", "standalone_query": question, "answer_language": "en",
             "major_queries": [{"major": major, "question": question, "search_question": search}],
         }
-        vietnamese = "Mã ngành Kỹ thuật phần mềm tại Đại học Văn Lang là 7480103 và thời gian đào tạo là 4 năm [1]."
-        english = "The Software Engineering major code is 7480103 and the program lasts 4 years [1]."
+        vietnamese = "Ngành Kỹ thuật phần mềm dạy thiết kế, phát triển và kiểm thử phần mềm [1]."
+        english = "The Software Engineering program teaches software design, development, and testing [1]."
         prompts = []
 
         def answer(prompt):
@@ -747,3 +747,70 @@ class MultiDocumentTests(unittest.TestCase):
         unavailable = self.ask(question)
         self.assertIn("could not be generated in the requested language", unavailable["answer"])
         self.assertEqual(unavailable["sources"], [])
+
+    def test_bilingual_program_facts_are_read_from_labeled_pdf_fields(self):
+        with self.db.sessions() as session:
+            rows = [
+                "Tổng quan\nKỹ thuật phần mềm là ngành học đào tạo kỹ năng phát triển phần mềm.",
+                "Mã ngành\n7480999\nKỳ nhập học\n2026\nThời gian đào\n"
+                "tạo\n3,5 năm\nTổ hợp môn xét tuyển\nA00 A01",
+            ]
+            session.add(Document(
+                filename="program.pdf", mime_type="application/pdf", is_active=True,
+                chunks=[Chunk(
+                    chunk_index=index, content=content, page_start=1, page_end=1,
+                    embedding=[1.] + [0.] * 767,
+                ) for index, content in enumerate(rows)],
+            ))
+            session.commit()
+
+        question = "What is the major code and training duration for Software Engineering at Van Lang\nUniversity?"
+        self.structured.invoke.return_value = {
+            "action": "search", "standalone_query": question, "answer_language": "en",
+            "major_queries": [{"major": "Software Engineering", "question": question}],
+        }
+        self.db.model.side_effect = AssertionError("Labeled fields should not require answer generation")
+        direct = self.ask(question)
+        self.assertIn("The major code is 7480999", direct["answer"])
+        self.assertIn("3.5 years", direct["answer"])
+        self.assertEqual([source["page_start"] for source in direct["sources"]], [1])
+
+        explicit = question + " Please answer in Vietnamese."
+        self.structured.invoke.return_value.update(
+            standalone_query=explicit, requested_answer_language="vi",
+        )
+        response = self.db.client.post("/questions/stream", json={"question": explicit, "request_id": str(uuid4())})
+        self.assertEqual(response.status_code, 200, response.text)
+        frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        result = frames[-1]["response"]
+        self.assertIn("Mã ngành là 7480999", result["answer"])
+        self.assertIn("3,5 năm", result["answer"])
+        self.assertEqual([source["page_start"] for source in result["sources"]], [1])
+
+    def test_named_curriculum_course_recovers_scope_and_reserves_both_exact_records(self):
+        name = "Thiết kế công nghiệp"
+        question = "Học phần Tin học ứng dụng 2 thuộc ngành Thiết kế công nghiệp có bao nhiêu tín chỉ và học kỳ nào?"
+        self.structured.invoke.return_value = {"action": "search", "standalone_query": question}
+        with self.db.sessions() as session:
+            rows = [
+                (1, f"Ngành: {name}", [1., 0.]),
+                (20, "27 71DGAP20012 Tin học ứng dụng 2TC\\nPhotoshop.", [1., 0.]),
+                (23, "41 71DGAP30022 Tin học ứng dụng 2 2TC\\nSolidWorks, lắp ráp và kiểm tra động học.", [0.1, 0.99]),
+                (35, "23 4 71DGAP30022 Tin học ứng dụng 2 2 60 BB Không Không", [0.1, 0.99]),
+            ]
+            session.add(Document(filename="curriculum.pdf", mime_type="application/pdf", is_active=True,
+                                 chunks=[Chunk(chunk_index=i, content=content, page_start=page, page_end=page,
+                                               embedding=vector + [0.] * 766)
+                                         for i, (page, content, vector) in enumerate(rows)]))
+            session.commit()
+
+        def answer(prompt):
+            context = prompt.to_messages()[1].content.split("\\n\\nQuestion:", 1)[0]
+            self.assertNotIn("Photoshop", context)
+            self.assertIn("23 4 71DGAP30022", context)
+            self.assertIn("SolidWorks", context)
+            return "Học phần Tin học ứng dụng 2 có 2 tín chỉ và được dạy vào học kỳ 4 [1][2]."
+
+        self.db.model.return_value = GroundedModelStub(answer)
+        result = self.ask(question)
+        self.assertEqual({source["page_start"] for source in result["sources"]}, {23, 35})

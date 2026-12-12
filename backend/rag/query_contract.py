@@ -65,7 +65,9 @@ audience, comparison, negation, and requested scope. Do not paraphrase away such
 qualifiers or broaden or narrow the request.
 
 Choose action=clarify when an essential subject or intent is missing and cannot be
-resolved from history. Put one concise clarification question in clarification.
+resolved from history. A named VLU program plus a request for its objectives, learning
+outcomes or coursework is enough to search. Asking for the source title, page, line or
+verbatim excerpts is a requirement for the answer, not a reason to ask the user to name a file. Put one concise clarification question in clarification.
 
 The current question has priority when the user changes topic. Never force a new
 topic back to an older subject. Do not invent a subject, program, policy, or fact.
@@ -101,7 +103,7 @@ An identified course (for example, NET-214 or WEB-RAG-01) is a course, not
 an academic major. For course facts or comparisons between courses, set
 scope=answer and major_queries=[] unless the user asks about an explicitly
 named degree program. Do not infer a degree program from a course name or
-code. A question about a named course's timetable, prerequisite, tuition or
+code. When the turn explicitly names the degree program, populate major_queries\nfor that program even for a single course. A question about a named course's timetable, prerequisite, tuition or
 submission format is already sufficiently specific to search the documents.
 
 Choose evidence scope independently of search success. VLU, its rules,

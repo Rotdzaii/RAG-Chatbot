@@ -5,11 +5,13 @@ import {
   QuestionAuthenticationError,
   askQuestionWithProgress,
   stopQuestion,
+  type ConversationReadChange,
   type QuestionResponse,
   deleteConversation as deleteConversationRequest,
   getConversationMessages,
   listConversations,
   updateConversation,
+  updateConversationReadState,
 } from './api'
 import './App.css'
 import vluLogo from './assets/vlu-logo.svg'
@@ -17,9 +19,10 @@ import { useAuth } from './auth/useAuth'
 import { ChatComposer } from './chat/ChatComposer'
 import { ChatHistorySidebar } from './chat/ChatHistorySidebar'
 import { ChatTranscript } from './chat/ChatTranscript'
-import { CurrentConversationToolbar } from './chat/CurrentConversationToolbar'
+import { ConversationDialog, CurrentConversationToolbar } from './chat/CurrentConversationToolbar'
 import { MobileHistoryDrawer } from './chat/MobileHistoryDrawer'
 import { ReferenceSourcesPanel } from './chat/ReferenceSourcesPanel'
+import { ShareConversationModal } from './chat/ShareConversationModal'
 import { SuggestedQuestions } from './chat/SuggestedQuestions'
 import { ConversationSearchDialog } from './chat/ConversationSearchDialog'
 import { SidebarIcon } from './chat/SidebarIcon'
@@ -28,6 +31,7 @@ import {
   createConversation,
   mergeConversationList,
   createConversationTitle,
+  latestReadState,
 } from './chat/conversationUtils'
 import { mapMessagesToTurns } from './chat/messageMapping'
 import {
@@ -38,6 +42,7 @@ import type {
   ChatTurn,
   Conversation,
   ConversationActionState,
+  ConversationHistoryAction,
   PendingRequest,
   PendingTurn,
 } from './chat/types'
@@ -46,6 +51,18 @@ const SESSION_EXPIRED_MESSAGE =
   'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để tiếp tục.'
 const DEFAULT_REQUEST_ERROR = 'Không thể gửi câu hỏi lúc này. Vui lòng thử lại sau.'
 const HISTORY_LOAD_ERROR = 'Không thể tải lịch sử trò chuyện. Vui lòng thử lại.'
+
+type ReadReceipt = {
+  conversationId: string
+  serverId: string
+  action: 'opened' | 'visible_reply'
+  version: number
+}
+
+type HistoryDialog = {
+  kind: 'rename' | 'delete' | 'share'
+  conversationId: string
+}
 
 function hasValidAccessToken(session: ReturnType<typeof useAuth>['session']) {
   return Boolean(
@@ -88,6 +105,10 @@ function App() {
   const [actionState, setActionState] = useState<ConversationActionState | null>(null)
   const [actionErrors, setActionErrors] = useState<Record<string, string>>({})
   const [savingWebSearch, setSavingWebSearch] = useState<string | null>(null)
+  const [readReceipt, setReadReceipt] = useState<ReadReceipt | null>(null)
+  const [historyDialog, setHistoryDialog] = useState<HistoryDialog | null>(null)
+  const processedReceipt = useRef<ReadReceipt | null>(null)
+  const historyDialogTrigger = useRef<HTMLElement | null>(null)
 
   const mountedRef = useRef(false)
   const conversationsRef = useRef(conversations)
@@ -114,8 +135,15 @@ function App() {
     [activeId, conversations],
   )
   const listedConversations = useMemo(
-    () => conversations.filter(item => item.serverId || item.turns.some(turn => turn.status === 'pending')),
-    [conversations],
+    () => conversations
+      .filter(item => item.serverId || item.turns.some(turn => turn.status === 'pending'))
+      .map(item => (
+        readReceipt?.action === 'visible_reply' && item.id === activeId && item.id === readReceipt.conversationId
+        && item.readState.read_status === 'reply' && item.readState.read_version === readReceipt.version
+          ? { ...item, readState: { ...item.readState, read_status: 'read' as const } }
+          : item
+      )),
+    [activeId, conversations, readReceipt],
   )
 
   const fetchHistory = useCallback(
@@ -190,17 +218,58 @@ function App() {
     }
   }, [fetchHistory])
 
+  const changeReadState = useCallback(async (
+    conversationId: string,
+    serverId: string,
+    change: ConversationReadChange,
+  ) => {
+    const updated = await updateConversationReadState(accessToken, serverId, change)
+    if (!mountedRef.current) return
+    setConversations((current) => current.map((item) => {
+      if (item.id !== conversationId || item.serverId !== serverId) return item
+      const readState = latestReadState(item.readState, updated)
+      const sameVisibleReply = item.visibleReadVersion === item.readState.read_version
+        && updated.read_version === item.readState.read_version + 1
+        && (change.action === 'read' || change.action === 'unread' || updated.read_status === 'read')
+      return {
+        ...item,
+        readState,
+        visibleReadVersion: sameVisibleReply ? updated.read_version : item.visibleReadVersion,
+      }
+    }))
+  }, [accessToken])
+
+  useEffect(() => {
+    if (!readReceipt || processedReceipt.current === readReceipt) return
+    processedReceipt.current = readReceipt
+    const canAcknowledge = readReceipt.conversationId === activeId
+      && activeConversation?.messagesStatus === 'loaded' && activeConversation.turns.length > 0
+      && document.visibilityState === 'visible'
+      && (readReceipt.action === 'opened' || followTranscript.current)
+    const acknowledgement = canAcknowledge
+      ? changeReadState(readReceipt.conversationId, readReceipt.serverId, {
+        action: readReceipt.action,
+        version: readReceipt.version,
+      })
+      : Promise.resolve()
+    void acknowledgement.catch(() => {
+      // The server still holds the unread marker. Opening history again can retry safely.
+    }).finally(() => {
+      setReadReceipt(current => current === readReceipt ? null : current)
+    })
+  }, [activeConversation, activeId, changeReadState, readReceipt])
+
   const loadMessages = useCallback(
-    async (conversationId: string) => {
+    async (conversationId: string, opened = false) => {
       const conversation = conversationsRef.current.find((item) => item.id === conversationId)
-      if (!conversation?.serverId) return
+      if (!conversation?.serverId) return false
       if (!accessToken) {
         setConversations((current) => current.map((item) =>
           item.id === conversationId
             ? { ...item, messagesStatus: 'error', messagesError: SESSION_EXPIRED_MESSAGE }
             : item,
         ))
-        return
+        return false
       }
 
       const version = (messageVersionsRef.current.get(conversationId) ?? 0) + 1
@@ -213,16 +282,20 @@ function App() {
       ))
 
       try {
-        const messages = await getConversationMessages(accessToken, serverId)
-        if (!mountedRef.current || messageVersionsRef.current.get(conversationId) !== version) return
+        const { messages, readVersion } = await getConversationMessages(accessToken, serverId)
+        if (!mountedRef.current || messageVersionsRef.current.get(conversationId) !== version) return false
         const turns = mapMessagesToTurns(messages)
         setConversations((current) => current.map((item) =>
           item.id === conversationId && item.serverId === serverId
-            ? { ...item, turns, messagesStatus: 'loaded', messagesError: undefined }
+            ? { ...item, turns, visibleReadVersion: readVersion, messagesStatus: 'loaded', messagesError: undefined }
             : item,
         ))
+        if (opened && activeIdRef.current === conversationId && readVersion !== undefined && turns.length) {
+          setReadReceipt({ conversationId, serverId, action: 'opened', version: readVersion })
+        }
+        return true
       } catch (error) {
-        if (!mountedRef.current || messageVersionsRef.current.get(conversationId) !== version) return
+        if (!mountedRef.current || messageVersionsRef.current.get(conversationId) !== version) return false
         setConversations((current) => current.map((item) =>
           item.id === conversationId && item.serverId === serverId
             ? {
@@ -235,6 +308,7 @@ function App() {
               }
             : item,
         ))
+        return false
       }
     },
     [accessToken],
@@ -273,8 +347,14 @@ function App() {
     setActiveId(conversationId)
     setMobileDrawerOpen(false)
     setReferencePanelOpen(false)
-    if (conversation.serverId && conversation.messagesStatus === 'unloaded') {
-      void loadMessages(conversationId)
+    const serverId = conversation.serverId
+    if (!serverId) return
+    const isUnread = conversation.readState.read_status !== 'read'
+    if (conversation.messagesStatus !== 'loaded'
+        || (isUnread && !requestsRef.current.has(conversationId))) {
+      void loadMessages(conversationId, isUnread)
+    } else if (isUnread && conversation.visibleReadVersion === conversation.readState.read_version) {
+      setReadReceipt({ conversationId, serverId, action: 'opened', version: conversation.visibleReadVersion })
     }
   }, [loadMessages])
 
@@ -364,9 +444,19 @@ function App() {
         setRevealingTurn({ conversationId, turnId })
       }
       const completedAt = Date.now()
+      if (response.read_state?.read_status === 'reply'
+          && activeIdRef.current === conversationId && document.visibilityState === 'visible'
+          && followTranscript.current) {
+        setReadReceipt({
+          conversationId, serverId: response.conversation_id, action: 'visible_reply',
+          version: response.read_state.read_version,
+        })
+      }
       setConversations(current => current.map(item => item.id !== conversationId ? item : {
         ...item,
         serverId: response.conversation_id,
+        readState: latestReadState(item.readState, response.read_state),
+        visibleReadVersion: response.read_state?.read_version ?? item.visibleReadVersion,
         messagesStatus: 'loaded',
         updatedAt: completedAt,
         turns: item.turns.map(turn => turn.id === turnId ? { ...turn, status: 'complete', response } : turn),
@@ -541,13 +631,17 @@ function App() {
     try {
       await deleteConversationRequest(accessToken, conversation.serverId)
       if (!mountedRef.current) return false
-      const workspaceId = `workspace-${nextWorkspaceId.current++}`
-      setConversations((current) => [
-        createConversation(workspaceId),
-        ...current.filter((item) => item.id !== conversationId),
-      ])
-      setActiveId(workspaceId)
-      setReferencePanelOpen(false)
+      if (activeIdRef.current === conversationId) {
+        const workspaceId = `workspace-${nextWorkspaceId.current++}`
+        setConversations((current) => [
+          createConversation(workspaceId),
+          ...current.filter((item) => item.id !== conversationId),
+        ])
+        setActiveId(workspaceId)
+        setReferencePanelOpen(false)
+      } else {
+        setConversations((current) => current.filter((item) => item.id !== conversationId))
+      }
       return true
     } catch (error) {
       if (mountedRef.current) setActionErrors((current) => ({
@@ -559,6 +653,56 @@ function App() {
       if (mountedRef.current) setActionState(null)
     }
   }, [accessToken, clearActionError])
+
+  const closeHistoryDialog = useCallback(() => {
+    setHistoryDialog(null)
+    window.requestAnimationFrame(() => {
+      const trigger = historyDialogTrigger.current
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+      else composerInputRef.current?.focus({ preventScroll: true })
+    })
+  }, [])
+
+  const onHistoryAction = async (action: ConversationHistoryAction, conversationId: string, trigger: HTMLElement) => {
+    const conversation = conversationsRef.current.find(item => item.id === conversationId)
+    if (!conversation?.serverId || actionState) return
+    clearActionError(conversationId)
+    if (action === 'pin') {
+      await togglePin(conversationId)
+      return
+    }
+    if (action === 'read' || action === 'unread') {
+      setActionState({ conversationId, kind: 'read' })
+      try {
+        await changeReadState(conversationId, conversation.serverId, { action })
+      } catch (error) {
+        if (mountedRef.current) setActionErrors(current => ({
+          ...current,
+          [conversationId]: friendlyError(error, 'Không thể lưu trạng thái đọc. Vui lòng thử lại.'),
+        }))
+      } finally {
+        if (mountedRef.current) setActionState(null)
+      }
+      return
+    }
+
+    historyDialogTrigger.current = trigger
+    if (action === 'share' && conversation.messagesStatus !== 'loaded') {
+      setActionState({ conversationId, kind: 'share' })
+      const loaded = await loadMessages(conversationId)
+      if (!mountedRef.current) return
+      setActionState(null)
+      if (!loaded) {
+        setActionErrors(current => ({ ...current, [conversationId]: 'Không tải được nội dung để chia sẻ. Vui lòng thử lại.' }))
+        return
+      }
+    }
+    setHistoryDialog({ kind: action, conversationId })
+  }
+  const historyActions = { onAction: onHistoryAction, actionErrors, isBusy: Boolean(actionState || savingWebSearch) }
+  const historyDialogConversation = historyDialog
+    ? conversations.find(item => item.id === historyDialog.conversationId)
+    : undefined
 
   const retryTurn = useCallback((conversationId: string, turnId: string) => {
     const turn = conversationsRef.current
@@ -616,6 +760,7 @@ function App() {
         onCreate={createNew}
         onRetryHistory={() => void fetchHistory()}
         onSelect={selectConversation}
+        actions={historyActions}
       />
 
       <div className="chat-main">
@@ -673,7 +818,9 @@ function App() {
               ) : activeConversation.messagesStatus === 'error' ? (
                 <section className="conversation-load-state conversation-load-state--error" role="alert">
                   <p>{activeConversation.messagesError}</p>
-                  <button type="button" onClick={() => void loadMessages(activeConversation.id)}>Thử lại</button>
+                  <button type="button" onClick={() => void loadMessages(
+                    activeConversation.id, activeConversation.readState.read_status !== 'read',
+                  )}>Thử lại</button>
                 </section>
               ) : !hasMessages ? (
                 <div className="empty-chat">
@@ -738,7 +885,21 @@ function App() {
         onCreate={createNew}
         onRetryHistory={() => void fetchHistory()}
         onSelect={selectConversation}
+        actions={historyActions}
       />
+      {historyDialog && historyDialogConversation && (historyDialog.kind === 'share' ? (
+        <ShareConversationModal isOpen conversation={historyDialogConversation} onClose={closeHistoryDialog} />
+      ) : (
+        <ConversationDialog
+          mode={historyDialog.kind}
+          conversationTitle={historyDialogConversation.title}
+          isPending={actionState?.conversationId === historyDialogConversation.id}
+          errorMessage={actionErrors[historyDialogConversation.id]}
+          onClose={closeHistoryDialog}
+          onRename={title => renameConversation(historyDialogConversation.id, title)}
+          onDelete={() => deleteConversation(historyDialogConversation.id)}
+        />
+      ))}
       {searchOpen && <ConversationSearchDialog
         conversations={listedConversations}
         isLoading={historyLoading}

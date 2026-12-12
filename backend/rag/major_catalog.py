@@ -33,6 +33,12 @@ _PROGRAM_COVER = re.compile(
 _TRAILING_PROGRAM_CODE = re.compile(r"[ \t]+mã(?: số| ngành)?[ \t]*:[ \t]*[0-9]{7}[ \t]*$", re.I)
 _OVERVIEW = re.compile(r"\Atổng quan\n(?P<name>[^\n]+?) là ngành học\b", re.IGNORECASE)
 _NAME = re.compile(r"[^\W\d_][\w &\-–—()]{0,119}")
+# These translations identify an already verified local program. An alias
+# never adds a program to the catalog or substitutes for its source.
+_ENGLISH_ALIASES = {
+    "software engineering": "kỹ thuật phần mềm",
+    "industrial design": "thiết kế công nghiệp",
+}
 
 
 def major_key(name: str) -> str:
@@ -79,9 +85,13 @@ class MajorCatalog:
         # Prefer the longest match when one program name contains another.
         if not self.majors:
             return []
-        names = "|".join(map(re.escape, sorted(self.majors, key=len, reverse=True)))
+        keys = {name: name for name in self.majors}
+        for alias, name in _ENGLISH_ALIASES.items():
+            if name in self.majors:
+                keys.setdefault(alias, name)
+        names = "|".join(map(re.escape, sorted(keys, key=len, reverse=True)))
         matches = re.findall(rf"(?<!\w)(?:{names})(?!\w)", major_key(question))
-        return [self.majors[key].name for key in dict.fromkeys(matches)]
+        return [self.majors[key].name for key in dict.fromkeys(keys[match] for match in matches)]
 
     def inventory_answer(self) -> tuple[str, list[RetrievedChunk]]:
         entries = [self.majors[key] for key in sorted(self.majors)]

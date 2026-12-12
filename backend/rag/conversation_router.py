@@ -9,10 +9,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from auth import AuthenticatedUser, require_chat_user
 from database import SessionLocal
 from rag.conversations import (
+    ReadAction,
     delete_owned_conversation,
+    get_owned_conversation,
     list_owned_conversations,
     list_owned_messages,
     update_owned_conversation,
+    update_owned_read_state,
 )
 from rag.models import Conversation
 from rag.external_answers import WebAnswer, legacy_web_answer
@@ -21,6 +24,7 @@ from rag.progress import Stage
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 MAX_TITLE_LENGTH = 200
+READ_VERSION_HEADER = "X-Conversation-Read-Version"
 
 
 def _validate_title(value: str) -> str:
@@ -69,9 +73,27 @@ class ConversationUpdate(BaseModel):
         return self
 
 
-class ConversationItem(BaseModel):
+class ConversationReadUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: ReadAction
+    version: int | None = Field(default=None, ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def require_viewed_version(self) -> "ConversationReadUpdate":
+        if (self.action in ("opened", "visible_reply")) != (self.version is not None):
+            raise ValueError("Only a viewed response requires a read version")
+        return self
+
+
+class ConversationReadState(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    read_status: Literal["read", "reply", "manual"] = "read"
+    read_version: int = 0
+
+
+class ConversationItem(ConversationReadState):
     id: UUID
     title: str
     is_pinned: bool
@@ -136,6 +158,8 @@ def create_conversation(
         is_pinned=False,
         diverse_answers=False,
         web_search_enabled=False,
+        read_status="read",
+        read_version=0,
         created_at=now,
         updated_at=now,
     )
@@ -180,6 +204,26 @@ def patch_conversation(
         session.close()
 
 
+@router.patch("/{conversation_id}/read-state", response_model=ConversationReadState)
+def patch_conversation_read_state(
+    conversation_id: UUID,
+    request: ConversationReadUpdate,
+    authenticated_user: Annotated[AuthenticatedUser, Depends(require_chat_user)],
+) -> ConversationReadState:
+    with SessionLocal() as session:
+        try:
+            conversation = update_owned_read_state(
+                session, conversation_id, authenticated_user.id, request.action, request.version,
+            )
+            if conversation is None:
+                raise HTTPException(status_code=404, detail="Conversation not found")
+            result = ConversationReadState.model_validate(conversation)
+            session.commit()
+            return result
+        except SQLAlchemyError as error:
+            raise _unavailable(error) from error
+
+
 @router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_conversation(
     conversation_id: UUID,
@@ -204,10 +248,16 @@ def remove_conversation(
 @router.get("/{conversation_id}/messages", response_model=list[MessageItem])
 def get_conversation_messages(
     conversation_id: UUID,
+    response: Response,
     authenticated_user: Annotated[AuthenticatedUser, Depends(require_chat_user)],
 ) -> list[MessageItem]:
     session = SessionLocal()
     try:
+        conversation = get_owned_conversation(session, conversation_id, authenticated_user.id)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        # Capture the version before the history read so an overlapping reply is never cleared prematurely.
+        response.headers[READ_VERSION_HEADER] = str(conversation.read_version)
         messages = list_owned_messages(
             session, conversation_id, authenticated_user.id
         )
