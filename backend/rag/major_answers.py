@@ -9,12 +9,13 @@ from sqlalchemy.orm import Session
 
 from rag.citations import cited_source_indices, monetary_claims_supported
 from rag.langchain_pipeline import (
-    format_documents, grounded_answer_chain, grounded_comparison_chain, no_context_message,
+    CITATION_RETRY_PROMPT, format_documents, grounded_answer_chain, grounded_comparison_chain, no_context_message,
 )
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
 from rag.major_catalog import MajorCatalog, major_key
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import MajorQuery
+from rag.retrieval import curriculum_course
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions
 from rag.source_metadata import RetrievalFilters
 
@@ -23,6 +24,166 @@ _MISSING = "Chưa đủ thông tin trong các tài liệu đang sử dụng."
 _BUDGET = "Chưa đủ ngân sách đoạn trích để trả lời tiêu chí này."
 MAX_CHUNK_CHARACTERS = 1000  # Also bounds evidence from legacy or externally indexed chunks.
 MIN_CANDIDATES_PER_SEARCH = 10
+_CURRICULUM_FACETS = (
+    (r"\bmục tiêu đào tạo\b", r"(?:^|[\r\n])[ \t]*(?:[0-9.]+[ \t]+)?mục tiêu(?:[ \t]+(?:chung|cụ thể))?(?=$|[^\w-])"),
+    (r"\bchuẩn đầu ra\b", r"(?:^|[\r\n])[ \t]*(?:[0-9.]+[ \t]+)?chuẩn đầu ra(?=$|[^\w-])"),
+    (r"\bnội dung (?:các )?học phần\b",
+     r"(?:^|[\r\n])[ \t]*[0-9]{1,3}[ \t]+[0-9]{2}[a-z]{2,8}[0-9]{3,8}[ \t]+[^\r\n]+[0-9]+[ \t]*tc(?=$|[^\w-])"),
+)
+
+_PROGRAM_FACTS = (
+    (r"\b(?:mã (?:số )?ngành|(?:major|program(?:me)?) code)\b",
+     r"(?:^|[\r\n])[ \t]*(?:mã[ \t]+(?:số[ \t]+)?ngành|(?:major|program)[ \t]+code)"
+     r"[ \t]*[:：]?[ \t\r\n]*([0-9]{7})(?=$|[^\w-])"),
+    (r"\b(?:thời (?:gian|lượng) đào tạo|(?:training|program(?:me)?) duration)\b",
+     r"(?:^|[\r\n])[ \t]*(?:thời[ \t]+(?:gian|lượng)[ \t]+đào[ \t\r\n]+tạo"
+     r"|(?:training|program)[ \t]+duration)[ \t]*[:：]?[ \t\r\n]*"
+     r"([0-9]+(?:[,.][0-9]+)?)[ \t]+(?:năm|years?)(?=$|[^\w-])"),
+)
+_COMBINED_PROGRAM_FACTS = re.compile(
+    r"(?:what (?:is|are) the (?:major|program(?:me)?) code and (?:training|program(?:me)?) duration"
+    r" (?:for|of) [\w &()–-]+ (?:at|of) (?:van lang university|vlu)"
+    r"|mã (?:số )?ngành và thời (?:gian|lượng) đào tạo ngành [\w &()–-]+"
+    r"(?: (?:của|tại) (?:đại học văn lang|vlu))?(?: là gì)?)"
+    r"[?.!]*(?: (?:please answer in (?:english|vietnamese)|hãy trả lời bằng tiếng (?:anh|việt))[.!]?)?",
+    re.I,
+)
+_LINE_REQUEST = re.compile(r"\b(?:số dòng|line numbers?|line citations?)\b", re.I)
+_COURSE_FACT_LOOKUP = re.compile(
+    r"(?:theo chương trình đào tạo (?:k\d{2,3} )?ngành [\w ()–-]+, )?"
+    r"học phần [\w ()/–-]+ có (?:bao nhiêu|mấy) tín chỉ(?:, | và )"
+    r"(?:được (?:giảng dạy|dạy|xếp)(?: vào)? )?học k[ỳì] nào"
+    r"(?P<content> và (?:sinh viên được )?học (?:những )?nội dung gì)?[?.!]*",
+    re.I,
+)
+_COURSE_DESCRIPTION_TITLE = re.compile(r"(.+?)[ \t]+([1-9][0-9]?)[ \t]*tc[ \t]*$", re.I)
+_COURSE_RECORD = re.compile(
+    r"^[ \t]*[0-9]{1,3}[ \t]+(?:([0-9]{1,2})[ \t]+)?"
+    r"([0-9]{2}[a-z]{2,8}[0-9]{3,8})[ \t]+([^\r\n]+)",
+    re.I | re.M,
+)
+_SOURCE_QUOTE = re.compile(r'\b(?:nội dung gốc|trích đoạn gốc|trích nguyên văn|verbatim)\b', re.I)
+_QUOTED_TEXT = re.compile(r'“([^”]+)”|"([^"]+)"')
+_CAREER_TOPIC = re.compile(
+    r"\b(?:chuyên viên|kỹ sư|nhà thiết kế)\s+([\w /–-]{4,80}?)(?=\s+(?:sau khi|khi tốt nghiệp|tại)\b)",
+    re.I,
+)
+
+
+def _exact_program_facts(
+    question: str, sources: dict[int, str], language: str | None,
+) -> str | None:
+    if language not in (None, "en", "vi") or not _COMBINED_PROGRAM_FACTS.fullmatch(" ".join(question.split())):
+        return None
+    facts: list[dict[str, int]] = []
+    for _, pattern in _PROGRAM_FACTS:
+        values = {}
+        for index, source in sources.items():
+            for value in re.findall(pattern, source, re.I):
+                values.setdefault(value.replace(",", "."), index)
+        facts.append(values)
+    if any(len(values) != 1 for values in facts):
+        return None
+    (code, code_index), (duration, duration_index) = (next(iter(values.items())) for values in facts)
+    if code_index != duration_index:
+        return None
+    if language == "en":
+        units = "year" if duration == "1" else "years"
+        return f"The major code is {code} [{code_index}]. The program lasts {duration} {units} [{duration_index}]."
+    return f"Mã ngành là {code} [{code_index}]. Thời gian đào tạo là {duration.replace('.', ',')} năm [{duration_index}]."
+
+
+def _exact_course_facts(
+    question: str, sources: dict[int, str], document_ids: dict[int, str], language: str | None,
+) -> str | None:
+    lookup = _COURSE_FACT_LOOKUP.fullmatch(" ".join(question.split()))
+    if language not in (None, "vi") or lookup is None:
+        return None
+    # Match the program's tabular row against the same code and title from the
+    # descriptive heading. The following table column is the credit count.
+    needs_description = lookup["content"] is not None
+    descriptions = {}
+    for index, source in sources.items():
+        heading = _COURSE_RECORD.match(source)
+        if heading and heading[1] is None and (label := _COURSE_DESCRIPTION_TITLE.fullmatch(heading[3])):
+            paragraphs = " ".join(source[heading.end():].split())
+            descriptions.setdefault((heading[2].casefold(), label[1], label[2]), (index, paragraphs))
+    if len(descriptions) != 1:
+        return None
+    (code, title, credits), (description_index, description) = next(iter(descriptions.items()))
+    schedules = {}
+    for index, source in sources.items():
+        row = _COURSE_RECORD.match(source)
+        if (
+            row and row[1] and row[2].casefold() == code and document_ids[index] == document_ids[description_index]
+            and re.match(rf"{re.escape(title)}[ \t]+{credits}(?=[ \t]+[0-9])", row[3], re.I)
+        ):
+            schedules.setdefault(row[1], index)
+    if len(schedules) != 1 or (needs_description and len(description) < 35):
+        return None
+    semester, schedule_index = next(iter(schedules.items()))
+    details = f"{title} có {credits} tín chỉ và được giảng dạy vào học kỳ {semester} [{schedule_index}]."
+    if needs_description:
+        details += f"\n\nNội dung học phần theo tài liệu [{description_index}]:\n\n> {description}"
+    return details
+
+
+def _course_passages(hits: list[Document], course: str) -> list[Document]:
+    title = " ".join(course.casefold().split())
+    records = [list(_COURSE_RECORD.finditer(hit.page_content)) for hit in hits]
+    codes = {title} if re.fullmatch(r"[0-9]{2}[a-z]{2,8}[0-9]{3,8}", title) else {
+        record[2].casefold()
+        for rows in records for record in rows
+        if re.match(
+            rf"{re.escape(title)} [1-9](?:[ ]+[0-9]{{2,3}}\b|[ ]*tc\b)",
+            " ".join(record[3].casefold().split()),
+        )
+    }
+    if len(codes) != 1:
+        return hits
+    code = next(iter(codes))
+    passages = []
+    for hit, rows in zip(hits, records):
+        for index, row in enumerate(rows):
+            if row[2].casefold() != code:
+                continue
+            end = rows[index + 1].start() if index + 1 < len(rows) else len(hit.page_content)
+            passages.append(hit.model_copy(update={"page_content": hit.page_content[row.start():end].strip()}))
+            break
+    return passages or hits
+
+
+def _with_original_excerpts(answer: str, sources: dict[int, str], question: str) -> str:
+    if not _SOURCE_QUOTE.search(question):
+        return answer
+    cited = cited_source_indices(answer, max(sources, default=0))
+    used = {index: " ".join(sources[index].split()) for index in cited if index in sources}
+    quotes = [" ".join("".join(match).split()).rstrip(".…").casefold()
+              for match in _QUOTED_TEXT.findall(answer)]
+    excerpts = []
+    for index, source in used.items():
+        if any(len(quote) >= 18 and quote in source.casefold() for quote in quotes):
+            continue
+        claim = set(re.findall(r"[^\W\d_]+", " ".join(
+            line for line in answer.splitlines() if f"[{index}]" in line
+        ).casefold()))
+        lines = [" ".join(line.split()) for line in sources[index].splitlines()]
+        candidates = [line for line in lines if len(line) >= 24 and len(line.split()) >= 5 and "[" not in line]
+        if not candidates:
+            continue
+        best = max(candidates, key=lambda line: len(claim & set(line.casefold().split())))
+        snippet = best if len(best) <= 150 else best[:150].rsplit(" ", 1)[0]
+        excerpts.append(f"> “{snippet}” [{index}]")
+    return answer + ("\n\n" + "\n\n".join(excerpts) if excerpts else "")
+
+
+def _career_course_heading(question: str) -> str | None:
+    target = _CAREER_TOPIC.search(question)
+    if target is None:
+        return None
+    title = r"[ \t]+".join(re.escape(word) for word in target[1].casefold().split())
+    return rf"(?:^|[\r\n])[ \t]*[0-9]{{1,3}}[ \t]+[a-z0-9]+[ \t]+{title}(?=$|[^\w-])"
+
 
 _CODE_CRITERION = re.compile(r"^mã(?: số)? ngành\b")
 _MAJOR_CODE = re.compile(r"\bmã(?: số)? ngành\s*[:：]?\s*[0-9]{7}\b")
@@ -238,6 +399,19 @@ def answer_by_major(
         ranked = []
         observations = []
         search_question = part.search_question or part.question
+        course = None if criteria else (curriculum_course(original_question)
+                                        or curriculum_course(part.question) or curriculum_course(search_question))
+        question_scope = f"{original_question} {part.question}"
+        facets = (() if criteria or course else tuple(
+            pattern for trigger, pattern in _CURRICULUM_FACETS if re.search(trigger, question_scope, re.I)
+        ))
+        fact_patterns = tuple(
+            pattern for trigger, pattern in _PROGRAM_FACTS
+            if not criteria and not course and re.search(trigger, question_scope, re.I)
+        )
+        related_heading = _career_course_heading(original_question) if facets else None
+        if related_heading:
+            facets = (related_heading, *facets)
         fields = [_declared_field(criterion, f"{original_question} {part.question} {search_question}")
                   for criterion in criteria or (None,)]
         for criterion, field in zip(criteria or (None,), fields):
@@ -245,12 +419,13 @@ def answer_by_major(
                 session=session, filters=filters, top_k=candidate_limit,
                 subject_headers=tuple(entry.header_ids),
                 declared_field_pattern=field.search_pattern if field else None,
+                course=course, evidence_patterns=(*facets, *fact_patterns), related_heading=related_heading,
             ) if entry else None
             query = _search_query(name, search_question, criterion)
             with observe_search(diagnostics, name, criterion, part.question, query,
                                 candidate_limit=candidate_limit, context_budget=budget) as observation:
                 hits = retriever.invoke(query, config=config) if retriever is not None else []
-                eligible = _eligible_passages(hits, criterion, search_question)
+                eligible = _eligible_passages(_course_passages(hits, course) if course else hits, criterion, search_question)
                 ranked.append(eligible)
                 if observation is not None:
                     if retriever is None:
@@ -262,7 +437,7 @@ def answer_by_major(
                        enumerate(evidence.documents, len(documents) + 1)}
             for observation, eligible in zip(observations, ranked):
                 observation.record_selection(numbers, {doc.metadata["chunk_id"] for doc in eligible})
-        groups.append((name, part.question, evidence, fields))
+        groups.append((name, part.question, evidence, fields, course, facets))
         documents.extend(evidence.documents)
 
     sections: list[str] = []
@@ -270,14 +445,24 @@ def answer_by_major(
     outcomes = []
     generation = None
     first = 1
-    for name, subquestion, evidence, fields in groups:
+    for name, subquestion, evidence, fields, course, facets in groups:
         cells = evidence.missing.copy()
         sources = {index: doc.page_content[:MAX_CHUNK_CHARACTERS]
                    for index, doc in enumerate(evidence.documents, first)}
         covered = []
+        exact = None
+        if not criteria and len(groups) == 1:
+            if course:
+                document_ids = {index: doc.metadata["document_id"]
+                                for index, doc in enumerate(evidence.documents, first)}
+                exact = _exact_course_facts(original_question, sources, document_ids, answer_language)
+            elif any(doc.metadata.get("mime_type") == "application/pdf" for doc in evidence.documents):
+                exact = _exact_program_facts(original_question, sources, answer_language)
         for i, refs in enumerate(evidence.allowed):
-            if exact := _declared_cell(fields[i], refs, sources, answer_language):
-                cells[i] = exact
+            if exact:
+                cells[i] = exact, Resolution(Outcome.ANSWERED)
+            elif declared := _declared_cell(fields[i], refs, sources, answer_language):
+                cells[i] = declared
             elif refs:
                 covered.append(i)
         if covered:
@@ -293,6 +478,20 @@ def answer_by_major(
                 ),
                 "context": format_documents(evidence.documents, first, character_limit=MAX_CHUNK_CHARACTERS),
             }
+            if course:
+                prompt["question"] += (
+                    " For this course use its exact identifier or title. Determine its semester and credits "
+                    "from the scheduling table's respective columns. Use the course-description excerpt for content."
+                )
+            if facets:
+                prompt["question"] += (
+                    " Give at most three concise points: objectives, learning outcomes and relevant courses. "
+                    "Include a bracketed source number for each point. The application can display verbatim "
+                    "source excerpts when requested. In the coursework point, cover relevant named courses "
+                    "in the excerpts, including applicable materials and manufacturing courses. If line numbers "
+                    "were requested, explain briefly that they are unavailable. Do not add a bibliography. "
+                    "Keep the answer within 180 words."
+                )
             if answer_language is not None:
                 prompt["answer_language"] = answer_language
             if criteria:
@@ -304,7 +503,13 @@ def answer_by_major(
                 if len(replies) != len(covered):
                     raise ValueError("Comparison response does not match requested criteria")
             else:
-                replies = [generation.invoke(prompt, config=config)]
+                reply = generation.invoke(prompt, config=config)
+                if reply.outcome != "insufficient_evidence" and not cited_source_indices(reply.answer, len(documents)):
+                    retry = grounded_answer_chain(
+                        prompt=CITATION_RETRY_PROMPT, diverse_answers=diverse_answers, answer_language=answer_language,
+                    )
+                    reply = retry.invoke(prompt, config=config)
+                replies = [reply]
             for i, reply in zip(covered, replies):
                 cells[i] = _checked_cell(
                     reply.answer, reply.resolution, evidence.allowed[i], sources, len(documents), missing,
@@ -314,14 +519,20 @@ def answer_by_major(
         outcomes.extend(resolutions)
         if criteria:
             columns.append(list(texts))
-        elif len(groups) == 1 and answer_language not in (None, "vi"):
-            sections.append(texts[0])
         else:
-            sections.append(f"**{name}**\n\n{texts[0]}")
+            text = _with_original_excerpts(texts[0], sources, f"{original_question} {subquestion}")
+            if _LINE_REQUEST.search(original_question) and cited_source_indices(text, len(documents)):
+                limitation = {
+                    "en": "Verified line numbers are unavailable. See the citations for page locations when available.",
+                    "ja": "引用元のページ番号は確認できますが、行番号は確認できません。",
+                }.get(answer_language, "Số dòng chưa được xác minh. Xem vị trí trang trong trích dẫn nếu có.")
+                text += f"\n\n{limitation}"
+            sections.append(text if len(groups) == 1 and answer_language not in (None, "vi")
+                            else f"**{name}**\n\n{text}")
 
     if criteria:
         label = {"en": "Criterion", "ja": "項目"}.get(answer_language, "Tiêu chí")
-        rows = [_table_row([label, *(name for name, _, _, _ in groups)]),
+        rows = [_table_row([label, *(name for name, _, _, _, _, _ in groups)]),
                 _table_row(["---"] * (1 + len(groups)))]
         for index, criterion in enumerate(criteria):
             rows.append(_table_row([criterion, *(column[index] for column in columns)]))

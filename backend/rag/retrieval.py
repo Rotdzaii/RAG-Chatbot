@@ -3,7 +3,7 @@ import re
 from uuid import UUID
 
 from sqlalchemy import and_, case, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from rag.embeddings import embed_query, uses_ollama_embeddings, uses_openrouter_embeddings
 from rag.index_provenance import (
@@ -17,6 +17,12 @@ from rag.source_metadata import RetrievalFilters
 
 
 MAX_COSINE_DISTANCE = 0.30
+_CURRICULUM_CODE = r"[0-9]{2}[a-z]{2,8}[0-9]{3,8}"
+_COURSE_NAME = re.compile(
+    r"\bhọc phần\s+(?:mã\s+)?(?P<name>[\w /–-]{3,85}?)"
+    r"\s+(?=thuộc ngành\b|của ngành\b|có (?:mấy|bao nhiêu)\b|được (?:dạy|giảng dạy|xếp)\b)",
+    re.I,
+)
 _COURSE_ID = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{2,}(?![\w-])", re.I)
 _ROOM_ID = re.compile(r"\b(?:phòng(?:\s+(?:học|lab|thực hành))?|room)\s+([A-Z]{1,4}\d{2,5}[A-Z]?)(?![\w-])", re.I)
 _ROOM_COURSE_QUESTION = re.compile(r"\b(?:(?:học phần|môn(?: học)?)\s+(?:nào|gì)|(?:which|what) course)\b", re.I)
@@ -65,9 +71,11 @@ class RetrievedChunk:
 def retrieve_chunks(
     session: Session, query: str, top_k: int = 5, *, filters: RetrievalFilters | None = None,
     subject_headers: tuple[UUID, ...] | None = None, declared_field_pattern: str | None = None,
+    course: str | None = None, evidence_patterns: tuple[str, ...] = (), related_heading: str | None = None,
 ) -> list[RetrievedChunk]:
     return _retrieve(session, query, top_k=top_k, max_distance=configured_max_cosine_distance(),
-                     filters=filters, subject_headers=subject_headers, declared_field_pattern=declared_field_pattern)
+                     filters=filters, subject_headers=subject_headers, declared_field_pattern=declared_field_pattern,
+                     course=course, evidence_patterns=evidence_patterns, related_heading=related_heading)
 
 
 def retrieve_candidates(
@@ -92,6 +100,26 @@ def active_document_scope(filters: RetrievalFilters | None):
 
 def _exact_identifier_pattern(code: str) -> str:
     return rf"(?:^|[^\w-]){re.escape(code.lower())}(?=$|[^\w-])"
+
+
+def curriculum_course(question: str) -> str | None:
+    if codes := re.findall(rf"\b{_CURRICULUM_CODE}\b", question, re.I):
+        return codes[0] if len({code.casefold() for code in codes}) == 1 else None
+    match = _COURSE_NAME.search(question)
+    return match["name"].strip() if match else None
+
+
+def _curriculum_course_patterns(course: str) -> tuple[str, tuple[str, str]]:
+    # The schedule puts the semester before the code; course descriptions end
+    # their heading in TC. Keep those two records ahead of semantic neighbors.
+    name = r"[ \t]+".join(re.escape(token) for token in course.casefold().split())
+    identifier = rf"(?:^|[^\w-]){name}(?=$|[^\w-])"
+    number = r"(?:^|[\r\n])[ \t]*[0-9]{1,3}[ \t]+"
+    code_first = bool(re.fullmatch(_CURRICULUM_CODE, course, re.I))
+    head = name if code_first else rf"{_CURRICULUM_CODE}[ \t]+{name}"
+    schedule = rf"{number}[0-9]{{1,2}}[ \t]+{head}(?=$|[^\w-])"
+    description = rf"{number}{head}[ \t]+[^\r\n]*[0-9]+[ \t]*tc(?=$|[^\w-])"
+    return identifier, (schedule, description)
 
 
 def _room_identifier_pattern(query: str) -> str | None:
@@ -120,10 +148,18 @@ def _prerequisite_identifier_pattern(query: str) -> str | None:
 
 def _rank_with_identifiers(
     scoped, patterns: tuple[str, ...], max_distance: float, top_k: int, *, prerequisite: str | None,
+    related_heading: str | None = None,
 ):
     content = func.lower(Chunk.content)
     distance = scoped.selected_columns.cosine_distance
     matches = [content.regexp_match(pattern) for pattern in patterns]
+    if related_heading:
+        adjacent = aliased(Chunk)
+        matches.insert(1, select(adjacent.id).where(
+            adjacent.document_id == Chunk.document_id, adjacent.page_start == Chunk.page_start,
+            adjacent.chunk_index == Chunk.chunk_index + 1,
+            func.lower(adjacent.content).regexp_match(related_heading),
+        ).exists())
     if prerequisite is not None:
         matches.append(and_(distance <= max_distance, content.regexp_match(prerequisite)))
     vector_only = len(matches)
@@ -146,6 +182,7 @@ def _retrieve(
     filters: RetrievalFilters | None = None,
     subject_headers: tuple[UUID, ...] | None = None,
     declared_field_pattern: str | None = None,
+    course: str | None = None, evidence_patterns: tuple[str, ...] = (), related_heading: str | None = None,
 ) -> list[RetrievedChunk]:
     if not query.strip():
         raise ValueError("Query must not be blank")
@@ -186,10 +223,15 @@ def _retrieve(
         # major identified from a previously read version of the document.
         subject_docs = select(Chunk.document_id).where(Chunk.id.in_(subject_headers))
         statement = statement.where(Document.id.in_(subject_docs))
-    scoped = statement
     room_pattern = None
-    # Reserve an explicitly labelled field only within an identified major.
-    patterns = (declared_field_pattern,) if subject_headers is not None and declared_field_pattern else ()
+    patterns = ()
+    if subject_headers is not None:
+        patterns = ((declared_field_pattern,) if declared_field_pattern else ()) + evidence_patterns
+        if course:
+            identifier, course_patterns = _curriculum_course_patterns(course)
+            statement = statement.where(func.lower(Chunk.content).regexp_match(identifier))
+            patterns = (*course_patterns, *patterns)
+    scoped = statement
     prerequisite = None
     if max_distance is not None and subject_headers is None:
         prerequisite = _prerequisite_identifier_pattern(query)
@@ -203,7 +245,10 @@ def _retrieve(
         statement = scoped.where(func.lower(Chunk.content).regexp_match(room_pattern))
         statement = statement.order_by(cosine_distance, Chunk.id).limit(top_k)
     elif (patterns or prerequisite is not None) and max_distance is not None:
-        statement = _rank_with_identifiers(scoped, patterns, max_distance, top_k, prerequisite=prerequisite)
+        statement = _rank_with_identifiers(
+            scoped, patterns, max_distance, top_k, prerequisite=prerequisite,
+            related_heading=related_heading,
+        )
     else:
         if max_distance is not None:
             statement = statement.where(cosine_distance <= max_distance)

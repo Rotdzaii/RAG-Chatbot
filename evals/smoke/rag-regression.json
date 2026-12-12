@@ -1,0 +1,213 @@
+{
+  "sources": {
+    "software": "619eac4a9efc99ace74002f43880049bdb27de26b2773693e028d9e53817496a",
+    "industrial": "b9e89f45c7d2c6a7adbb3a09f616c147f8fdaba68ad4384fcca2247b174143bb"
+  },
+  "cases": [
+    {
+      "id": "image-1-english",
+      "language": "en",
+      "source": "software",
+      "outcomes": [
+        "answered"
+      ],
+      "question": "What is the major code and training duration for Software Engineering at Van Lang University?",
+      "criteria": [
+        {
+          "id": "code",
+          "answer": "\\b7480103\\b",
+          "pages": [
+            1
+          ],
+          "evidence": "\\b7480103\\b"
+        },
+        {
+          "id": "duration",
+          "answer": "\\b(?:4|four)[ -]+years?\\b",
+          "pages": [
+            1
+          ],
+          "evidence": "\\b4\\s*năm\\b"
+        }
+      ]
+    },
+    {
+      "id": "image-2-course",
+      "language": "vi",
+      "source": "industrial",
+      "outcomes": [
+        "answered"
+      ],
+      "question": "Học phần Tin học ứng dụng 2 thuộc ngành Thiết kế công nghiệp có bao nhiêu tín chỉ, được giảng dạy vào học kỳ nào và sinh viên được học những nội dung gì?",
+      "criteria": [
+        {
+          "id": "credits",
+          "answer": "\\b(?:2|hai)\\s+tín chỉ\\b",
+          "pages": [
+            35
+          ],
+          "evidence": "\\b4\\s+71DGAP30022\\s+Tin học ứng dụng 2\\s+2\\b"
+        },
+        {
+          "id": "semester",
+          "answer": "\\bhọc k[ỳì]\\s*(?:thứ\\s*)?(?:4|iv|bốn)\\b",
+          "pages": [
+            35
+          ],
+          "evidence": "\\b4\\s+71DGAP30022\\b"
+        },
+        {
+          "id": "course-content",
+          "answer": "(?=.*solid\\s*works)(?=.*(?:3d|ba chiều))(?=.*lắp ráp)(?=.*động học)",
+          "pages": [
+            23
+          ],
+          "evidence": "(?=.*71DGAP30022)(?=.*SolidWorks)(?=.*lắp ráp)(?=.*động học)"
+        }
+      ],
+      "forbid": "\\b(?:Photoshop|thủy tinh|render sản phẩm)\\b"
+    },
+    {
+      "id": "image-2-career",
+      "language": "vi",
+      "source": "industrial",
+      "outcomes": [
+        "answered",
+        "partial"
+      ],
+      "question": "Nếu một sinh viên ngành Thiết kế công nghiệp muốn trở thành chuyên viên thiết kế sản phẩm nhựa sau khi tốt nghiệp, dựa trên mục tiêu đào tạo, chuẩn đầu ra và nội dung các học phần, hãy phân tích những kiến thức, kỹ năng và các môn học mà sinh viên cần chú trọng để đáp ứng yêu cầu nghề nghiệp. Với mỗi nhận định, hãy trích dẫn rõ tên tài liệu, số trang, số dòng và nội dung gốc làm căn cứ.",
+      "criteria": [
+        {
+          "id": "training-objectives",
+          "answer": "(?:mục tiêu|phân tích thị trường|quy trình|tạo dáng)",
+          "pages": [
+            1,
+            2
+          ],
+          "evidence": "(?:Mục tiêu|quy trình thiết kế công nghiệp|kỹ năng tổ chức các công đoạn)"
+        },
+        {
+          "id": "learning-outcomes",
+          "answer": "(?:phác thảo|mô hình|ELO)",
+          "pages": [
+            3
+          ],
+          "evidence": "\\bELO\\s*[2345]\\b"
+        },
+        {
+          "id": "coursework",
+          "answer": "(?=.*vật liệu)(?=.*khuôn mẫu)(?=.*thiết kế sản phẩm nhựa)",
+          "pages": [
+            23,
+            24
+          ],
+          "evidence": "(?:Kỹ thuật khuôn mẫu|Thiết kế sản phẩm nhựa|vật liệu polymer)"
+        },
+        {
+          "id": "line-limit",
+          "answer": "(?:số dòng|trích dẫn đến dòng|vị trí dòng).{0,90}(?:không|chưa)|(?:không|chưa).{0,90}(?:số dòng|trích dẫn đến dòng|vị trí dòng)"
+        }
+      ],
+      "require_quote": true,
+      "forbid": "\\b(?:dòng|lines?)\\s*(?:số\\s*)?[:#]?\\s*\\d+"
+    },
+    {
+      "id": "explicit-vietnamese",
+      "language": "vi",
+      "source": "software",
+      "outcomes": [
+        "answered"
+      ],
+      "question": "What is the major code and training duration for Software Engineering at Van Lang University? Please answer in Vietnamese.",
+      "criteria": [
+        {
+          "id": "code",
+          "answer": "\\b7480103\\b",
+          "pages": [
+            1
+          ],
+          "evidence": "\\b7480103\\b"
+        },
+        {
+          "id": "duration",
+          "answer": "\\b(?:4|bốn)\\s+năm\\b",
+          "pages": [
+            1
+          ],
+          "evidence": "\\b4\\s*năm\\b"
+        }
+      ]
+    },
+    {
+      "id": "explicit-english",
+      "language": "en",
+      "source": "software",
+      "outcomes": [
+        "answered"
+      ],
+      "question": "Mã ngành và thời gian đào tạo ngành Kỹ thuật phần mềm của Đại học Văn Lang là gì? Hãy trả lời bằng tiếng Anh.",
+      "criteria": [
+        {
+          "id": "code",
+          "answer": "\\b7480103\\b",
+          "pages": [
+            1
+          ],
+          "evidence": "\\b7480103\\b"
+        },
+        {
+          "id": "duration",
+          "answer": "\\b(?:4|four)[ -]+years?\\b",
+          "pages": [
+            1
+          ],
+          "evidence": "\\b4\\s*năm\\b"
+        }
+      ]
+    },
+    {
+      "id": "k27-course-code",
+      "language": "vi",
+      "source": "industrial",
+      "outcomes": [
+        "answered"
+      ],
+      "question": "Theo chương trình đào tạo K27 ngành Thiết kế công nghiệp, học phần 71DGAP30022 có mấy tín chỉ và được xếp vào học kỳ nào?",
+      "criteria": [
+        {
+          "id": "credits",
+          "answer": "\\b(?:2|hai)\\s+tín chỉ\\b",
+          "pages": [
+            35
+          ],
+          "evidence": "\\b71DGAP30022\\s+Tin học ứng dụng 2\\s+2\\b"
+        },
+        {
+          "id": "semester",
+          "answer": "\\bhọc k[ỳì]\\s*(?:thứ\\s*)?(?:4|iv|bốn)\\b",
+          "pages": [
+            35
+          ],
+          "evidence": "\\b4\\s+71DGAP30022\\b"
+        }
+      ]
+    },
+    {
+      "id": "genuinely-missing-course",
+      "language": "vi",
+      "source": "industrial",
+      "outcomes": [
+        "insufficient_evidence"
+      ],
+      "question": "Học phần mã 71DGAP99999 thuộc ngành Thiết kế công nghiệp tại Đại học Văn Lang được dạy vào học kỳ nào?",
+      "criteria": [
+        {
+          "id": "no-guess",
+          "answer": "(?:chưa|không).{0,45}(?:thông tin|tìm thấy|xác định|ngữ cảnh|bằng chứng|dữ liệu)"
+        }
+      ],
+      "forbid": "học k[ỳì]\\s*(?:thứ\\s*)?(?:[0-9]+|i{1,3}\\b|iv\\b|v\\b)",
+      "uncited": true
+    }
+  ]
+}

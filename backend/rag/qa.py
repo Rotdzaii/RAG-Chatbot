@@ -18,7 +18,7 @@ from rag.major_catalog import MajorCatalog, major_key, read_major_catalog
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import WEB_ANSWER_LABEL, ExternalPart, HistoryMessage, MajorQuery, QueryProcessingResult
 from rag.query_processing import process_query
-from rag.retrieval import RetrievedChunk
+from rag.retrieval import RetrievedChunk, curriculum_course
 from rag.tracing import LangChainTraceHandler
 from rag.progress import notify, check_connected
 from rag.question_drafts import live_draft
@@ -38,6 +38,9 @@ _COURSE_CONTEXT = re.compile(
     r"giảng dạy|cuối kỳ|chung nhóm|học phí|nhật ký đo|nộp (?:bài|sản phẩm)|course|semester|prerequisite)\b", re.I,
 )
 _PROGRAM_CONTEXT = re.compile(r"\b(?:ngành|major|degree program)\b", re.I)
+_PROGRAM_FACT_REQUEST = re.compile(
+    r"\b(?:mã (?:số )?ngành|(?:major|program) code|(?:training|program) duration|thời gian đào tạo)\b", re.I,
+)
 _QUESTION_CONNECTOR = re.compile(r"^(?:và|còn|ngoài ra|thêm nữa|and|also)\b", re.I)
 _SEPARATE_WEB_QUESTION = re.compile(
     r"^(?P<internal>[^?]+\?)\s*(?:ngoài ra|đồng thời|also|in addition)[,:]?\s+(?P<public>.+)$",
@@ -206,6 +209,19 @@ def answer_question(
 ) -> QuestionAnswer:
     notify("query")
     query_result = _recover_mixed_question(process_query(question, history), question)
+    targeted_local_question = _PROGRAM_FACT_REQUEST.search(question) or (
+        _PROGRAM_CONTEXT.search(question) and (
+            curriculum_course(question) or (
+                re.search(r"mục tiêu đào tạo", question, re.I) and re.search(r"chuẩn đầu ra", question, re.I)
+            )
+        )
+    )
+    if query_result.action == "clarify" and targeted_local_question:
+        names = read_major_catalog(session, filters).named_in(question)
+        if len(names) == 1:
+            part = MajorQuery(major=names[0], question=question)
+            query_result = replace(query_result, action="search", scope="answer", standalone_query=question,
+                                   clarification=None, include_internal=True, major_queries=(part,))
     if uses_ollama_embeddings() or uses_openrouter_embeddings():
         query_result = _keep_local_course_context(query_result, question, history)
     execution = current_execution.get()
@@ -359,6 +375,25 @@ def _answer_internal(
 
     config = {"callbacks": [LangChainTraceHandler()]} if getattr(settings, "rag_trace_enabled", False) else None
     parts = query_result.major_queries
+    catalog = None
+    if query_result.scope == "answer" and (
+        parts or (_PROGRAM_CONTEXT.search(question) and (curriculum_course(question) or curriculum_course(standalone)))
+        or _PROGRAM_FACT_REQUEST.search(question)
+    ):
+        catalog = read_major_catalog(session, filters)
+        if not parts:
+            names = catalog.named_in(question) or catalog.named_in(query_result.search_query or standalone)
+            if len(names) == 1:
+                parts = (MajorQuery(major=names[0], question=standalone, search_question=query_result.search_query),)
+        elif len(parts) == 1 and major_key(parts[0].major) not in catalog.majors:
+            part = parts[0]
+            names = catalog.named_in(question) or catalog.named_in(
+                f"{part.major} {part.search_question or ''} {part.question} {standalone}"
+            )
+            if len(names) == 1:
+                parts = (part.model_copy(update={"major": names[0]}),)
+        if diagnostics is not None:
+            diagnostics.plan["major_queries"] = [part.model_dump() for part in parts]
     if query_result.scope == "inventory" or parts:
         if len(parts) > top_k:
             return _clarification(query_result, f"Bạn muốn ưu tiên tối đa {top_k} ngành nào trong lượt này?")
@@ -367,7 +402,7 @@ def _answer_internal(
         notify("retrieval")
         mark_executed("internal")
         inventory = diagnostics.inventory if diagnostics is not None and query_result.scope == "inventory" else None
-        catalog = read_major_catalog(session, filters, inventory=inventory)
+        catalog = catalog or read_major_catalog(session, filters, inventory=inventory)
         if query_result.scope == "inventory":
             answer, sources = catalog.inventory_answer()
             if catalog.incomplete:
