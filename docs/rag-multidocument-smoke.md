@@ -71,8 +71,9 @@ nghiệp, cổng cũng kiểm tra trích đoạn gốc và giới hạn về s�
 Chuẩn bị hai bản PDF khớp SHA-256 trong bộ ca. Nạp chúng vào một PostgreSQL/pgvector
 staging đã chạy migration, dùng cùng profile embedding với runner. Dùng runtime
 `staging` đã cấu hình riêng, hoặc database loopback tên `rag_regression_staging`
-với runtime local cho lần chạy staging trên máy. Cổng mở giao dịch chỉ đọc và
-dừng nếu thiếu bản tài liệu đang bật hoặc profile không khớp.
+với runtime local cho lần chạy staging trên máy. Cổng truy vấn corpus trong giao dịch chỉ đọc và dừng nếu thiếu bản tài liệu đang bật
+hoặc profile không khớp. Sau đó, cổng chạy ba câu gốc qua API SSE, dùng một tài khoản
+thử được tạo trong tiến trình và dọn các lượt thử khỏi staging sau khi chạy.
 
 Từ `backend` của checkout PR đã commit, chạy sau khi biến môi trường staging và
 `gh auth` đã sẵn sàng:

@@ -65,7 +65,9 @@ audience, comparison, negation, and requested scope. Do not paraphrase away such
 qualifiers or broaden or narrow the request.
 
 Choose action=clarify when an essential subject or intent is missing and cannot be
-resolved from history. Put one concise clarification question in clarification.
+resolved from history. A named VLU program plus a request for its objectives, learning
+outcomes or coursework is enough to search. Asking for the source title, page, line or
+verbatim excerpts is a requirement for the answer, not a reason to ask the user to name a file. Put one concise clarification question in clarification.
 
 The current question has priority when the user changes topic. Never force a new
 topic back to an older subject. Do not invent a subject, program, policy, or fact.

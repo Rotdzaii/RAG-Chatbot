@@ -40,10 +40,66 @@ _PROGRAM_FACTS = (
      r"|(?:training|program)[ \t]+duration)[ \t]*[:：]?[ \t\r\n]*"
      r"[0-9]+(?:[,.][0-9]+)?[ \t]+(?:năm|years?)(?=$|[^\w-])"),
 )
+_COURSE_RECORD = re.compile(
+    r"^[ \t]*[0-9]{1,3}[ \t]+(?:([0-9]{1,2})[ \t]+)?"
+    r"([0-9]{2}[a-z]{2,8}[0-9]{3,8})[ \t]+([^\r\n]+)",
+    re.I | re.M,
+)
+_SOURCE_QUOTE = re.compile(r'\b(?:nội dung gốc|trích đoạn gốc|trích nguyên văn|verbatim)\b', re.I)
+_QUOTED_TEXT = re.compile(r'“([^”]+)”|"([^"]+)"')
 _CAREER_TOPIC = re.compile(
     r"\b(?:chuyên viên|kỹ sư|nhà thiết kế)\s+([\w /–-]{4,80}?)(?=\s+(?:sau khi|khi tốt nghiệp|tại)\b)",
     re.I,
 )
+
+
+def _course_passages(hits: list[Document], course: str) -> list[Document]:
+    title = " ".join(course.casefold().split())
+    records = [list(_COURSE_RECORD.finditer(hit.page_content)) for hit in hits]
+    codes = {title} if re.fullmatch(r"[0-9]{2}[a-z]{2,8}[0-9]{3,8}", title) else {
+        record[2].casefold()
+        for rows in records for record in rows
+        if re.match(
+            rf"{re.escape(title)} [1-9](?:[ ]+[0-9]{{2,3}}\b|[ ]*tc\b)",
+            " ".join(record[3].casefold().split()),
+        )
+    }
+    if len(codes) != 1:
+        return hits
+    code = next(iter(codes))
+    passages = []
+    for hit, rows in zip(hits, records):
+        for index, row in enumerate(rows):
+            if row[2].casefold() != code:
+                continue
+            end = rows[index + 1].start() if index + 1 < len(rows) else len(hit.page_content)
+            passages.append(hit.model_copy(update={"page_content": hit.page_content[row.start():end].strip()}))
+            break
+    return passages or hits
+
+
+def _with_original_excerpts(answer: str, sources: dict[int, str], question: str) -> str:
+    if not _SOURCE_QUOTE.search(question):
+        return answer
+    cited = cited_source_indices(answer, max(sources, default=0))
+    used = {index: " ".join(sources[index].split()) for index in cited if index in sources}
+    quotes = [" ".join("".join(match).split()).rstrip(".…").casefold()
+              for match in _QUOTED_TEXT.findall(answer)]
+    excerpts = []
+    for index, source in used.items():
+        if any(len(quote) >= 18 and quote in source.casefold() for quote in quotes):
+            continue
+        claim = set(re.findall(r"[^\W\d_]+", " ".join(
+            line for line in answer.splitlines() if f"[{index}]" in line
+        ).casefold()))
+        lines = [" ".join(line.split()) for line in sources[index].splitlines()]
+        candidates = [line for line in lines if len(line) >= 24 and len(line.split()) >= 5 and "[" not in line]
+        if not candidates:
+            continue
+        best = max(candidates, key=lambda line: len(claim & set(line.casefold().split())))
+        snippet = best if len(best) <= 150 else best[:150].rsplit(" ", 1)[0]
+        excerpts.append(f"> “{snippet}” [{index}]")
+    return answer + ("\n\n" + "\n\n".join(excerpts) if excerpts else "")
 
 
 def _career_course_heading(question: str) -> str | None:
@@ -293,7 +349,7 @@ def answer_by_major(
             with observe_search(diagnostics, name, criterion, part.question, query,
                                 candidate_limit=candidate_limit, context_budget=budget) as observation:
                 hits = retriever.invoke(query, config=config) if retriever is not None else []
-                eligible = _eligible_passages(hits, criterion, search_question)
+                eligible = _eligible_passages(_course_passages(hits, course) if course else hits, criterion, search_question)
                 ranked.append(eligible)
                 if observation is not None:
                     if retriever is None:
@@ -344,9 +400,9 @@ def answer_by_major(
             if facets:
                 prompt["question"] += (
                     " Give at most three concise points: objectives, learning outcomes and relevant courses. "
-                    "Include a short contiguous exact quotation and a bracketed source number within each "
-                    "point. In the coursework point, cover all relevant named courses found in the supplied "
-                    "excerpts, including applicable materials and manufacturing courses. If line numbers "
+                    "Include a bracketed source number for each point. The application can display verbatim "
+                    "source excerpts when requested. In the coursework point, cover relevant named courses "
+                    "in the excerpts, including applicable materials and manufacturing courses. If line numbers "
                     "were requested, explain briefly that they are unavailable. Do not add a bibliography. "
                     "Keep the answer within 180 words."
                 )
@@ -377,10 +433,10 @@ def answer_by_major(
         outcomes.extend(resolutions)
         if criteria:
             columns.append(list(texts))
-        elif len(groups) == 1 and answer_language not in (None, "vi"):
-            sections.append(texts[0])
         else:
-            sections.append(f"**{name}**\n\n{texts[0]}")
+            text = _with_original_excerpts(texts[0], sources, f"{original_question} {subquestion}")
+            sections.append(text if len(groups) == 1 and answer_language not in (None, "vi")
+                            else f"**{name}**\n\n{text}")
 
     if criteria:
         label = {"en": "Criterion", "ja": "項目"}.get(answer_language, "Tiêu chí")

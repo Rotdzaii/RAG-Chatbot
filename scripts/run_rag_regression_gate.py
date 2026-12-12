@@ -7,7 +7,9 @@ import re
 import subprocess
 import sys
 import unicodedata
+from types import SimpleNamespace
 from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
 from sqlalchemy.engine import make_url
 
@@ -61,11 +63,12 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
             failures.append(f"citation:{label}")
 
     if case.get("require_quote"):
-        quotes = re.findall(r"""“([^”]+)”|"([^"]+)"|«([^»]+)»|(?m:^[ \t]*>[ \t]*([^\n]+))""", result.answer)
+        quotes = ["".join(groups) for groups in re.findall(r"""“([^”]+)”|"([^"]+)"|«([^»]+)»""", result.answer)]
+        quotes.extend(re.findall(r"(?m)^[ \t]*>[ \t]*([^\n]+)", result.answer))
         if not any(
-            len(quote := normal("".join(groups)).rstrip(".…").rstrip()) >= 18
+            len(quote := normal(raw_quote).rstrip(".…").rstrip()) >= 18
             and any(quote.casefold() in normal(source.content).casefold() for source in cited)
-            for groups in quotes
+            for raw_quote in quotes
         ):
             failures.append("missing_verbatim_quote")
     if case.get("forbid") and matches(case["forbid"], prose):
@@ -129,7 +132,69 @@ def evaluate(rubric, report):
                 graded = {"id": case["id"], "failure_reasons": [type(exc).__name__]}
             report["cases"].append(graded)
             print(f"{case['id']}: {', '.join(graded['failure_reasons']) or 'passed'}", flush=True)
-    return bool(report["cases"]) and all(not case["failure_reasons"] for case in report["cases"])
+    report["sse_cases"] = evaluate_sse(rubric["cases"][:3], source_by_id, detect_language)
+    return all(not case["failure_reasons"] for case in (*report["cases"], *report["sse_cases"]))
+
+
+def evaluate_sse(cases, source_by_id, detect_language):
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from sqlalchemy import delete, select
+    from auth import AuthenticatedUser, get_authenticated_user
+    from config import settings
+    from database import SessionLocal
+    from main import app
+    from rag.models import Chunk, Conversation, QuestionDraft, QuestionTurn
+
+    user = AuthenticatedUser(uuid4())
+    conversation_id = None
+    results = []
+    try:
+        with patch.dict(app.dependency_overrides, {get_authenticated_user: lambda: user}), (
+            patch.object(settings, "admin_user_id", settings.admin_user_id or uuid4())
+        ), TestClient(app) as client:
+            for case in cases:
+                request_id = uuid4()
+                result = {"id": case["id"], "failure_reasons": ["missing_sse_result"]}
+                try:
+                    request = {"question": case["question"], "request_id": str(request_id)}
+                    if case["id"] == "image-2-career" and conversation_id is not None:
+                        request["conversation_id"] = conversation_id
+                    response = client.post("/questions/stream", json=request)
+                    frames = [json.loads(line[6:]) for line in response.text.splitlines()
+                              if line.startswith("data: ")]
+                    final = next((frame["response"] for frame in reversed(frames) if "response" in frame), None)
+                    if response.status_code == 200 and final:
+                        if case["id"] == "image-2-course":
+                            conversation_id = final["conversation_id"]
+                        with SessionLocal() as session:
+                            outcome = session.scalar(select(QuestionTurn.outcome).where(
+                                QuestionTurn.user_id == user.id, QuestionTurn.request_id == request_id,
+                            ))
+                            chunks = [session.get(Chunk, UUID(item["chunk_id"])) for item in final["sources"]]
+                            if any(chunk is None for chunk in chunks):
+                                raise ValueError("Cited chunk is missing")
+                            answer = SimpleNamespace(
+                                answer=final["answer"],
+                                resolution=SimpleNamespace(outcome=SimpleNamespace(value=outcome)),
+                                sources=chunks, cited_source_indices=tuple(range(1, len(chunks) + 1)),
+                            )
+                            result = grade(case, answer, case["language"], source_by_id, detect_language)
+                        if any(
+                            detect_language(snapshot.get("answer", "")) not in (None, case["language"])
+                            for frame in frames for snapshot in (frame.get("snapshot", frame),)
+                            if not frame.get("response")
+                        ):
+                            result["failure_reasons"].append("sse_draft_language")
+                except Exception as exc:
+                    result = {"id": case["id"], "failure_reasons": [type(exc).__name__]}
+                results.append(result)
+                print(f"SSE {case['id']}: {', '.join(result['failure_reasons']) or 'passed'}", flush=True)
+    finally:
+        with SessionLocal.begin() as session:
+            for model in (QuestionDraft, QuestionTurn, Conversation):
+                session.execute(delete(model).where(model.user_id == user.id))
+    return results
 
 
 def command(*args) -> str:
@@ -194,7 +259,9 @@ def main() -> int:
         try:
             if commits != pr_commits(args.publish_pr):
                 raise ValueError("PR candidate changed during the run")
-            publish(args.publish_pr, commits, succeeded, len(report["cases"]), len(rubric["cases"]))
+            total = len(rubric["cases"]) + 3
+            attempted = len(report["cases"]) + len(report.get("sse_cases", ()))
+            publish(args.publish_pr, commits, succeeded, attempted, total)
         except (ValueError, subprocess.CalledProcessError):
             print("GitHub staging status could not be published", file=sys.stderr)
             return 1

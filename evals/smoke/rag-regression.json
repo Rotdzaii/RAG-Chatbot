@@ -64,7 +64,8 @@
           ],
           "evidence": "(?=.*71DGAP30022)(?=.*SolidWorks)(?=.*lắp ráp)(?=.*động học)"
         }
-      ]
+      ],
+      "forbid": "\\b(?:Photoshop|thủy tinh|render sản phẩm)\\b"
     },
     {
       "id": "image-2-career",

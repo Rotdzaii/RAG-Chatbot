@@ -209,6 +209,13 @@ def answer_question(
 ) -> QuestionAnswer:
     notify("query")
     query_result = _recover_mixed_question(process_query(question, history), question)
+    if (query_result.action == "clarify" and _PROGRAM_CONTEXT.search(question)
+            and re.search(r"mục tiêu đào tạo", question, re.I) and re.search(r"chuẩn đầu ra", question, re.I)):
+        names = read_major_catalog(session, filters).named_in(question)
+        if len(names) == 1:
+            part = MajorQuery(major=names[0], question=question)
+            query_result = replace(query_result, action="search", scope="answer", standalone_query=question,
+                                   clarification=None, include_internal=True, major_queries=(part,))
     if uses_ollama_embeddings() or uses_openrouter_embeddings():
         query_result = _keep_local_course_context(query_result, question, history)
     execution = current_execution.get()
