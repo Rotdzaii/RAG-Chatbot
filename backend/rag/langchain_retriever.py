@@ -20,6 +20,9 @@ class SQLAlchemyVectorRetriever(BaseRetriever):
     filters: RetrievalFilters | None = None
     subject_headers: tuple[UUID, ...] | None = None
     declared_field_pattern: str | None = None
+    course: str | None = None
+    evidence_patterns: tuple[str, ...] = ()
+    related_heading: str | None = None
 
     def _get_relevant_documents(
         self,
@@ -33,6 +36,9 @@ class SQLAlchemyVectorRetriever(BaseRetriever):
             **({"filters": self.filters} if self.filters is not None else {}),
             **({"subject_headers": self.subject_headers} if self.subject_headers is not None else {}),
             **({"declared_field_pattern": self.declared_field_pattern} if self.declared_field_pattern else {}),
+            **({"course": self.course} if self.course else {}),
+            **({"evidence_patterns": self.evidence_patterns} if self.evidence_patterns else {}),
+            **({"related_heading": self.related_heading} if self.related_heading else {}),
         )
         if draft := live_draft():
             draft.found_chunks(chunks)

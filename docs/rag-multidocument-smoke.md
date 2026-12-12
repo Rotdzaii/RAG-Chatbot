@@ -60,3 +60,35 @@ try {
 - Với từng ô trả lời, tra số trong `cited_indices` và `context[].citation`. Đọc `filename`, `page_start`, `page_end` và `content` để kiểm tra đúng ngành, tiêu chí, khóa hoặc kỳ nhập học. Các đoạn trong `context` có thể gồm cả ứng viên không được trích.
 - Với câu học phí năm 2027, kiểm tra câu trả lời có giữ phần Marketing và nói rõ giới hạn của bản giới thiệu 2026. Với `inventory`, đối chiếu `diagnostics.inventory` theo `document_id` với `active_documents`. Mỗi dòng ghi nội dung chunk đầu, trang, tên ngành nhận diện và loại khai báo hoặc lý do chưa xác định. Ví dụ, `unrecognized_declaration` là có nội dung nhưng thiếu khai báo phù hợp, còn `missing_opening_chunk` là tài liệu thiếu chunk đầu. Nhiều khai báo cùng ngành chỉ đóng góp một ngành vào kết quả. Một dòng chưa xác định là đủ để hệ thống để ngỏ tổng số.
 - Dry-run xác minh trích đoạn mẫu. Việc Gemini tách câu, chọn nguồn và diễn giải đúng cần được kiểm tra từ `live.json`. Runner dùng lại bộ ghi artifact của benchmark và lưu kết quả smoke độc lập theo kho hiện hành.
+
+## Cổng hồi quy trước khi cập nhật develop
+
+Bộ ca `evals/smoke/rag-regression.json` chứa ba câu báo lỗi, hai chiều yêu cầu đổi ngôn ngữ,
+một ca hỏi theo mã học phần và một ca thiếu dữ kiện thật. Cổng kiểm tra ngôn ngữ câu
+trả lời, dữ kiện và trích dẫn PDF theo hash, trang, nội dung. Với ca phân tích nghề
+nghiệp, cổng cũng kiểm tra trích đoạn gốc và giới hạn về số dòng.
+
+Chuẩn bị hai bản PDF khớp SHA-256 trong bộ ca. Nạp chúng vào một PostgreSQL/pgvector
+staging đã chạy migration, dùng cùng profile embedding với runner. Dùng runtime
+`staging` đã cấu hình riêng, hoặc database loopback tên `rag_regression_staging`
+với runtime local cho lần chạy staging trên máy. Cổng mở giao dịch chỉ đọc và
+dừng nếu thiếu bản tài liệu đang bật hoặc profile không khớp.
+
+Từ `backend` của checkout PR đã commit, chạy sau khi biến môi trường staging và
+`gh auth` đã sẵn sàng:
+
+```powershell
+$report = Join-Path $env:TEMP ('rag-gate-' + [guid]::NewGuid() + '.json')
+uv run --locked python ../scripts/run_rag_regression_gate.py --output $report --publish-pr <PR_NUMBER>
+```
+
+Bỏ tùy chọn `--publish-pr` để chạy cục bộ. Kết quả đầy đủ ở tệp JSON chỉ gồm tên ca,
+lý do lỗi, phiên bản model và trang trích dẫn. Runner chỉ gửi trạng thái tổng hợp
+lên GitHub, gắn với commit PR và commit thử merge có cùng cây mã. Nếu checkout
+hoặc base thay đổi, cập nhật PR theo develop và chạy lại. Mọi ca phải đạt để
+`RAG live staging` báo thành công.
+
+Giữ hai kiểm tra bắt buộc trên develop gồm `RAG regression tests` và
+`RAG live staging`. Kiểm tra tự động không dùng khóa model hoặc dữ liệu thật.
+Cổng live công bố kết quả từ staging nhằm giữ khóa và PDF ở môi trường test.
+Render nhận các thay đổi thông qua develop đã qua hai kiểm tra.

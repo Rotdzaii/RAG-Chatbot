@@ -747,3 +747,31 @@ class MultiDocumentTests(unittest.TestCase):
         unavailable = self.ask(question)
         self.assertIn("could not be generated in the requested language", unavailable["answer"])
         self.assertEqual(unavailable["sources"], [])
+
+    def test_named_curriculum_course_recovers_scope_and_reserves_both_exact_records(self):
+        name = "Thiết kế công nghiệp"
+        question = "Học phần Tin học ứng dụng 2 thuộc ngành Thiết kế công nghiệp có bao nhiêu tín chỉ và học kỳ nào?"
+        self.structured.invoke.return_value = {"action": "search", "standalone_query": question}
+        with self.db.sessions() as session:
+            rows = [
+                (1, f"Ngành: {name}", [1., 0.]),
+                (20, "27 71DGAP20012 Tin học ứng dụng 2TC\\nPhotoshop.", [1., 0.]),
+                (23, "41 71DGAP30022 Tin học ứng dụng 2 2TC\\nSolidWorks, lắp ráp và kiểm tra động học.", [0.1, 0.99]),
+                (35, "23 4 71DGAP30022 Tin học ứng dụng 2 2 60 BB Không Không", [0.1, 0.99]),
+            ]
+            session.add(Document(filename="curriculum.pdf", mime_type="application/pdf", is_active=True,
+                                 chunks=[Chunk(chunk_index=i, content=content, page_start=page, page_end=page,
+                                               embedding=vector + [0.] * 766)
+                                         for i, (page, content, vector) in enumerate(rows)]))
+            session.commit()
+
+        def answer(prompt):
+            context = prompt.to_messages()[1].content.split("\\n\\nQuestion:", 1)[0]
+            self.assertNotIn("Photoshop", context)
+            self.assertIn("23 4 71DGAP30022", context)
+            self.assertIn("SolidWorks", context)
+            return "Học phần Tin học ứng dụng 2 có 2 tín chỉ và được dạy vào học kỳ 4 [1][2]."
+
+        self.db.model.return_value = GroundedModelStub(answer)
+        result = self.ask(question)
+        self.assertEqual({source["page_start"] for source in result["sources"]}, {23, 35})

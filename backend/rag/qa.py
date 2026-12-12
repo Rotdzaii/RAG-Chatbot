@@ -18,7 +18,7 @@ from rag.major_catalog import MajorCatalog, major_key, read_major_catalog
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import WEB_ANSWER_LABEL, ExternalPart, HistoryMessage, MajorQuery, QueryProcessingResult
 from rag.query_processing import process_query
-from rag.retrieval import RetrievedChunk
+from rag.retrieval import RetrievedChunk, curriculum_course
 from rag.tracing import LangChainTraceHandler
 from rag.progress import notify, check_connected
 from rag.question_drafts import live_draft
@@ -359,6 +359,15 @@ def _answer_internal(
 
     config = {"callbacks": [LangChainTraceHandler()]} if getattr(settings, "rag_trace_enabled", False) else None
     parts = query_result.major_queries
+    catalog = None
+    if (not parts and query_result.scope == "answer" and _PROGRAM_CONTEXT.search(question)
+            and curriculum_course(standalone)):
+        catalog = read_major_catalog(session, filters)
+        names = catalog.named_in(question)
+        if len(names) == 1:
+            parts = (MajorQuery(major=names[0], question=standalone, search_question=query_result.search_query),)
+            if diagnostics is not None:
+                diagnostics.plan["major_queries"] = [parts[0].model_dump()]
     if query_result.scope == "inventory" or parts:
         if len(parts) > top_k:
             return _clarification(query_result, f"Bạn muốn ưu tiên tối đa {top_k} ngành nào trong lượt này?")
@@ -367,7 +376,7 @@ def _answer_internal(
         notify("retrieval")
         mark_executed("internal")
         inventory = diagnostics.inventory if diagnostics is not None and query_result.scope == "inventory" else None
-        catalog = read_major_catalog(session, filters, inventory=inventory)
+        catalog = catalog or read_major_catalog(session, filters, inventory=inventory)
         if query_result.scope == "inventory":
             answer, sources = catalog.inventory_answer()
             if catalog.incomplete:

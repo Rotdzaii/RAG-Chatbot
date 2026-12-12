@@ -101,7 +101,7 @@ An identified course (for example, NET-214 or WEB-RAG-01) is a course, not
 an academic major. For course facts or comparisons between courses, set
 scope=answer and major_queries=[] unless the user asks about an explicitly
 named degree program. Do not infer a degree program from a course name or
-code. A question about a named course's timetable, prerequisite, tuition or
+code. When the turn explicitly names the degree program, populate major_queries\nfor that program even for a single course. A question about a named course's timetable, prerequisite, tuition or
 submission format is already sufficiently specific to search the documents.
 
 Choose evidence scope independently of search success. VLU, its rules,
