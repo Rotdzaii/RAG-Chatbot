@@ -209,8 +209,14 @@ def answer_question(
 ) -> QuestionAnswer:
     notify("query")
     query_result = _recover_mixed_question(process_query(question, history), question)
-    if (query_result.action == "clarify" and _PROGRAM_CONTEXT.search(question)
-            and re.search(r"mục tiêu đào tạo", question, re.I) and re.search(r"chuẩn đầu ra", question, re.I)):
+    targeted_local_question = _PROGRAM_FACT_REQUEST.search(question) or (
+        _PROGRAM_CONTEXT.search(question) and (
+            curriculum_course(question) or (
+                re.search(r"mục tiêu đào tạo", question, re.I) and re.search(r"chuẩn đầu ra", question, re.I)
+            )
+        )
+    )
+    if query_result.action == "clarify" and targeted_local_question:
         names = read_major_catalog(session, filters).named_in(question)
         if len(names) == 1:
             part = MajorQuery(major=names[0], question=question)
@@ -371,7 +377,7 @@ def _answer_internal(
     parts = query_result.major_queries
     catalog = None
     if query_result.scope == "answer" and (
-        parts or (_PROGRAM_CONTEXT.search(question) and curriculum_course(standalone))
+        parts or (_PROGRAM_CONTEXT.search(question) and (curriculum_course(question) or curriculum_course(standalone)))
         or _PROGRAM_FACT_REQUEST.search(question)
     ):
         catalog = read_major_catalog(session, filters)
@@ -381,7 +387,9 @@ def _answer_internal(
                 parts = (MajorQuery(major=names[0], question=standalone, search_question=query_result.search_query),)
         elif len(parts) == 1 and major_key(parts[0].major) not in catalog.majors:
             part = parts[0]
-            names = catalog.named_in(f"{part.major} {part.search_question or ''} {part.question} {standalone}")
+            names = catalog.named_in(question) or catalog.named_in(
+                f"{part.major} {part.search_question or ''} {part.question} {standalone}"
+            )
             if len(names) == 1:
                 parts = (part.model_copy(update={"major": names[0]}),)
         if diagnostics is not None:

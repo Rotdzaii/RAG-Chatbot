@@ -702,15 +702,15 @@ class MultiDocumentTests(unittest.TestCase):
 
     def test_english_major_answer_retries_vietnamese_generation(self):
         major = "Kỹ thuật phần mềm"
-        self.seed(f"Ngành: {major}\nMã ngành: 7480103\nThời gian đào tạo: 4 năm")
-        question = "What is the major code and training duration for Software Engineering at Van Lang University?"
-        search = "Mã ngành và thời gian đào tạo ngành Kỹ thuật phần mềm tại Đại học Văn Lang"
+        self.seed(f"Ngành: {major}\nChương trình dạy thiết kế, phát triển và kiểm thử phần mềm.")
+        question = "What does the Software Engineering program teach at Van Lang University?"
+        search = "Nội dung đào tạo ngành Kỹ thuật phần mềm tại Đại học Văn Lang"
         self.structured.invoke.return_value = {
             "action": "search", "standalone_query": question, "answer_language": "en",
             "major_queries": [{"major": major, "question": question, "search_question": search}],
         }
-        vietnamese = "Mã ngành Kỹ thuật phần mềm tại Đại học Văn Lang là 7480103 và thời gian đào tạo là 4 năm [1]."
-        english = "The Software Engineering major code is 7480103 and the program lasts 4 years [1]."
+        vietnamese = "Ngành Kỹ thuật phần mềm dạy thiết kế, phát triển và kiểm thử phần mềm [1]."
+        english = "The Software Engineering program teaches software design, development, and testing [1]."
         prompts = []
 
         def answer(prompt):
@@ -747,6 +747,45 @@ class MultiDocumentTests(unittest.TestCase):
         unavailable = self.ask(question)
         self.assertIn("could not be generated in the requested language", unavailable["answer"])
         self.assertEqual(unavailable["sources"], [])
+
+    def test_bilingual_program_facts_are_read_from_labeled_pdf_fields(self):
+        with self.db.sessions() as session:
+            rows = [
+                "Tổng quan\nKỹ thuật phần mềm là ngành học đào tạo kỹ năng phát triển phần mềm.",
+                "Mã ngành\n7480999\nKỳ nhập học\n2026\nThời gian đào\n"
+                "tạo\n3,5 năm\nTổ hợp môn xét tuyển\nA00 A01",
+            ]
+            session.add(Document(
+                filename="program.pdf", mime_type="application/pdf", is_active=True,
+                chunks=[Chunk(
+                    chunk_index=index, content=content, page_start=1, page_end=1,
+                    embedding=[1.] + [0.] * 767,
+                ) for index, content in enumerate(rows)],
+            ))
+            session.commit()
+
+        question = "What is the major code and training duration for Software Engineering at Van Lang\nUniversity?"
+        self.structured.invoke.return_value = {
+            "action": "search", "standalone_query": question, "answer_language": "en",
+            "major_queries": [{"major": "Software Engineering", "question": question}],
+        }
+        self.db.model.side_effect = AssertionError("Labeled fields should not require answer generation")
+        direct = self.ask(question)
+        self.assertIn("The major code is 7480999", direct["answer"])
+        self.assertIn("3.5 years", direct["answer"])
+        self.assertEqual([source["page_start"] for source in direct["sources"]], [1])
+
+        explicit = question + " Please answer in Vietnamese."
+        self.structured.invoke.return_value.update(
+            standalone_query=explicit, requested_answer_language="vi",
+        )
+        response = self.db.client.post("/questions/stream", json={"question": explicit, "request_id": str(uuid4())})
+        self.assertEqual(response.status_code, 200, response.text)
+        frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        result = frames[-1]["response"]
+        self.assertIn("Mã ngành là 7480999", result["answer"])
+        self.assertIn("3,5 năm", result["answer"])
+        self.assertEqual([source["page_start"] for source in result["sources"]], [1])
 
     def test_named_curriculum_course_recovers_scope_and_reserves_both_exact_records(self):
         name = "Thiết kế công nghiệp"
