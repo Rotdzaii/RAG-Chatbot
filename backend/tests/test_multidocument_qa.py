@@ -766,7 +766,8 @@ class MultiDocumentTests(unittest.TestCase):
 
         question = "What is the major code and training duration for Software Engineering at Van Lang\nUniversity?"
         self.structured.invoke.return_value = {
-            "action": "search", "standalone_query": question, "answer_language": "en",
+            "action": "search", "standalone_query": question, "answer_language": "vi",
+            "requested_answer_language": "vi",
             "major_queries": [{"major": "Software Engineering", "question": question}],
         }
         self.db.model.side_effect = AssertionError("Labeled fields should not require answer generation")
