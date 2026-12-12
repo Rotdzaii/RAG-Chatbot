@@ -253,6 +253,9 @@ class MultiDocumentTests(unittest.TestCase):
         self.seed("Ngành: Quản trị kinh doanh\nKhóa: K26\nMã ngành: 7777777", audience="GV")
         self.plan(["Kỹ thuật phần mềm K26", "Quản trị kinh doanh K26"], topic="Mã ngành")
         question = "Mã ngành đào tạo của ngành Quản trị kinh doanh K26 và ngành Kỹ thuật phần mềm K26 lần lượt là gì?"
+        provider = patch("rag.retrieval.embed_query", side_effect=TimeoutError)
+        embedding = provider.start()
+        self.addCleanup(provider.stop)
         for channel in ("direct", "stream"):
             payload = {"question": question, "filters": {"audience": "SV"}}
             if channel == "direct":
@@ -266,6 +269,7 @@ class MultiDocumentTests(unittest.TestCase):
             self.assertIn("7480103 [2]", result["answer"])
             self.assertEqual([s["document_id"] for s in result["sources"]], ids)
             self.assertEqual([s["page_start"] for s in result["sources"]], [1, 1])
+        embedding.assert_not_called()
         self.db.model.assert_not_called()
 
     def test_code_lookup_missing_or_conflicting_cohort_never_borrows_another_code(self):

@@ -13,7 +13,7 @@ from rag.external_answers import (
     WEB_DISABLED, WEB_INSUFFICIENT, WEB_UNAVAILABLE, GroundedResult, WebAnswer, general_answer, web_answer,
 )
 from rag.langchain_pipeline import build_rag_pipeline, no_context_message
-from rag.major_answers import answer_by_major
+from rag.major_answers import answer_by_major, answer_cohort_codes
 from rag.major_catalog import MajorCatalog, major_key, read_major_catalog
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import WEB_ANSWER_LABEL, ExternalPart, HistoryMessage, MajorQuery, QueryProcessingResult
@@ -383,7 +383,8 @@ def _answer_internal(
         or _PROGRAM_FACT_REQUEST.search(question)
     ):
         catalog = read_major_catalog(session, filters)
-        codes = catalog.code_requests(question)
+        if query_result.answer_language in (None, "vi", "en", "ja"):
+            codes = catalog.code_requests(question)
         if codes:
             # Preserve the order and cohorts even if the planner merged or
             # reordered the two subjects, or included Kxx in a major name.
@@ -420,6 +421,8 @@ def _answer_internal(
                 resolution = Resolution(Outcome.INSUFFICIENT, ("no_active_documents",))
             else:
                 resolution = Resolution(Outcome.ANSWERED)
+        elif codes:
+            answer, sources, resolution = answer_cohort_codes(catalog, codes, query_result.answer_language)
         else:
             if history and len(parts) == 1:
                 focus = _resolve_major_followup(catalog, question, history, parts[0])
@@ -430,8 +433,7 @@ def _answer_internal(
                     standalone = f"{focus.major} — {focus.question}"
             criteria = query_result.comparison_criteria or ("Thông tin theo yêu cầu",)
             answer, documents, resolution = answer_by_major(
-                session, catalog, parts, criteria=criteria if query_result.scope == "compare" and not codes else (),
-                code_cohorts=tuple(cohort for _, cohort in codes),
+                session, catalog, parts, criteria=criteria if query_result.scope == "compare" else (),
                 top_k=top_k, filters=filters, config=config,
                 diagnostics=diagnostics,
                 answer_language=query_result.answer_language,

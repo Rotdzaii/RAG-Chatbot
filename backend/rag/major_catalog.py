@@ -109,15 +109,7 @@ class MajorEvidence:
     name: str
     source: RetrievedChunk
     header_ids: list[UUID] = field(default_factory=list)
-    cohort_codes: dict[str, dict[str, list[UUID]]] = field(default_factory=dict)
-
-    def headers_for(self, cohort: str | None) -> tuple[UUID, ...]:
-        if cohort is None:
-            return tuple(self.header_ids)
-        # Check the entire scoped catalog before the vector cutoff can hide
-        # a conflicting code in a lower-ranked copy of the same curriculum.
-        codes = self.cohort_codes.get(cohort, {})
-        return tuple(next(iter(codes.values()))) if len(codes) == 1 else ()
+    cohort_codes: dict[str, dict[str, RetrievedChunk]] = field(default_factory=dict)
 
 
 @dataclass
@@ -208,18 +200,17 @@ def read_major_catalog(session: Session, filters: RetrievalFilters | None, *,
                 catalog.incomplete = True
                 continue
             key = major_key(name)
-            if key not in catalog.majors:
-                source = RetrievedChunk(
-                    chunk_id=row.chunk_id, document_id=row.id, filename=row.filename,
-                    chunk_index=0, content=row.content, cosine_distance=None,
-                    mime_type=row.mime_type, source_url=row.source_url, title=name,
-                    source_file_version_id=row.source_file_version_id,
-                    page_start=row.page_start, page_end=row.page_end,
-                )
-                catalog.majors[key] = MajorEvidence(name, source)
-            catalog.majors[key].header_ids.append(row.chunk_id)
+            source = RetrievedChunk(
+                chunk_id=row.chunk_id, document_id=row.id, filename=row.filename,
+                chunk_index=0, content=row.content, cosine_distance=None,
+                mime_type=row.mime_type, source_url=row.source_url, title=name,
+                source_file_version_id=row.source_file_version_id,
+                page_start=row.page_start, page_end=row.page_end,
+            )
+            entry = catalog.majors.setdefault(key, MajorEvidence(name, source))
+            entry.header_ids.append(row.chunk_id)
             if cohort := _opening_cohort(row.content):
-                codes = catalog.majors[key].cohort_codes.setdefault(cohort, {})
-                for code in set(re.findall(PROGRAM_CODE_FIELD, row.content[:1000], re.I)):
-                    codes.setdefault(code, []).append(row.chunk_id)
+                codes = entry.cohort_codes.setdefault(cohort, {})
+                for code in re.findall(PROGRAM_CODE_FIELD, row.content[:1000], re.I):
+                    codes.setdefault(code, source)
     return catalog

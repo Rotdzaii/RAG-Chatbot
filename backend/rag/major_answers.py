@@ -15,7 +15,7 @@ from rag.langchain_retriever import SQLAlchemyVectorRetriever
 from rag.major_catalog import PROGRAM_CODE_FIELD, MajorCatalog, major_display_name, major_key
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import MajorQuery
-from rag.retrieval import curriculum_course
+from rag.retrieval import RetrievedChunk, curriculum_course
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions
 from rag.source_metadata import RetrievalFilters
 
@@ -406,13 +406,35 @@ def _select_evidence(
     return _Evidence(list(selected.values()), allowed, missing)
 
 
+def answer_cohort_codes(
+    catalog: MajorCatalog, pairs: list[tuple[str, str]], language: str | None,
+) -> tuple[str, list[RetrievedChunk], Resolution]:
+    # As with inventory, these are exact fields on the active, filtered covers.
+    # A vector cutoff could hide a conflicting code in a lower-ranked copy.
+    sections, sources, outcomes = [], [], []
+    for name, cohort in pairs:
+        entry = catalog.majors.get(major_key(name))
+        codes = entry.cohort_codes.get(cohort, {}) if entry else {}
+        if len(codes) == 1:
+            code, source = next(iter(codes.items()))
+            sources.append(source)
+            label = {"en": "The major code is", "ja": "専攻コードは"}.get(language, "Mã ngành là")
+            text = f"{label} {code} [{len(sources)}]."
+            outcomes.append(Resolution(Outcome.ANSWERED))
+        else:
+            text = no_context_message(language) if language in ("en", "ja") else _MISSING
+            outcomes.append(Resolution(Outcome.INSUFFICIENT, ("missing_evidence",)))
+        sections.append(f"**{major_display_name(name, language)} {cohort.upper()}**\n\n{text}")
+    return "\n\n".join(sections), sources, combine_resolutions(outcomes)
+
+
 def answer_by_major(
     session: Session, catalog: MajorCatalog, parts: tuple[MajorQuery, ...],
     *, criteria: tuple[str, ...], top_k: int, filters: RetrievalFilters | None,
     config: RunnableConfig | None,
     diagnostics: QuestionDiagnostics | None = None,
     answer_language: str | None = None,
-    diverse_answers: bool = False, original_question: str = "", code_cohorts: tuple[str, ...] = (),
+    diverse_answers: bool = False, original_question: str = "",
 ) -> tuple[str, list[Document], Resolution]:
     # Reserve each subject's share before searching. Finish all reads before
     # generation so progress stages stay ordered and the same Session is used serially.
@@ -428,11 +450,7 @@ def answer_by_major(
         entry = catalog.majors.get(major_key(part.major))
         budget = quota + int(index < extra)
         candidate_limit = max(MIN_CANDIDATES_PER_SEARCH, budget)
-        cohort = code_cohorts[index] if code_cohorts else None
-        headers = entry.headers_for(cohort) if entry else ()
         name = entry.name if entry else part.major
-        if cohort:
-            name = f"{major_display_name(name, answer_language)} {cohort.upper()}"
         ranked = []
         observations = []
         search_question = part.search_question or part.question
@@ -454,19 +472,15 @@ def answer_by_major(
         for criterion, field in zip(criteria or (None,), fields):
             retriever = SQLAlchemyVectorRetriever(
                 session=session, filters=filters, top_k=candidate_limit,
-                subject_headers=headers,
+                subject_headers=tuple(entry.header_ids),
                 declared_field_pattern=field.search_pattern if field else None,
                 course=course, evidence_patterns=(*facets, *fact_patterns), related_heading=related_heading,
-            ) if headers else None
+            ) if entry else None
             query = _search_query(name, search_question, criterion)
             with observe_search(diagnostics, name, criterion, part.question, query,
                                 candidate_limit=candidate_limit, context_budget=budget) as observation:
                 hits = retriever.invoke(query, config=config) if retriever is not None else []
                 eligible = _eligible_passages(_course_passages(hits, course) if course else hits, criterion, search_question)
-                if cohort:
-                    # A nearby paragraph discussing another program is not a declaration.
-                    eligible = [hit for hit in eligible if hit.metadata.get("chunk_index") == 0
-                                and re.search(PROGRAM_CODE_FIELD, hit.page_content[:MAX_CHUNK_CHARACTERS], re.I)][:1]
                 ranked.append(eligible)
                 if observation is not None:
                     if retriever is None:
@@ -492,11 +506,7 @@ def answer_by_major(
                    for index, doc in enumerate(evidence.documents, first)}
         covered = []
         exact = None
-        if code_cohorts and sources and answer_language in (None, "vi", "en", "ja"):
-            code = re.search(PROGRAM_CODE_FIELD, sources[first], re.I)[1]
-            label = {"en": "The major code is", "ja": "専攻コードは"}.get(answer_language, "Mã ngành là")
-            exact = f"{label} {code} [{first}]."
-        elif not criteria and len(groups) == 1:
+        if not criteria and len(groups) == 1:
             if course:
                 document_ids = {index: doc.metadata["document_id"]
                                 for index, doc in enumerate(evidence.documents, first)}
