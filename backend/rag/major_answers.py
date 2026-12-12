@@ -12,10 +12,10 @@ from rag.langchain_pipeline import (
     CITATION_RETRY_PROMPT, format_documents, grounded_answer_chain, grounded_comparison_chain, no_context_message,
 )
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
-from rag.major_catalog import MajorCatalog, major_key
+from rag.major_catalog import PROGRAM_CODE_FIELD, MajorCatalog, major_display_name, major_key
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import MajorQuery
-from rag.retrieval import curriculum_course
+from rag.retrieval import RetrievedChunk, curriculum_course
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions
 from rag.source_metadata import RetrievalFilters
 
@@ -34,11 +34,10 @@ _CURRICULUM_FACETS = (
 )
 
 _PROGRAM_FACTS = (
-    (r"\b(?:mã (?:số )?ngành|(?:major|program(?:me)?) code)\b",
-     r"(?:^|[\r\n])[ \t]*(?:mã[ \t]+(?:số[ \t]+)?ngành|(?:major|program)[ \t]+code)"
-     r"[ \t]*[:：]?[ \t\r\n]*([0-9]{7})(?=$|[^\w-])"),
+    (r"\b(?:mã (?:số )?ngành|(?:major|program(?:me)?) codes?)\b", PROGRAM_CODE_FIELD),
     (r"\b(?:thời (?:gian|lượng) đào tạo|(?:training|program(?:me)?) duration)\b",
-     r"(?:^|[\r\n])[ \t]*(?:thời[ \t]+(?:gian|lượng)[ \t]+đào[ \t\r\n]+tạo"
+     r"(?:^|[\r\n])[ \t]*(?:thời[ \t]+(?:gian|lượng)[ \t]+đào[ \t\r\n]+tạo|thời[ \t]+gian[ \t]*[\r\n]+"
+     r"(?=[0-9]+[ \t]+năm[ \t]+\([0-9]+[ \t]+học[ \t]+kỳ)"
      r"|(?:training|program)[ \t]+duration)[ \t]*[:：]?[ \t\r\n]*"
      r"([0-9]+(?:[,.][0-9]+)?)[ \t]+(?:năm|years?)(?=$|[^\w-])"),
 )
@@ -405,6 +404,28 @@ def _select_evidence(
         for hits, refs in zip(candidates, allowed)
     ]
     return _Evidence(list(selected.values()), allowed, missing)
+
+
+def answer_cohort_codes(
+    catalog: MajorCatalog, pairs: list[tuple[str, str]], language: str | None,
+) -> tuple[str, list[RetrievedChunk], Resolution]:
+    # As with inventory, these are exact fields on the active, filtered covers.
+    # A vector cutoff could hide a conflicting code in a lower-ranked copy.
+    sections, sources, outcomes = [], [], []
+    for name, cohort in pairs:
+        entry = catalog.majors.get(major_key(name))
+        codes = entry.cohort_codes.get(cohort, {}) if entry else {}
+        if len(codes) == 1:
+            code, source = next(iter(codes.items()))
+            sources.append(source)
+            label = {"en": "The major code is", "ja": "専攻コードは"}.get(language, "Mã ngành là")
+            text = f"{label} {code} [{len(sources)}]."
+            outcomes.append(Resolution(Outcome.ANSWERED))
+        else:
+            text = no_context_message(language) if language in ("en", "ja") else _MISSING
+            outcomes.append(Resolution(Outcome.INSUFFICIENT, ("missing_evidence",)))
+        sections.append(f"**{major_display_name(name, language)} {cohort.upper()}**\n\n{text}")
+    return "\n\n".join(sections), sources, combine_resolutions(outcomes)
 
 
 def answer_by_major(

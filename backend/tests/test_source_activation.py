@@ -142,6 +142,63 @@ class SourceActivationTests(unittest.TestCase):
         del app.dependency_overrides[get_authenticated_user]
         self.assertEqual(self.status(source_id, True).status_code, 401)
 
+    def test_openrouter_resume_is_explicit_atomic_and_preserves_existing_citations(self):
+        from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE
+        source_id = self.seed()
+        self.status(source_id, False)
+        self.embed.reset_mock()
+        with self.sessions() as session:
+            original = session.get(Document, source_id).chunks[0]
+            identity = original.id, original.content, original.source_file_version_id
+        url = f"/admin/knowledge-sources/{source_id}"
+        payload = {"is_active": True, "reindex_openrouter": True}
+        with patch.object(settings, "rag_embedding_provider", "openrouter", create=True):
+            self.assertTrue(self.client.get(url).json()["openrouter_reindex_required"])
+            self.assertEqual(self.status(source_id, True).status_code, 409)
+            self.embed.assert_not_called()
+            self.embed.side_effect = RuntimeError("private failure")
+            response = self.client.patch(url + "/status", json=payload)
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn("private failure", response.text)
+            with self.sessions() as session:
+                source = session.get(Document, source_id)
+                self.assertFalse(source.is_active)
+                self.assertEqual(source.embedding_profile, BASELINE_EMBEDDING_PROFILE)
+            self.embed.side_effect = lambda texts: [[0.0, 1.0] + [0.0]*766 for _ in texts]
+            response = self.client.patch(url + "/status", json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()["is_active"])
+            with self.sessions() as session:
+                source = session.get(Document, source_id)
+                self.assertEqual(source.embedding_profile, OPENROUTER_EMBEDDING_PROFILE)
+                chunk = source.chunks[0]
+                self.assertEqual((chunk.id, chunk.content, chunk.source_file_version_id), identity)
+                self.assertEqual(chunk.embedding[1], 1)
+            self.embed.reset_mock()
+            self.status(source_id, False)
+            self.assertEqual(self.status(source_id, True).status_code, 200)
+            self.embed.assert_not_called()
+
+    def test_openrouter_resume_rejects_changed_content_during_embedding(self):
+        source_id = self.seed()
+        self.status(source_id, False)
+
+        def concurrent_edit(texts):
+            with self.sessions.begin() as session:
+                session.get(Document, source_id).chunks[0].content = "different text"
+            return [[0.0, 1.0] + [0.0] * 766 for _ in texts]
+
+        self.embed.side_effect = concurrent_edit
+        with patch.object(settings, "rag_embedding_provider", "openrouter", create=True):
+            response = self.client.patch(f"/admin/knowledge-sources/{source_id}/status",
+                                         json={"is_active": True, "reindex_openrouter": True})
+        self.assertEqual(response.status_code, 409)
+        with self.sessions() as session:
+            source = session.get(Document, source_id)
+            self.assertFalse(source.is_active)
+            self.assertEqual(source.chunks[0].content, "different text")
+            self.assertEqual(source.chunks[0].embedding[0], 1)
+
     def test_state_filter_counts_pages_and_detail_without_hiding_disabled_sources(self):
         enabled = self.seed()
         disabled = self.seed("url")

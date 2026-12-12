@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from rag.index_provenance import needs_openrouter_reindex
 from rag.models import Chunk, Document
 from rag.source_metadata import normalize_filter
 
@@ -29,6 +30,7 @@ class KnowledgeSourceRecord:
     updated_at: datetime
     chunk_count: int
     is_active: bool = True
+    openrouter_reindex_required: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +57,7 @@ def _knowledge_source_statement():
         Document.source_type,
         Document.source_url,
         Document.is_active,
+        Document.embedding_profile,
         Document.category,
         Document.audience,
         Document.content_hash,
@@ -86,6 +89,7 @@ def _map_knowledge_source(row: Mapping[str, Any]) -> KnowledgeSourceRecord:
         updated_at=row["updated_at"],
         chunk_count=int(row["chunk_count"]),
         is_active=row["is_active"],
+        openrouter_reindex_required=not row["is_active"] and needs_openrouter_reindex(row.get("embedding_profile")),
     )
 
 

@@ -426,6 +426,20 @@ test('API mock: pause files and URLs, replace paused files, and hide retired act
   await expect(page.getByRole('heading', { name: urlSource.filename, exact: true })).toHaveCount(0)
 })
 
+test('API mock: notify before reopening a source requiring OpenRouter embedding', async ({ page }) => {
+  const mock = await fixture(page, { tabSamples: true })
+  await page.goto('/admin/sources')
+  await page.getByRole('tab', { name: 'Tạm ngưng', exact: true }).click()
+  const panel = page.getByRole('tabpanel')
+  const checkbox = panel.getByRole('checkbox', { name: 'Chọn Thông tin tuyển sinh 2025' })
+  await checkbox.check()
+  await expect(panel.getByText(/gửi văn bản của 1 tài liệu đã chọn tới OpenRouter/)).toBeVisible()
+  expect(mock.requests.some(request => request.url().endsWith('/status'))).toBe(false)
+  await panel.getByRole('button', { name: 'Mở lại', exact: true }).click()
+  await expect(page.getByText('Đã mở lại 1 tài liệu.', { exact: true })).toBeVisible()
+  await expect(checkbox).toHaveCount(0)
+})
+
 test('API mock: reopen selected paused sources with one click and retry only failures', async ({ page }) => {
   const mock = await fixture(page)
   await page.goto('/admin/sources')

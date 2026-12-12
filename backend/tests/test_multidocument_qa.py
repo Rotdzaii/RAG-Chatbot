@@ -237,6 +237,80 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertEqual(subject_name("Tổng quan\nDesign (Thiết kế) là ngành học về tạo hình."), "Design")
         self.assertEqual(subject_name("Trường: Đại học Văn Lang\nNgành: Âm nhạc\nPhạm vi: K32"), "Âm nhạc")
 
+    def seed_compiled_programs(self):
+        business = self.seed("Bản biên soạn\n1\nTRƯỜNG ĐẠI HỌC VĂN LANG • DỮ LIỆU KIỂM THỬ\n"
+                             "Chương trình đào tạo\nQuản trị kinh doanh – K26 (nhãn bộ dữ liệu)\n"
+                             "1. Thông tin chung\nMã ngành: 7340101. Đại học chính quy.", tilt=5)
+        software = self.seed("Kỹ thuật phần mềm K26  |  Bản tổng hợp\n1\nTRƯỜNG ĐẠI HỌC VĂN LANG / KHÓA 26\n"
+                             "Chương trình đào tạo\nngành Kỹ thuật phần mềm\n1. Thông tin chung\n"
+                             "Mã ngành\n7480103\nThời gian\n4 năm (8 học kỳ chính)", tilt=5)
+        return [str(business), str(software)]
+
+    def test_compiled_covers_scope_major_codes_by_cohort_and_preserve_citations(self):
+        ids = self.seed_compiled_programs()
+        self.seed("Ngành: Quản trị kinh doanh\nKhóa: K25\nMã ngành: 7999999")
+        self.seed("Ngành: Kỹ thuật phần mềm\nKhóa: K26\nMã ngành: 7888888", active=False)
+        self.seed("Ngành: Quản trị kinh doanh\nKhóa: K26\nMã ngành: 7777777", audience="GV")
+        self.plan(["Kỹ thuật phần mềm K26", "Quản trị kinh doanh K26"], topic="Mã ngành")
+        question = "Mã ngành đào tạo của ngành Quản trị kinh doanh K26 và ngành Kỹ thuật phần mềm K26 lần lượt là gì?"
+        provider = patch("rag.retrieval.embed_query", side_effect=TimeoutError)
+        embedding = provider.start()
+        self.addCleanup(provider.stop)
+        for channel in ("direct", "stream"):
+            payload = {"question": question, "filters": {"audience": "SV"}}
+            if channel == "direct":
+                result = self.ask(**payload)
+            else:
+                payload["request_id"] = str(uuid4())
+                response = self.db.client.post("/questions/stream", json=payload)
+                frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+                result = frames[-1]["response"]
+            self.assertRegex(result["answer"], r"Quản trị kinh doanh K26\*\*\s+Mã ngành là 7340101 \[1\]")
+            self.assertIn("7480103 [2]", result["answer"])
+            self.assertEqual([s["document_id"] for s in result["sources"]], ids)
+            self.assertEqual([s["page_start"] for s in result["sources"]], [1, 1])
+        embedding.assert_not_called()
+        self.db.model.assert_not_called()
+
+    def test_code_lookup_missing_or_conflicting_cohort_never_borrows_another_code(self):
+        ids = self.seed_compiled_programs()
+        self.plan([], topic="Mã ngành")
+        other = "Mã ngành của Kỹ thuật phần mềm K26 và Quản trị kinh doanh K28 là gì?"
+        result = self.ask(other)
+        self.assertIn("7480103 [1]", result["answer"])
+        self.assertNotIn("7340101", result["answer"])
+        self.assertIn("Chưa đủ thông tin", result["answer"])
+        self.assertEqual([s["document_id"] for s in result["sources"]], ids[1:])
+        self.seed("Ngành: Quản trị kinh doanh\nKhóa: K26\nMã ngành: 7999999", tilt=0)
+        result = self.ask("Mã ngành Quản trị kinh doanh K26 là gì?")
+        self.assertEqual(result["sources"], [])
+        self.assertNotRegex(result["answer"], "7340101|7999999")
+
+    def test_english_major_codes_keep_the_requested_order_after_a_clarification_plan(self):
+        ids = self.seed_compiled_programs()
+        self.structured.invoke.return_value = {"action": "clarify", "clarification": "Which cohort?"}
+        result = self.ask("What are the major codes for Software Engineering K26 and Business Administration K26?")
+        self.assertIn("Software Engineering K26", result["answer"])
+        self.assertIn("The major code is 7480103 [1]", result["answer"])
+        self.assertIn("Business Administration K26", result["answer"])
+        self.assertIn("The major code is 7340101 [2]", result["answer"])
+        self.assertEqual([s["document_id"] for s in result["sources"]], ids[::-1])
+
+    def test_compiled_program_in_english_uses_the_duration_in_the_program_table(self):
+        ids = self.seed_compiled_programs()
+        self.plan(["Software Engineering"], topic="Major code and training duration")
+        result = self.ask("What is the major code and training duration for Software Engineering at Van Lang University?")
+        self.assertIn("7480103 [1]", result["answer"])
+        self.assertIn("4 years [1]", result["answer"])
+        self.assertEqual([s["document_id"] for s in result["sources"]], ids[1:])
+        self.db.model.assert_not_called()
+
+    def test_compiled_cover_requires_delimited_subject_and_school(self):
+        for header in ("Chương trình đào tạo\nngành Kiến trúc",
+                       "Trường Đại học Văn Lang\nChương trình đào tạo\nThông tin chung",
+                       "Trường Đại học Văn Lang / KHÓA 26\nChương trình đào tạo\nngành Kiến trúc\nNgành: Luật"):
+            self.assertIsNone(subject_name(header))
+
     def test_inventory_normalizes_spelling_but_preserves_question_qualifiers(self):
         self.seed("Ngành: Tài chính – Ngân hàng")
         self.seed("Ngành: TÀI CHÍNH-NGÂN HÀNG")

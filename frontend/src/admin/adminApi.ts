@@ -3,6 +3,7 @@ import { ApiNetworkError, ApiRequestError, authorizedRequest } from '../api'
 export type KnowledgeSource = {
   id: string
   is_active: boolean
+  openrouter_reindex_required?: boolean
   filename: string
   mime_type: string
   source_type: 'file' | 'url'
@@ -164,8 +165,8 @@ export function adminError(error: unknown): string {
   return 'Thao tác chưa hoàn tất. Hãy thử lại sau.'
 }
 
-export async function setSourceStatus(token: string, id: string, active: boolean) {
+export async function setSourceStatus(token: string, id: string, active: boolean, reindex = false) {
   return (await authorizedRequest(`/admin/knowledge-sources/${encodeURIComponent(id)}/status`, token, {
-    method: 'PATCH', body: JSON.stringify({ is_active: active }),
+    method: 'PATCH', body: JSON.stringify({ is_active: active, reindex_openrouter: active && reindex ? true : undefined }),
   })).json()
 }

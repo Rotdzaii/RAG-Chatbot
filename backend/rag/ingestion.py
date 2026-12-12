@@ -87,13 +87,18 @@ def _prepare_chunks(
         chunks = chunk_text_with_offsets(extracted.text)
     if is_url and len(chunks) > MAX_URL_CHUNKS:
         raise ValueError("URL source exceeds 50 chunks")
+    embeddings = embed_chunk_texts([chunk.content for chunk in chunks])
+    return chunks, extracted.page_spans, embeddings
+
+
+def embed_chunk_texts(texts: list[str]) -> list[list[float]]:
     try:
-        embeddings = embed_documents([chunk.content for chunk in chunks])
-        if len(embeddings) != len(chunks):
+        embeddings = embed_documents(texts)
+        if len(embeddings) != len(texts):
             raise ValueError("Chunk and embedding counts must match")
     except (*MODEL_CALL_ERRORS, APIError, GoogleGenerativeAIError, RuntimeError, ValueError) as error:
         raise SourceEmbeddingError("Could not create the document embeddings") from error
-    return chunks, extracted.page_spans, embeddings
+    return embeddings
 
 
 def create_source_file_version(

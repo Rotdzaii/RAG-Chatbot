@@ -12,7 +12,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from rag.index_provenance import current_chunking_profile, current_embedding_profile
-from rag.ingestion import _build_chunk, _prepare_chunks, create_source_file_version
+from rag.ingestion import _build_chunk, _prepare_chunks, create_source_file_version, embed_chunk_texts
 from rag.models import Chunk, Document, SourceFileVersion
 from rag.source_files import check_source_file_write, cleanup_version, store_source_file
 
@@ -48,6 +48,31 @@ def _is_current(document: Document, *, digest: str, mime_type: str, profile: str
         and document.embedding_profile == profile
         and document.chunking_profile == current_chunking_profile(document.mime_type)
     )
+
+
+def reindex_paused_source(session: Session, source: Document) -> Document:
+    """Re-embed stored text without changing chunk IDs, pages or source versions."""
+    source_id = source.id
+    before = (source.updated_at, source.content_hash, source.embedding_profile)
+    rows = select(Chunk.id, Chunk.content).where(Chunk.document_id == source_id).order_by(Chunk.chunk_index)
+    snapshot = session.execute(rows).all()
+    if not snapshot:
+        raise SourceChanged()
+    session.rollback()  # release the source lock during provider calls
+    vectors = []
+    for start in range(0, len(snapshot), 32):
+        vectors.extend(embed_chunk_texts([row.content for row in snapshot[start:start + 32]]))
+
+    current = session.scalar(select(Document).where(Document.id == source_id).with_for_update())
+    if (current is None or current.is_active
+            or (current.updated_at, current.content_hash, current.embedding_profile) != before
+            or session.execute(rows.with_for_update()).all() != snapshot):
+        raise SourceChanged()
+    session.execute(update(Chunk), [
+        {"id": row.id, "embedding": vector} for row, vector in zip(snapshot, vectors, strict=True)
+    ])
+    current.embedding_profile = current_embedding_profile()
+    return current
 
 
 def replace_source(

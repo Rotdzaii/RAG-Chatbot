@@ -36,6 +36,19 @@ class RegressionGateTests(unittest.TestCase):
         uncited = grade(case, result, "en", {"one": "software"}, lambda _: "en")
         self.assertIn("wrong_or_missing_citation", uncited["failure_reasons"])
 
+    def test_cohort_codes_must_cite_each_correct_cover_in_order(self):
+        case = self.cases["k26-major-codes"]
+        result = self.software_response()
+        result.answer = "Quản trị kinh doanh K26 mã ngành là 7340101 [1]. Kỹ thuật phần mềm K26 mã ngành là 7480103 [2]."
+        result.sources[0].content = "Khóa 26 ngành Kỹ thuật phần mềm Mã ngành 7480103"
+        result.sources.insert(0, SimpleNamespace(document_id="two", page_start=1, page_end=1,
+                                                content="Quản trị kinh doanh – K26 Mã ngành: 7340101"))
+        mapping = {"one": "software", "two": "business"}
+        result.cited_source_indices = (1, 2)
+        self.assertFalse(grade(case, result, "vi", mapping, lambda _: "vi")["failure_reasons"])
+        result.cited_source_indices = (2, 1)
+        self.assertIn("citation:software-code", grade(case, result, "vi", mapping, lambda _: "vi")["failure_reasons"])
+
     def test_genuinely_missing_course_cannot_pass_if_model_guesses(self):
         case = self.cases["genuinely-missing-course"]
         result = SimpleNamespace(

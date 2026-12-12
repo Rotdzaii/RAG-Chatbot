@@ -42,10 +42,13 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
         failures.append("language_answer")
     if outcome not in case["outcomes"]:
         failures.append("outcome")
+    required_sources = {criterion.get("source", case.get("source")) for criterion in case["criteria"]}
     if case.get("uncited"):
         if cited:
             failures.append("unexpected_citation")
-    elif not cited or any(sources_by_id.get(str(source.document_id)) != case["source"] for source in cited):
+    elif not cited or None in required_sources or {
+        sources_by_id.get(str(source.document_id)) for source in cited
+    } != required_sources:
         failures.append("wrong_or_missing_citation")
 
     for criterion in case["criteria"]:
@@ -53,12 +56,13 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
         if not matches(criterion["answer"], prose):
             failures.append(f"answer:{label}")
         if "pages" in criterion and not any(
-            sources_by_id.get(str(source.document_id)) == case["source"]
+            sources_by_id.get(str(source.document_id)) == criterion.get("source", case.get("source"))
+            and ("citation" not in criterion or position == criterion["citation"])
             and source.page_start is not None
             and any(source.page_start <= page <= (source.page_end or source.page_start)
                     for page in criterion["pages"])
             and matches(criterion["evidence"], normal(source.content))
-            for source in cited
+            for position, source in enumerate(cited, 1)
         ):
             failures.append(f"citation:{label}")
 
@@ -132,7 +136,8 @@ def evaluate(rubric, report):
                 graded = {"id": case["id"], "failure_reasons": [type(exc).__name__]}
             report["cases"].append(graded)
             print(f"{case['id']}: {', '.join(graded['failure_reasons']) or 'passed'}", flush=True)
-    report["sse_cases"] = evaluate_sse(rubric["cases"][:3], source_by_id, detect_language)
+    report["sse_cases"] = evaluate_sse([case for case in rubric["cases"] if case.get("sse")],
+                                       source_by_id, detect_language)
     return all(not case["failure_reasons"] for case in (*report["cases"], *report["sse_cases"]))
 
 
@@ -259,7 +264,7 @@ def main() -> int:
         try:
             if commits != pr_commits(args.publish_pr):
                 raise ValueError("PR candidate changed during the run")
-            total = len(rubric["cases"]) + 3
+            total = sum(1 + bool(case.get("sse")) for case in rubric["cases"])
             attempted = len(report["cases"]) + len(report.get("sse_cases", ()))
             publish(args.publish_pr, commits, succeeded, attempted, total)
         except (ValueError, subprocess.CalledProcessError):

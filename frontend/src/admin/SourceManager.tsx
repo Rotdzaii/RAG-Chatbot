@@ -49,6 +49,7 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
   const source = dialog && 'source' in dialog ? dialog.source : undefined
   const items = page.data?.items ?? []
   const selectedItems = items.filter(item => selected.has(item.id))
+  const reindexCount = selectedItems.filter(item => item.openrouter_reindex_required).length
   const allSelected = items.length > 0 && selectedItems.length === items.length
 
   useEffect(() => {
@@ -80,7 +81,7 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
     const failures: StatusFailure[] = []
     setStatusFailures([])
     void mutation.run(async () => {
-      const results = await Promise.allSettled(sources.map(item => setSourceStatus(token, item.id, nextActive)))
+      const results = await Promise.allSettled(sources.map(item => setSourceStatus(token, item.id, nextActive, item.openrouter_reindex_required)))
       results.forEach((result, index) => {
         if (result.status === 'rejected') failures.push({ source: sources[index], reason: result.reason })
       })
@@ -182,6 +183,10 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
           Loại tài liệu: {sourceType === 'file' ? 'PDF / TXT' : 'URL'} <span aria-hidden="true">×</span>
         </button>
       </div>}
+      {!active && reindexCount > 0 && <p className="admin-info-strip" role="status">
+        Khi bấm Mở lại, hệ thống sẽ gửi văn bản của {reindexCount} tài liệu đã chọn tới OpenRouter để tạo lại chỉ mục.
+        Tài liệu chỉ được bật khi tạo chỉ mục thành công.
+      </p>}
       <div className="admin-source-columns">
         <input id="admin-source-select-all" className="admin-source-checkbox" type="checkbox" aria-label="Chọn tất cả tài liệu trên trang này"
           checked={allSelected} disabled={mutation.pending || !items.length}

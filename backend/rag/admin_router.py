@@ -12,7 +12,8 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from auth import require_admin
 from database import SessionLocal
-from rag.ingestion import ingest_document, ingestion_error_detail
+from rag.index_provenance import needs_openrouter_reindex
+from rag.ingestion import SourceEmbeddingError, ingest_document, ingestion_error_detail
 from rag.ocr import OCRFailed, OCRUnavailable
 from rag.knowledge_sources import get_knowledge_source, list_knowledge_sources
 from rag.models import Document, SourceFileVersion
@@ -23,6 +24,7 @@ from rag.source_lifecycle import (
     SourceNotFound,
     SourceTypeMismatch,
     delete_source,
+    reindex_paused_source,
     replace_source,
 )
 from rag.url_sources import (
@@ -61,6 +63,7 @@ class KnowledgeSourceItem(BaseModel):
     updated_at: datetime
     chunk_count: int
     is_active: bool
+    openrouter_reindex_required: bool = False
 
 
 class KnowledgeSourceResponse(BaseModel):
@@ -293,6 +296,7 @@ def get_knowledge_source_detail(source_id: UUID) -> KnowledgeSourceItem:
 class SourceStatusPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     is_active: StrictBool
+    reindex_openrouter: StrictBool = False
 
 
 class SourceStatusResponse(BaseModel):
@@ -309,11 +313,21 @@ def patch_source_status(source_id: UUID, request: SourceStatusPatch) -> SourceSt
         if source is None:
             raise HTTPException(status_code=404, detail="Knowledge source not found")
         if source.is_active != request.is_active:
+            if request.is_active and needs_openrouter_reindex(source.embedding_profile):
+                if not request.reindex_openrouter:
+                    raise HTTPException(status_code=409, detail="OpenRouter reindex required")
+                source = reindex_paused_source(session, source)
             source.is_active = request.is_active
             source.updated_at = datetime.now(timezone.utc)
         response = SourceStatusResponse(id=source.id, is_active=source.is_active, updated_at=source.updated_at)
         session.commit()
         return response
+    except SourceChanged as error:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Source changed or has no indexed text") from error
+    except SourceEmbeddingError as error:
+        session.rollback()
+        raise HTTPException(status_code=503, detail=ingestion_error_detail(error)) from error
     except SQLAlchemyError as error:
         session.rollback()
         raise HTTPException(status_code=503, detail="Source status update is unavailable") from error

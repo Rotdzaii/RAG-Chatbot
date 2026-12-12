@@ -63,16 +63,18 @@ try {
 
 ## Cổng hồi quy trước khi cập nhật develop
 
-Bộ ca `evals/smoke/rag-regression.json` chứa ba câu báo lỗi, hai chiều yêu cầu đổi ngôn ngữ,
-một ca hỏi theo mã học phần và một ca thiếu dữ kiện thật. Cổng kiểm tra ngôn ngữ câu
+Bộ ca `evals/smoke/rag-regression.json` chứa bốn câu báo lỗi, hai chiều yêu cầu đổi ngôn ngữ,
+một ca hỏi theo mã học phần và một ca thiếu dữ kiện thật. Câu mã ngành K26 phải trả
+đúng thứ tự Quản trị kinh doanh và Kỹ thuật phần mềm, mỗi mã dẫn đến trang 1
+của đúng PDF. Cổng kiểm tra ngôn ngữ câu
 trả lời, dữ kiện và trích dẫn PDF theo hash, trang, nội dung. Với ca phân tích nghề
 nghiệp, cổng cũng kiểm tra trích đoạn gốc và giới hạn về số dòng.
 
-Chuẩn bị hai bản PDF khớp SHA-256 trong bộ ca. Nạp chúng vào một PostgreSQL/pgvector
+Chuẩn bị ba PDF khớp SHA-256 trong bộ ca gồm hai ngành K26 và Thiết kế công nghiệp K27. Nạp chúng vào một PostgreSQL/pgvector
 staging đã chạy migration, dùng cùng profile embedding với runner. Dùng runtime
 `staging` đã cấu hình riêng, hoặc database loopback tên `rag_regression_staging`
 với runtime local cho lần chạy staging trên máy. Cổng truy vấn corpus trong giao dịch chỉ đọc và dừng nếu thiếu bản tài liệu đang bật
-hoặc profile không khớp. Sau đó, cổng chạy ba câu gốc qua API SSE, dùng một tài khoản
+hoặc profile không khớp. Sau đó, cổng chạy lại bốn câu có `sse: true` qua API SSE, dùng một tài khoản
 thử được tạo trong tiến trình và dọn các lượt thử khỏi staging sau khi chạy.
 
 Từ `backend` của checkout PR đã commit, chạy sau khi biến môi trường staging và
