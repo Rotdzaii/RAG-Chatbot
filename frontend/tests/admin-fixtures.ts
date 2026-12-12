@@ -5,7 +5,7 @@ import type { AdminStatistics } from '../src/admin/adminApi'
 const user = { id: '11111111-1111-4111-8111-111111111111', email: 'admin@example.test', aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '2026-10-01T00:00:00Z' }
 const token = `${Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: user.id, exp: 4102444800 })).toString('base64url')}.fixture`
 const session = { access_token: token, refresh_token: 'fixture-refresh', token_type: 'bearer', expires_at: 4102444800, expires_in: 3600, user }
-const file = { is_active: true, id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', filename: 'Chương trình Marketing.pdf', mime_type: 'application/pdf', source_type: 'file', source_url: null, category: 'Hướng dẫn học vụ' as string | null, audience: 'Sinh viên' as string | null, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-30T08:30:00Z', last_checked_at: null, chunk_count: 17 }
+const file = { openrouter_reindex_required: false, is_active: true, id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', filename: 'Chương trình Marketing.pdf', mime_type: 'application/pdf', source_type: 'file', source_url: null, category: 'Hướng dẫn học vụ' as string | null, audience: 'Sinh viên' as string | null, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-30T08:30:00Z', last_checked_at: null, chunk_count: 17 }
 const urlSource = { ...file, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', filename: 'Tài chính – Ngân hàng', source_type: 'url', source_url: 'https://www.vlu.edu.vn/academics/majors/tai-chinh-ngan-hang', mime_type: 'text/html', chunk_count: 26, last_checked_at: '2026-11-01T00:00:00Z' }
 const longFilename = `Chương trình đào tạo_${'kế-hoạch-học-tập_'.repeat(12)}2026.pdf`
 const unmeasured = { count: null, ratio: null }
@@ -25,7 +25,7 @@ async function fixture(page: Page, options: { auth?: boolean; denied?: number; e
   const sources = options.empty ? [] : [structuredClone(file), structuredClone(urlSource)]
   if (options.tabSamples) sources.push(
     { ...file, id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', filename: longFilename },
-    { ...urlSource, id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', filename: 'Thông tin tuyển sinh 2025', is_active: false },
+    { ...urlSource, id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', filename: 'Thông tin tuyển sinh 2025', is_active: false, openrouter_reindex_required: true },
   )
   if (options.many) for (let index = 0; index < 48; index++) sources.push({ ...structuredClone(file), id: `90000000-0000-4000-8000-${String(index).padStart(12, '0')}`, filename: `Tài liệu kiểm thử ${index}.pdf` })
   let mutationError = 0
@@ -122,8 +122,9 @@ async function fixture(page: Page, options: { auth?: boolean; denied?: number; e
     if (url.pathname.endsWith('/status')) {
       expect(request.method()).toBe('PATCH')
       const change = request.postDataJSON()
-      expect(change).toEqual({ is_active: expect.any(Boolean) })
       const source = sources.find(item => url.pathname.includes(item.id))!
+      expect(change).toEqual(source.openrouter_reindex_required && change.is_active
+        ? { is_active: true, reindex_openrouter: true } : { is_active: expect.any(Boolean) })
       const error = statusErrors.get(source.filename)
       if (error) { await route.fulfill({ status: error, json: { detail: 'private raw provider error' } }); return }
       source.is_active = change.is_active

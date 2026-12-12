@@ -39,7 +39,7 @@ _COURSE_CONTEXT = re.compile(
 )
 _PROGRAM_CONTEXT = re.compile(r"\b(?:ngành|major|degree program)\b", re.I)
 _PROGRAM_FACT_REQUEST = re.compile(
-    r"\b(?:mã (?:số )?ngành|(?:major|program) code|(?:training|program) duration|thời gian đào tạo)\b", re.I,
+    r"\b(?:mã (?:số )?ngành|(?:major|program) codes?|(?:training|program) duration|thời gian đào tạo)\b", re.I,
 )
 _QUESTION_CONNECTOR = re.compile(r"^(?:và|còn|ngoài ra|thêm nữa|and|also)\b", re.I)
 _SEPARATE_WEB_QUESTION = re.compile(
@@ -217,11 +217,12 @@ def answer_question(
         )
     )
     if query_result.action == "clarify" and targeted_local_question:
-        names = read_major_catalog(session, filters).named_in(question)
-        if len(names) == 1:
-            part = MajorQuery(major=names[0], question=question)
+        catalog = read_major_catalog(session, filters)
+        names = catalog.named_in(question)
+        if len(names) == 1 or catalog.code_requests(question):
             query_result = replace(query_result, action="search", scope="answer", standalone_query=question,
-                                   clarification=None, include_internal=True, major_queries=(part,))
+                                   clarification=None, include_internal=True,
+                                   major_queries=tuple(MajorQuery(major=name, question=question) for name in names))
     if uses_ollama_embeddings() or uses_openrouter_embeddings():
         query_result = _keep_local_course_context(query_result, question, history)
     execution = current_execution.get()
@@ -376,12 +377,19 @@ def _answer_internal(
     config = {"callbacks": [LangChainTraceHandler()]} if getattr(settings, "rag_trace_enabled", False) else None
     parts = query_result.major_queries
     catalog = None
-    if query_result.scope == "answer" and (
+    codes = []
+    if query_result.scope in ("answer", "compare") and (
         parts or (_PROGRAM_CONTEXT.search(question) and (curriculum_course(question) or curriculum_course(standalone)))
         or _PROGRAM_FACT_REQUEST.search(question)
     ):
         catalog = read_major_catalog(session, filters)
-        if not parts:
+        codes = catalog.code_requests(question)
+        if codes:
+            # Preserve the order and cohorts even if the planner merged or
+            # reordered the two subjects, or included Kxx in a major name.
+            parts = tuple(MajorQuery(major=name, question=f"Mã ngành {name} {cohort.upper()}?")
+                          for name, cohort in codes)
+        elif not parts and query_result.scope == "answer":
             names = catalog.named_in(question) or catalog.named_in(query_result.search_query or standalone)
             if len(names) == 1:
                 parts = (MajorQuery(major=names[0], question=standalone, search_question=query_result.search_query),)
@@ -397,7 +405,7 @@ def _answer_internal(
     if query_result.scope == "inventory" or parts:
         if len(parts) > top_k:
             return _clarification(query_result, f"Bạn muốn ưu tiên tối đa {top_k} ngành nào trong lượt này?")
-        if len({major_key(part.major) for part in parts}) != len(parts):
+        if len(set(codes) if codes else {major_key(part.major) for part in parts}) != len(parts):
             return _clarification(query_result, "Bạn muốn hỏi về những ngành nào?")
         notify("retrieval")
         mark_executed("internal")
@@ -422,7 +430,8 @@ def _answer_internal(
                     standalone = f"{focus.major} — {focus.question}"
             criteria = query_result.comparison_criteria or ("Thông tin theo yêu cầu",)
             answer, documents, resolution = answer_by_major(
-                session, catalog, parts, criteria=criteria if query_result.scope == "compare" else (),
+                session, catalog, parts, criteria=criteria if query_result.scope == "compare" and not codes else (),
+                code_cohorts=tuple(cohort for _, cohort in codes),
                 top_k=top_k, filters=filters, config=config,
                 diagnostics=diagnostics,
                 answer_language=query_result.answer_language,

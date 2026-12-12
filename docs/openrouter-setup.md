@@ -1,8 +1,8 @@
 # Dùng OpenRouter cho VLU
 
 Bản Windows thử dùng `openai/gpt-4.1-mini` cho xử lý câu hỏi và sinh đáp án,
-cùng `openai/text-embedding-3-small` ở 768 chiều. Backend Render có thể dùng cùng
-model chat và giữ Gemini embeddings để truy xuất chỉ mục Supabase hiện tại.
+cùng `openai/text-embedding-3-small` ở 768 chiều. Trên Render, đặt cả hai
+provider là OpenRouter khi kho Supabase đã có chỉ mục OpenRouter tương ứng.
 
 ## 1. Đăng ký, nạp credit và tạo key
 
@@ -125,19 +125,21 @@ pooler chế độ session ở cổng 5432 và có TLS từ client tới pooler.
 `RAG_RUNTIME=local` dùng PostgreSQL loopback.
 `RAG_RUNTIME=staging` dùng `RAG_STAGING_DATABASE_URL` và bucket thử riêng.
 
-Đặt các giá trị sau ở **Environment của backend Render** để giữ chỉ mục hiện tại.
+Sau khi xác minh chỉ mục OpenRouter, cấu hình **Environment của backend Render**.
+Nếu chat đã dùng OpenRouter, chỉ cần đổi `RAG_EMBEDDING_PROVIDER`. Dùng
+[Save only](https://render.com/docs/configure-environment-variables) để áp dụng ở lần deploy kế tiếp.
 
 ```dotenv
 RAG_RUNTIME=render
 RAG_CHAT_PROVIDER=openrouter
-RAG_EMBEDDING_PROVIDER=gemini
+RAG_EMBEDDING_PROVIDER=openrouter
 RAG_QUERY_MODEL=openai/gpt-4.1-mini
 RAG_GENERATION_MODEL=openai/gpt-4.1-mini
 RAG_SOURCE_FILE_STORAGE=supabase
 ```
 
-- `OPENROUTER_API_KEY` cần có trên Render. Giữ `GEMINI_API_KEY` nếu đã cấu hình,
-  hoặc thêm khóa Gemini cho embedding nếu thiếu.
+- `OPENROUTER_API_KEY` cần có trên backend. Cấu hình này chạy được khi thiếu `GEMINI_API_KEY`.
+- `OPENROUTER_MAX_COSINE_DISTANCE` mặc định là `0.56`.
 - Giữ `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
   `SUPABASE_STORAGE_SECRET_KEY` và `ADMIN_USER_ID` của project hiện tại.
   `RAG_SOURCE_FILE_BUCKET` mặc định là `rag-source-files`; giữ giá trị bucket
@@ -147,12 +149,26 @@ RAG_SOURCE_FILE_STORAGE=supabase
 - Đặt `SUPABASE_AUTH_INVITE_REDIRECT_URL` và đăng ký URL đó trong Supabase Auth
   để gửi lời mời tài khoản. [Cấu hình URL nhận lời mời](../frontend/README-admin.md)
 
-Chỉ mục Supabase tại thời điểm kiểm tra có 3 tài liệu đang hoạt động mang profile
-`gemini-embedding-001:768:l2:v1` và 1 tài liệu đang hoạt động chưa gắn profile.
-Chế độ Gemini truy xuất cả hai nhóm theo quy tắc tương thích cũ và dùng ngưỡng
-cosine distance `0.30`. Profile Windows
-`openrouter:openai/text-embedding-3-small:768:l2:v1` dùng ngưỡng mặc định
-`0.56`. Chuyển Render sang OpenRouter embeddings cần lập lại chỉ mục đã duyệt.
+Kiểm tra trước khi chuyển provider và sau khi deploy bằng truy vấn chỉ đọc sau.
+
+```sql
+SELECT d.embedding_profile, count(distinct d.id) AS documents,
+       count(c.id) AS chunks, count(c.embedding) AS vectors
+FROM documents d LEFT JOIN chunks c ON c.document_id = d.id
+WHERE d.is_active
+GROUP BY d.embedding_profile;
+```
+
+Các nguồn đang bật cần đủ vector có profile `openrouter:openai/text-embedding-3-small:768:l2:v1`.
+Gemini cũng dùng 768 chiều nhưng vector thuộc không gian khác. Khi chuyển đổi, tạo
+vector mới từ văn bản từng đoạn đã duyệt, xác minh ID và nội dung chưa thay đổi,
+rồi ghi vector cùng profile trong một giao dịch. Giữ nguyên phiên bản tệp và trang.
+Để quay về Gemini cần khôi phục đồng thời vector cũ và biến môi trường.
+
+Trong tab **Tạm ngưng**, khi chọn nguồn có chỉ mục cũ, giao diện báo số tài liệu cần gửi
+tới OpenRouter. Bấm **Mở lại** để tạo chỉ mục cho các nguồn đã chọn. Nguồn vẫn
+tạm ngưng nếu tạo chỉ mục thất bại. Nguồn đã có chỉ mục phù hợp được bật trực tiếp.
+
 [Kết nối Supabase PostgreSQL](https://supabase.com/docs/guides/database/connecting-to-postgres#ssl)
 
 #### Schema cần duyệt trước khi phát hành

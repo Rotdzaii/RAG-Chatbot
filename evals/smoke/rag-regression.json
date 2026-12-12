@@ -1,7 +1,8 @@
 {
   "sources": {
-    "software": "619eac4a9efc99ace74002f43880049bdb27de26b2773693e028d9e53817496a",
-    "industrial": "b9e89f45c7d2c6a7adbb3a09f616c147f8fdaba68ad4384fcca2247b174143bb"
+    "software": "a81eff40ce19a42831fb6189bcda1e693f51d3debdc8ba63b4dce2cef6dfad03",
+    "industrial": "b9e89f45c7d2c6a7adbb3a09f616c147f8fdaba68ad4384fcca2247b174143bb",
+    "business": "d892525d0e0f44c37d963bbaac4ac188fe518700a8c78f105758874ba58212ea"
   },
   "cases": [
     {
@@ -29,7 +30,8 @@
           ],
           "evidence": "\\b4\\s*năm\\b"
         }
-      ]
+      ],
+      "sse": true
     },
     {
       "id": "image-2-course",
@@ -65,7 +67,8 @@
           "evidence": "(?=.*71DGAP30022)(?=.*SolidWorks)(?=.*lắp ráp)(?=.*động học)"
         }
       ],
-      "forbid": "\\b(?:Photoshop|thủy tinh|render sản phẩm)\\b"
+      "forbid": "\\b(?:Photoshop|thủy tinh|render sản phẩm)\\b",
+      "sse": true
     },
     {
       "id": "image-2-career",
@@ -109,7 +112,8 @@
         }
       ],
       "require_quote": true,
-      "forbid": "\\b(?:dòng|lines?)\\s*(?:số\\s*)?[:#]?\\s*\\d+"
+      "forbid": "\\b(?:dòng|lines?)\\s*(?:số\\s*)?[:#]?\\s*\\d+",
+      "sse": true
     },
     {
       "id": "explicit-vietnamese",
@@ -208,6 +212,38 @@
       ],
       "forbid": "học k[ỳì]\\s*(?:thứ\\s*)?(?:[0-9]+|i{1,3}\\b|iv\\b|v\\b)",
       "uncited": true
+    },
+    {
+      "id": "k26-major-codes",
+      "language": "vi",
+      "sse": true,
+      "outcomes": [
+        "answered"
+      ],
+      "question": "Mã ngành đào tạo của ngành Quản trị kinh doanh K26 và ngành Kỹ thuật phần mềm K26 lần lượt là gì?",
+      "criteria": [
+        {
+          "id": "business-code",
+          "source": "business",
+          "citation": 1,
+          "answer": "Quản trị kinh doanh K26.{0,30}\\b7340101\\s*\\[1\\]",
+          "pages": [
+            1
+          ],
+          "evidence": "Quản trị kinh doanh\\s*[-–—]\\s*K26.*Mã ngành:\\s*7340101\\b"
+        },
+        {
+          "id": "software-code",
+          "source": "software",
+          "citation": 2,
+          "answer": "Kỹ thuật phần mềm K26.{0,30}\\b7480103\\s*\\[2\\]",
+          "pages": [
+            1
+          ],
+          "evidence": "Khóa 26.*ngành Kỹ thuật phần mềm.*Mã ngành\\s*7480103\\b"
+        }
+      ],
+      "forbid": "chưa đủ thông tin"
     }
   ]
 }

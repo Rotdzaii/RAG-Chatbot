@@ -12,7 +12,7 @@ from rag.langchain_pipeline import (
     CITATION_RETRY_PROMPT, format_documents, grounded_answer_chain, grounded_comparison_chain, no_context_message,
 )
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
-from rag.major_catalog import MajorCatalog, major_key
+from rag.major_catalog import PROGRAM_CODE_FIELD, MajorCatalog, major_display_name, major_key
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import MajorQuery
 from rag.retrieval import curriculum_course
@@ -34,11 +34,10 @@ _CURRICULUM_FACETS = (
 )
 
 _PROGRAM_FACTS = (
-    (r"\b(?:mã (?:số )?ngành|(?:major|program(?:me)?) code)\b",
-     r"(?:^|[\r\n])[ \t]*(?:mã[ \t]+(?:số[ \t]+)?ngành|(?:major|program)[ \t]+code)"
-     r"[ \t]*[:：]?[ \t\r\n]*([0-9]{7})(?=$|[^\w-])"),
+    (r"\b(?:mã (?:số )?ngành|(?:major|program(?:me)?) codes?)\b", PROGRAM_CODE_FIELD),
     (r"\b(?:thời (?:gian|lượng) đào tạo|(?:training|program(?:me)?) duration)\b",
-     r"(?:^|[\r\n])[ \t]*(?:thời[ \t]+(?:gian|lượng)[ \t]+đào[ \t\r\n]+tạo"
+     r"(?:^|[\r\n])[ \t]*(?:thời[ \t]+(?:gian|lượng)[ \t]+đào[ \t\r\n]+tạo|thời[ \t]+gian[ \t]*[\r\n]+"
+     r"(?=[0-9]+[ \t]+năm[ \t]+\([0-9]+[ \t]+học[ \t]+kỳ)"
      r"|(?:training|program)[ \t]+duration)[ \t]*[:：]?[ \t\r\n]*"
      r"([0-9]+(?:[,.][0-9]+)?)[ \t]+(?:năm|years?)(?=$|[^\w-])"),
 )
@@ -413,7 +412,7 @@ def answer_by_major(
     config: RunnableConfig | None,
     diagnostics: QuestionDiagnostics | None = None,
     answer_language: str | None = None,
-    diverse_answers: bool = False, original_question: str = "",
+    diverse_answers: bool = False, original_question: str = "", code_cohorts: tuple[str, ...] = (),
 ) -> tuple[str, list[Document], Resolution]:
     # Reserve each subject's share before searching. Finish all reads before
     # generation so progress stages stay ordered and the same Session is used serially.
@@ -429,7 +428,11 @@ def answer_by_major(
         entry = catalog.majors.get(major_key(part.major))
         budget = quota + int(index < extra)
         candidate_limit = max(MIN_CANDIDATES_PER_SEARCH, budget)
+        cohort = code_cohorts[index] if code_cohorts else None
+        headers = entry.headers_for(cohort) if entry else ()
         name = entry.name if entry else part.major
+        if cohort:
+            name = f"{major_display_name(name, answer_language)} {cohort.upper()}"
         ranked = []
         observations = []
         search_question = part.search_question or part.question
@@ -451,15 +454,19 @@ def answer_by_major(
         for criterion, field in zip(criteria or (None,), fields):
             retriever = SQLAlchemyVectorRetriever(
                 session=session, filters=filters, top_k=candidate_limit,
-                subject_headers=tuple(entry.header_ids),
+                subject_headers=headers,
                 declared_field_pattern=field.search_pattern if field else None,
                 course=course, evidence_patterns=(*facets, *fact_patterns), related_heading=related_heading,
-            ) if entry else None
+            ) if headers else None
             query = _search_query(name, search_question, criterion)
             with observe_search(diagnostics, name, criterion, part.question, query,
                                 candidate_limit=candidate_limit, context_budget=budget) as observation:
                 hits = retriever.invoke(query, config=config) if retriever is not None else []
                 eligible = _eligible_passages(_course_passages(hits, course) if course else hits, criterion, search_question)
+                if cohort:
+                    # A nearby paragraph discussing another program is not a declaration.
+                    eligible = [hit for hit in eligible if hit.metadata.get("chunk_index") == 0
+                                and re.search(PROGRAM_CODE_FIELD, hit.page_content[:MAX_CHUNK_CHARACTERS], re.I)][:1]
                 ranked.append(eligible)
                 if observation is not None:
                     if retriever is None:
@@ -485,7 +492,11 @@ def answer_by_major(
                    for index, doc in enumerate(evidence.documents, first)}
         covered = []
         exact = None
-        if not criteria and len(groups) == 1:
+        if code_cohorts and sources and answer_language in (None, "vi", "en", "ja"):
+            code = re.search(PROGRAM_CODE_FIELD, sources[first], re.I)[1]
+            label = {"en": "The major code is", "ja": "専攻コードは"}.get(answer_language, "Mã ngành là")
+            exact = f"{label} {code} [{first}]."
+        elif not criteria and len(groups) == 1:
             if course:
                 document_ids = {index: doc.metadata["document_id"]
                                 for index, doc in enumerate(evidence.documents, first)}
