@@ -361,6 +361,208 @@ test('API mock: file conflicts show the source, state and next action without cl
   await expect(submit).toBeEnabled()
 })
 
+function uploadFile(name: string, content = name) {
+  return { name, mimeType: name.endsWith('.pdf') ? 'application/pdf' : 'text/plain', buffer: Buffer.from(content) }
+}
+
+test('multi-upload sends one file per request, skips conflicts and retries only failures', async ({ page }) => {
+  await fixture(page, { empty: true })
+  await page.goto('/admin/sources')
+  const dialog = await openAdd(page)
+  const picker = dialog.getByLabel('Chọn tài liệu', { exact: true })
+  const files = ['a.pdf', 'b.txt', 'c.pdf']
+  await picker.setInputFiles(files.map(name => uploadFile(name)))
+  const received: string[] = []
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/documents', async route => {
+    const body = route.request().postDataBuffer()!.toString()
+    const names = Array.from(body.matchAll(/filename="([^"]+)"/g), match => match[1])
+    expect(names).toHaveLength(1)
+    received.push(names[0])
+    if (names[0] === 'a.pdf') await gate
+    if (names[0] === 'b.txt' && received.length === 2) {
+      return route.fulfill({ status: 409, json: { detail: 'Duplicate file content (paused): old.txt' } })
+    }
+    await route.fallback()
+  })
+  await dialog.getByRole('button', { name: 'Thêm tài liệu', exact: true }).click()
+  await expect.poll(() => received.length).toBe(1)
+  await expect(dialog.getByRole('status')).toContainText('Đang xử lý a.pdf')
+  await expect(picker).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeVisible()
+  expect(received).toEqual(['a.pdf'])
+  release()
+  await expect(dialog.getByRole('status')).toContainText('Đã thêm 2/3')
+  await expect(dialog.getByRole('alert')).toContainText('Trùng nội dung với “old.txt”')
+  expect(received).toEqual(files)
+  await dialog.getByRole('button', { name: 'Thử lại các tệp lỗi' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(received).toEqual([...files, 'b.txt'])
+  await expect(page.getByText('Đã thêm 3 tài liệu.')).toBeVisible()
+  for (const name of files) await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+})
+
+test('multi-upload mobile selection lets admins add, remove and skip invalid files', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 680 })
+  const mock = await fixture(page, { empty: true })
+  await page.goto('/admin/sources')
+  const dialog = await openAdd(page)
+  const picker = dialog.getByLabel('Chọn tài liệu', { exact: true })
+  await picker.setInputFiles([uploadFile('a.pdf'), uploadFile('b.txt'), uploadFile('b.TXT'), uploadFile('no.txt', ''), uploadFile('bad.doc')])
+  await expect(dialog.getByText(/Đã bỏ qua tệp trùng tên/)).toBeVisible()
+  await expect(dialog.getByRole('listitem')).toHaveCount(4)
+  await dialog.getByRole('button', { name: 'Bỏ chọn b.txt', exact: true }).click()
+  await picker.setInputFiles([uploadFile('c.txt'), uploadFile('x'.repeat(120) + '.pdf')])
+  await expect(dialog.getByRole('listitem')).toHaveCount(5)
+  await expect(dialog.getByText(/Tài liệu đang trống/)).toBeVisible()
+  await expect(dialog.getByText('Chọn tài liệu PDF hoặc TXT.')).toBeVisible()
+  const submit = dialog.getByRole('button', { name: 'Thêm tài liệu', exact: true })
+  await expect(submit).toBeInViewport()
+  expect(await dialog.locator('.admin-dialog-body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await mkdir(reviewDir, { recursive: true })
+  await page.screenshot({ path: join(reviewDir, 'multi-upload-mobile.png') })
+  await submit.click()
+  await expect(dialog.getByRole('status')).toContainText('Đã thêm 3/5')
+  await expect(submit).toBeDisabled()
+  expect(mock.requests.filter(request => new URL(request.url()).pathname === '/documents')).toHaveLength(3)
+  await dialog.getByRole('button', { name: 'Đóng', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'c.txt', exact: true })).toBeVisible()
+})
+
+test('multi-upload stops after current file and resumes without repeating it', async ({ page }) => {
+  const mock = await fixture(page, { empty: true })
+  await page.goto('/admin/sources')
+  const dialog = await openAdd(page)
+  await dialog.getByLabel('Chọn tài liệu', { exact: true }).setInputFiles([uploadFile('first.txt'), uploadFile('last.txt')])
+  let release!: () => void
+  mock.hold(new Promise<void>(resolve => { release = resolve }))
+  const posts = () => mock.requests.filter(request => new URL(request.url()).pathname === '/documents')
+  await dialog.getByRole('button', { name: 'Thêm tài liệu', exact: true }).click()
+  await expect.poll(() => posts().length).toBe(1)
+  await dialog.getByRole('button', { name: 'Dừng sau tệp này' }).click()
+  release()
+  const resume = dialog.getByRole('button', { name: 'Tiếp tục' })
+  await expect(resume).toBeEnabled()
+  expect(posts()).toHaveLength(1)
+  await resume.click()
+  await expect(dialog).toHaveCount(0)
+  expect(posts()).toHaveLength(2)
+  expect(posts()[1].postDataBuffer()?.toString()).toContain('filename="last.txt"')
+})
+
+test('multi-upload pauses on embedding limits and does not resend successful files', async ({ page }) => {
+  await fixture(page, { empty: true })
+  await page.goto('/admin/sources')
+  const dialog = await openAdd(page)
+  const received: string[] = []
+  await page.route('**/documents', async route => {
+    received.push(route.request().postDataBuffer()!.toString().match(/filename="([^"]+)"/)![1])
+    if (received.length === 2) return route.fulfill({ status: 503, json: { detail: 'Embedding rate limited' } })
+    await route.fallback()
+  })
+  await dialog.getByLabel('Chọn tài liệu', { exact: true }).setInputFiles([uploadFile('1.pdf'), uploadFile('2.txt'), uploadFile('3.pdf')])
+  await dialog.getByRole('button', { name: 'Thêm tài liệu', exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('giới hạn tần suất')
+  expect(received).toEqual(['1.pdf', '2.txt'])
+  await dialog.getByRole('button', { name: 'Tiếp tục' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(received).toEqual(['1.pdf', '2.txt', '2.txt', '3.pdf'])
+})
+
+test('multi-upload checks the limit per file and never queues an oversized PDF', async ({ page }) => {
+  const mock = await fixture(page, { empty: true })
+  await page.goto('/admin/sources')
+  const dialog = await openAdd(page)
+  const picker = dialog.getByLabel('Chọn tài liệu', { exact: true })
+  await picker.setInputFiles([
+    { ...uploadFile('oversize.pdf'), buffer: Buffer.alloc(10 * 1024 * 1024 + 1) },
+    uploadFile('good.txt'),
+  ])
+  await expect(dialog.getByRole('alert')).toContainText('vượt quá 10 MiB')
+  await dialog.getByRole('button', { name: 'Thêm tài liệu', exact: true }).click()
+  await expect(dialog.getByRole('status')).toContainText('Đã thêm 1/2')
+  const requests = mock.requests.filter(request => new URL(request.url()).pathname === '/documents')
+  expect(requests).toHaveLength(1)
+  expect(requests[0].postDataBuffer()?.toString()).toContain('filename="good.txt"')
+})
+
+test('multi-upload pauses after a network failure and discards unsent files on close', async ({ page }) => {
+  await fixture(page)
+  await page.goto('/admin/sources')
+  const dialog = await openAdd(page)
+  let attempts = 0
+  await page.route('**/documents', route => { attempts++; return route.abort() })
+  await dialog.getByLabel('Chọn tài liệu', { exact: true }).setInputFiles([uploadFile('a.pdf'), uploadFile('b.txt')])
+  await dialog.getByRole('button', { name: 'Thêm tài liệu', exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Không kết nối')
+  await expect(dialog.getByRole('status')).toContainText('tạm dừng')
+  await dialog.getByRole('button', { name: 'Hủy', exact: true }).click()
+  await expect(page.getByText(/Không kết nối được máy chủ/)).toHaveCount(0)
+  await openAdd(page)
+  await expect(dialog.getByRole('listitem')).toHaveCount(0)
+  expect(attempts).toBe(1)
+})
+
+test('multi-upload caps the whole queue at ten unique files across selections', async ({ page }) => {
+  const mock = await fixture(page, { empty: true })
+  await page.goto('/admin/sources')
+  const dialog = await openAdd(page)
+  const picker = dialog.getByLabel('Chọn tài liệu', { exact: true })
+  const files = Array.from({ length: 11 }, (_, i) => uploadFile(`doc-${i}.txt`))
+  await picker.setInputFiles(files)
+  await expect(dialog.getByRole('alert')).toContainText('tối đa 10 tệp')
+  const rows = dialog.getByRole('listitem')
+  await expect(rows).toHaveCount(0)
+  await picker.setInputFiles(files.slice(0, 9))
+  await picker.setInputFiles(files.slice(9))
+  await expect(rows).toHaveCount(9)
+  await expect(dialog.getByRole('alert')).toContainText('tối đa 10 tệp')
+  await picker.setInputFiles([uploadFile('DOC-0.TXT'), files[9]])
+  await expect(rows).toHaveCount(10)
+  await expect(dialog.getByRole('alert')).toContainText('trùng tên')
+  await picker.setInputFiles(files[10])
+  await expect(dialog.getByRole('alert')).toContainText('tối đa 10 tệp')
+  await expect(rows.last()).toContainText('doc-9.txt')
+  await dialog.getByRole('button', { name: 'Bỏ chọn doc-9.txt' }).click()
+  await picker.setInputFiles(files[10])
+  await expect(rows.last()).toContainText('doc-10.txt')
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Thêm tài liệu', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  const posts = mock.requests.filter(request => new URL(request.url()).pathname === '/documents')
+  expect(posts).toHaveLength(10)
+  expect(posts.at(-1)!.postDataBuffer()?.toString()).toContain('filename="doc-10.txt"')
+})
+
+test('multi-upload accepts exactly 50 MiB, rejects another byte and frees space on removal', async ({ page }) => {
+  const mock = await fixture(page, { empty: true })
+  await page.goto('/admin/sources')
+  const dialog = await openAdd(page)
+  const picker = dialog.getByLabel('Chọn tài liệu', { exact: true })
+  // Build files in the browser to avoid transferring 50 MiB over the test protocol.
+  await picker.evaluate((input: HTMLInputElement) => {
+    const data = new DataTransfer()
+    const blob = new Blob([new Uint8Array(10 * 1024 * 1024)])
+    for (let i = 0; i < 5; i++) data.items.add(new File([blob], `file-${i}.pdf`, { type: 'application/pdf' }))
+    input.files = data.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await expect(dialog.getByText('Đã chọn 5/10 tệp · 50/50 MiB')).toBeVisible()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  const oneByte = uploadFile('extra.txt', 'a')
+  await picker.setInputFiles(oneByte)
+  await expect(dialog.getByRole('alert')).toContainText('vượt 50 MiB')
+  await expect(dialog.getByRole('listitem')).toHaveCount(5)
+  await expect(dialog.getByText('extra.txt')).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Bỏ chọn file-4.pdf' }).click()
+  await picker.setInputFiles(oneByte)
+  await expect(dialog.getByText('extra.txt')).toBeVisible()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  expect(mock.requests.filter(request => new URL(request.url()).pathname === '/documents')).toHaveLength(0)
+})
+
 function captureDiagnostics(page: Page) {
   const messages: string[] = []
   page.on('console', message => {
