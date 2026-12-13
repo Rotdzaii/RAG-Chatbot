@@ -278,6 +278,37 @@
       ]
     },
     {
+      "id": "k27-cross-page-citation-request",
+      "language": "vi",
+      "sse": true,
+      "outcomes": [
+        "answered"
+      ],
+      "question": "Ngành Thiết kế công nghiệp khóa 27 có mã ngành là bao nhiêu? Hãy trích dẫn căn cứ xác định ngành và khóa.",
+      "criteria": [
+        {
+          "id": "industrial-code",
+          "source": "industrial",
+          "citation": 1,
+          "answer": "Thiết kế công nghiệp K27.{0,34}\\b7210402\\s*\\[1\\]\\[2\\]",
+          "pages": [
+            1
+          ],
+          "evidence": "Ngành đào tạo:\\s*Thiết kế công nghiệp\\s+Mã số:\\s*7210402\\b"
+        },
+        {
+          "id": "industrial-cohort",
+          "source": "industrial",
+          "citation": 2,
+          "answer": "Thiết kế công nghiệp K27.{0,34}\\b7210402\\s*\\[1\\]\\[2\\]",
+          "pages": [
+            39
+          ],
+          "evidence": "Lưu đồ chương trình môn học ngành TKCN\\s*[-–—]\\s*K27\\b"
+        }
+      ]
+    },
+    {
       "id": "k27-cross-page-en",
       "language": "en",
       "outcomes": [

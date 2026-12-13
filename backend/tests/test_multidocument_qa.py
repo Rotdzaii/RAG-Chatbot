@@ -758,6 +758,48 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertEqual(len(result["sources"]), 1)
         self.db.model.assert_not_called()
 
+    def test_citation_request_keeps_the_selected_cohort_and_both_source_pages(self):
+        selected = self.seed_curriculum_pages(
+            "Ngành đào tạo: Thiết kế công nghiệp   Mã số: 7210402",
+            "LƯU ĐỒ CHƯƠNG TRÌNH MÔN HỌC NGÀNH TKCN - K27",
+        )
+        self.seed_curriculum_pages("Ngành đào tạo: Thiết kế công nghiệp   Mã số: 7210402", "Khóa: K28")
+        question = ("Ngành Thiết kế công nghiệp khóa 27 có mã ngành là bao nhiêu? "
+                    "Hãy trích dẫn căn cứ xác định ngành và khóa.")
+        self.resolver.side_effect = TimeoutError
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                if stream:
+                    response = self.db.client.post("/questions/stream", json={
+                        "question": question, "request_id": str(uuid4()),
+                    })
+                    self.assertEqual(response.status_code, 200)
+                    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+                    result = events[-1]["response"]
+                else:
+                    result = self.ask(question)
+                self.assertIn("Mã ngành là 7210402 [1][2]", result["answer"])
+                self.assertEqual([(s["document_id"], s["page_start"]) for s in result["sources"]],
+                                 [(selected, 1), (selected, 39)])
+        self.assertFalse(self.ask(question.replace("khóa 27", "khóa 29"))["sources"])
+        self.resolver.assert_not_called()
+
+    def test_code_presentation_requests_do_not_discard_new_facts(self):
+        from rag.major_catalog import MajorCatalog
+
+        catalog = MajorCatalog()
+        lookup = "Mã ngành Luật K31 là gì?"
+        for instruction in ("Hãy trích dẫn nguồn.", "Vui lòng nêu rõ tài liệu và số trang.",
+                            "Kèm dẫn chứng.", "Hãy trích dẫn căn cứ xác định ngành và khóa."):
+            self.assertEqual(catalog.code_requests(lookup + " " + instruction), [("luật", "k31")])
+        self.assertEqual(catalog.code_requests("What is the program code for Software Engineering K26? "
+                                               "Please cite your sources. Please answer in Vietnamese."),
+                         [("kỹ thuật phần mềm", "k26")])
+        for instruction in ("Hãy trích dẫn nguồn và cho biết học phí.", "Trích dẫn thời gian đào tạo.",
+                            "Hãy trích dẫn nguồn của ngành Luật K32.", "Còn ngành khác thì sao?",
+                            "Hãy trích dẫn nguyên văn và ghi số dòng.", "Hãy so sánh với K32."):
+            self.assertEqual(catalog.code_requests(lookup + " " + instruction), [])
+
     def test_cross_page_code_is_scoped_and_works_without_the_provider(self):
         document = self.seed_curriculum_pages(
             "1\nTrường Đại học Văn Lang\nChương trình đào tạo\nNgành đào tạo: Thiết kế công nghiệp   Mã số: 7210402",
