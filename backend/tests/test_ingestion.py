@@ -15,7 +15,7 @@ sys.modules.setdefault("config", fake_config)
 
 from rag.chunking import TextChunk
 from rag.extraction import ExtractedContent
-from rag.ingestion import MAX_URL_CHUNKS, SourceEmbeddingError, ingest_document
+from rag.ingestion import MAX_URL_CHUNKS, SourceEmbeddingError, embed_chunk_texts, ingest_document
 from rag.index_provenance import CHUNKING_PROFILE, current_embedding_profile
 
 
@@ -26,6 +26,26 @@ class IngestDocumentTests(unittest.TestCase):
         storage_patch = patch("rag.source_files.source_file_directory", return_value=Path(self.storage.name))
         storage_patch.start()
         self.addCleanup(storage_patch.stop)
+
+    def test_embedding_batches_bound_request_size_and_preserve_order(self):
+        texts = [str(i) for i in range(135)]
+        with patch("rag.ingestion.embed_documents", side_effect=lambda batch: [[int(t)] for t in batch]) as embed:
+            self.assertEqual(embed_chunk_texts(texts), [[i] for i in range(135)])
+        self.assertEqual([len(call.args[0]) for call in embed.call_args_list], [64, 64, 7])
+
+    def test_partial_embedding_batch_never_persists_a_partial_pdf(self):
+        session = MagicMock()
+        with (
+            patch("rag.extraction._read_pdf_pages", return_value=["one", "two", "three"]),
+            patch("rag.ingestion.EMBEDDING_BATCH_SIZE", 2),
+            patch("rag.ingestion.embed_documents", side_effect=[[[1.0], [2.0]], []]),
+            patch("rag.ingestion.store_source_file") as store,
+        ):
+            with self.assertRaises(SourceEmbeddingError):
+                ingest_document(session, "partial.pdf", "application/pdf", b"input")
+        store.assert_not_called()
+        session.add.assert_not_called()
+        session.commit.assert_not_called()
 
     def test_persists_document_with_ordered_chunks(self) -> None:
         session = MagicMock()
@@ -136,13 +156,10 @@ class IngestDocumentTests(unittest.TestCase):
         session = MagicMock()
         first_page = "A" * 600
         second_page = "B" * 600
-        loader_pages = [
-            SimpleNamespace(page_content=first_page),
-            SimpleNamespace(page_content=second_page),
-        ]
+        loader_pages = [first_page, second_page]
 
         with (
-            patch("rag.extraction.PyPDFLoader.load", return_value=loader_pages),
+            patch("rag.extraction._read_pdf_pages", return_value=loader_pages),
             patch(
                 "rag.ingestion.embed_documents",
                 return_value=[[0.1], [0.2]],
@@ -172,7 +189,7 @@ class IngestDocumentTests(unittest.TestCase):
 
         with (
             patch(
-                "rag.extraction.PyPDFLoader.load",
+                "rag.extraction._read_pdf_pages",
                 side_effect=ValueError("loader failed"),
             ),
             patch("rag.ingestion.embed_documents") as embed,

@@ -64,12 +64,11 @@ def current_pipeline_config() -> dict[str, object]:
                         "openrouter": OPENROUTER_EMBEDDING_MODEL}
     return {
         "extraction": {
-            "pdf_loader": "langchain_community.document_loaders.PyPDFLoader",
+            "pdf_loader": "pypdf.PdfReader",
             "pdf_mode": "page",
             "extract_images": False,
             "txt_encoding": "utf-8-sig",
             "html_parser": "HTMLParser:skip-head-script-style-nav-footer-form-v1",
-            "langchain_community_version": version("langchain-community"),
             "pypdf_version": version("pypdf"),
             "configured_from": "backend/rag/extraction.py",
         },

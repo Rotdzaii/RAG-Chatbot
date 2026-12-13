@@ -15,6 +15,7 @@ from rag.file_identity import check_file
 from rag.index_provenance import current_chunking_profile, current_embedding_profile
 from rag.ingestion import _build_chunk, _prepare_chunks, create_source_file_version, embed_chunk_texts
 from rag.models import Chunk, Document, SourceFileVersion
+from rag.pdf_memory import log_pdf_memory
 from rag.source_files import check_source_file_write, cleanup_version, store_source_file
 
 
@@ -178,6 +179,8 @@ def replace_source(
         stored_version = create_source_file_version(
             filename, mime_type, digest, len(content), document_id=source_id,
         )
+        if mime_type == "application/pdf":
+            log_pdf_memory("storage")
         store_source_file(
             stored_version.id, mime_type, content, object_key=stored_version.storage_object_key,
         )
@@ -202,13 +205,18 @@ def replace_source(
         document.embedding_profile = profile
         document.chunking_profile = current_chunking_profile(mime_type)
         document.updated_at = datetime.now(timezone.utc)
+        if mime_type == "application/pdf":
+            log_pdf_memory("commit")
         session.commit()
-        return ReplacementResult(source_id, filename, len(new_chunks), "updated")
     except Exception:
         session.rollback()
         if stored and stored_version is not None:
             cleanup_version(stored_version.id, mime_type, object_key=stored_version.storage_object_key)
         raise
+
+    if mime_type == "application/pdf":
+        log_pdf_memory("replaced")
+    return ReplacementResult(source_id, filename, len(new_chunks), "updated")
 
 
 def delete_source(session: Session, source_id: UUID, *, paused_only: bool = False) -> bool:

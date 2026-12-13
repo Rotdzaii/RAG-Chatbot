@@ -84,6 +84,31 @@ class PDFOCRTests(unittest.TestCase):
             self.assertTrue(call.kwargs["input"].startswith(b"\x89PNG"))
             self.assertEqual(call.kwargs["timeout"], 60)
 
+    def test_grayscale_bitmap_is_released_before_recognition_and_respects_pixel_budget(self):
+        closed = []
+        original = pypdfium2.PdfBitmap.close
+
+        def close(bitmap, *args, **kwargs):
+            closed.append(True)
+            return original(bitmap, *args, **kwargs)
+
+        def recognize(command, timeout, content=None):
+            if content is None:
+                return b"eng\nvie"
+            self.assertTrue(closed)
+            with Image.open(BytesIO(content)) as image:
+                self.assertEqual(image.mode, "L")
+                self.assertLessEqual(image.width * image.height, 25_000)
+            self.assertLess(int(command[-1]), 300)
+            return b"scan"
+
+        with (
+            patch("rag.ocr._MAX_PIXELS", 24_000),
+            patch.object(pypdfium2.PdfBitmap, "close", close),
+            patch("rag.ocr._run", side_effect=recognize),
+        ):
+            self.assertEqual(extract_content(scanned_pdf(), "application/pdf").text, "scan")
+
     def test_mixed_pdf_keeps_native_text_and_original_page_spans(self):
         with self.engine("Trang scan tiếng Việt") as run:
             result = extract_content(mixed_pdf(), "application/pdf")
