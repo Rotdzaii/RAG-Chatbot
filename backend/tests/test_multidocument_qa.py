@@ -65,7 +65,8 @@ class MultiDocumentTests(unittest.TestCase):
         for name, body in (
             ("Quản trị kinh doanh", "Số tín chỉ | trước, HP\nII.5. Khoá luận tốt nghiệp | 6\n"
                                    "BAGR461306 Khóa luận tốt nghiệp\n1 | 6 | 6\n(QTKD)"),
-            ("Kỹ thuật phần mềm", "Học phần\nTC\nThực tập tốt nghiệp\n4\nKhóa luận tốt nghiệp\n10\n6.7. Khác"),
+            ("Kỹ thuật phần mềm", "Kỹ thuật phần mềm K26 | Bản tổng hợp\n6\nHọc phần\nTC\n"
+                                  "Thực tập tốt nghiệp\n4\nKhóa luận tốt nghiệp\n10\n6.7. Khác"),
         ):
             self.seed_curriculum_pages(f"Ngành: {name}\nKhóa: K26", body)
         self.plan(["Quản trị kinh doanh", "Kỹ thuật phần mềm"])

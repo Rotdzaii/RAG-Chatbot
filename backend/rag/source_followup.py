@@ -105,7 +105,15 @@ def _excerpt(content: str, hints: list[str]) -> str:
         quote = re.search(r'^> “(.+)”\s*$', hint, re.M)
         if quote and quote[1] in normalized and not re.search(r"[\[\]]", quote[1]):
             return quote[1]
-    terms = _tokens(" ".join(hints))
+    # Headings help locate a section (e.g. a cohort on a separate page),
+    # but their identifiers need not appear in every individual table row.
+    claims = " ".join(re.sub(r"(?m)^\*\*[^*\n]+\*\*\s*\n", "", hint) for hint in hints)
+    terms = _tokens(claims)
+    document_terms = _tokens(content)
+    identifiers = {word for word in terms & document_terms if any(c.isdigit() for c in word)}
+    if not identifiers and len(terms & document_terms) < 2:
+        terms = _tokens(" ".join(hints))
+        identifiers = {word for word in terms & document_terms if any(c.isdigit() for c in word)}
     rows = [row.strip() for row in re.split(r"\n|(?<=[.!?])\s+(?=[A-ZÀ-Ỹ])", content) if row.strip()]
 
     def rank(span):
@@ -121,7 +129,6 @@ def _excerpt(content: str, hints: list[str]) -> str:
     best = max((s for s in spans if not re.search(r"[\[\]]", s) and len(s.split()) >= 2),
                key=rank, default="")
     common = terms & _tokens(best)
-    identifiers = {word for word in terms & _tokens(content) if any(c.isdigit() for c in word)}
     if (len(common) >= 2 or identifiers) and identifiers <= common:
         return best
     # Keep the full chunk for cross-language claims without sufficient overlap
