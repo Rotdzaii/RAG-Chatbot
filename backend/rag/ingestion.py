@@ -6,7 +6,7 @@ from google.genai.errors import APIError
 from langchain_google_genai._common import GoogleGenerativeAIError
 from sqlalchemy.orm import Session
 
-from rag.chunking import TextChunk, chunk_text_with_offsets
+from rag.chunking import TextChunk, chunk_pdf_page, chunk_text_with_offsets
 from rag.embeddings import embed_documents
 from rag.extraction import PageSpan, extract_content
 from rag.index_provenance import current_chunking_profile, current_embedding_profile
@@ -84,7 +84,7 @@ def _prepare_chunks(
         chunks = [
             TextChunk(chunk.content, span.start_offset + chunk.start_offset, span.start_offset + chunk.end_offset)
             for span in extracted.page_spans
-            for chunk in chunk_text_with_offsets(extracted.text[span.start_offset:span.end_offset])
+            for chunk in chunk_pdf_page(extracted.text[span.start_offset:span.end_offset])
         ]
     else:
         chunks = chunk_text_with_offsets(extracted.text)

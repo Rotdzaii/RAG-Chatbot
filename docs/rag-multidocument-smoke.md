@@ -144,6 +144,28 @@ của văn bản được trích xuất.
   lần thử thứ hai nhận loại lỗi hoặc số thứ tự phần chưa được hỗ trợ. Toàn bộ
   câu trả lời mới vẫn phải qua kiểm tra trước khi công bố.
 
+### Giai đoạn 3. Giữ cấu trúc bảng và kiểm tra từng phần của câu trả lời liên ngành
+
+- PDF nạp mới ưu tiên cắt theo dòng và giữ tiêu đề đi cùng các dòng dữ liệu khi vừa giới hạn.
+  Trình đọc bảng cũng xử lý các đoạn cũ chồng lấn, chỉ kế thừa tiêu đề giữa các đoạn
+  liên tiếp trên cùng trang, cùng tài liệu và cùng phiên bản. Không cần migration hay
+  tạo lại embedding để dùng trình đọc mới. Việc chia lại đoạn chỉ áp dụng khi nạp lại PDF.
+- Ca `table-after-window` kiểm tra 4 tín chỉ của ENCO240226 trên trang 9 PDF Quản trị kinh doanh K26.
+  Hai cách hỏi về dự án liên ngành K26 phải cho đủ hai ngành, đề xuất phối hợp, tên tệp,
+  trang và nguyên văn gắn đúng từng nguồn. Không suy ra số dòng từ văn bản đã trích xuất.
+- Mỗi nhận định có danh sách nguồn riêng. Các phần phải qua kiểm tra phạm vi và căn cứ.
+  Với câu hỏi tổng hợp nhiều tiêu chí có yêu cầu nguyên văn, nếu đã có phần hợp lệ và
+  có đủ nhóm dữ liệu nhưng sau hai lần thử vẫn thiếu phần đã xác minh, hệ thống thử thêm
+  một lần cho riêng phần còn thiếu. Nếu vẫn thiếu, trả lời một phần và ghi rõ giới hạn.
+  Cổng kiểm thử vẫn yêu cầu câu trả lời đầy đủ cho hai ca này.
+
+[Google Document AI](https://docs.cloud.google.com/document-ai/docs/layout-parse-chunk)
+mô tả cách giữ cấu trúc và tiêu đề khi chia tài liệu. Ở đây giới hạn trong văn bản
+và bảng đã trích xuất, chưa phục dựng bố cục ảnh quét.
+[Tài liệu về trích dẫn của Anthropic](https://platform.claude.com/docs/en/build-with-claude/citations)
+minh họa việc gắn nội dung với vị trí trong nguồn. Ứng dụng tự đối chiếu nguồn bằng dữ liệu
+của kho hiện có và tiếp tục dùng OpenRouter.
+
 #### Chạy bộ kiểm thử staging
 
 Chuẩn bị ba PDF khớp SHA-256 trong bộ ca gồm hai ngành K26 và Thiết kế công nghiệp K27. Nạp chúng vào một PostgreSQL/pgvector
