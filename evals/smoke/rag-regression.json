@@ -382,6 +382,233 @@
           "answer": "chưa đủ thông tin"
         }
       ]
+    },
+    {
+      "language": "vi",
+      "outcomes": [
+        "answered"
+      ],
+      "id": "multi-course-cohort",
+      "question": "Học phần Thực tập tốt nghiệp và Khóa luận tốt nghiệp của ngành Quản trị kinh doanh K26 và ngành Kỹ thuật phần mềm K26 có bao nhiêu tín chỉ và được bố trí vào học kỳ nào?",
+      "sse": true,
+      "criteria": [
+        {
+          "id": "business-credits",
+          "source": "business",
+          "citation": 1,
+          "answer": "Quản trị kinh doanh K26.{0,14}Thực tập tốt nghiệp.{1,6}2 tín chỉ \\[1\\], học kỳ 7 \\[2\\]",
+          "pages": [
+            8
+          ],
+          "evidence": "Thực tập tốt nghiệp.{0,6}\\b2\\b"
+        },
+        {
+          "id": "business-terms",
+          "source": "business",
+          "citation": 2,
+          "answer": "Quản trị kinh doanh K26.{0,98}Kh(?:óa|oá) luận tốt nghiệp.{1,6}6 tín chỉ \\[1\\], học kỳ 8 \\[2\\]",
+          "pages": [
+            12
+          ],
+          "evidence": "\\b7\\b.*Thực tập tốt nghiệp.*\\b8\\b.*Kh(?:óa|oá) luận tốt nghiệp"
+        },
+        {
+          "id": "software-credits",
+          "source": "software",
+          "citation": 3,
+          "answer": "Kỹ thuật phần mềm K26.{0,14}Thực tập tốt nghiệp.{1,6}4 tín chỉ \\[3\\], học kỳ 7 \\[4\\]",
+          "pages": [
+            6
+          ],
+          "evidence": "Thực tập tốt nghiệp.{0,6}\\b4\\b"
+        },
+        {
+          "id": "software-terms",
+          "source": "software",
+          "citation": 4,
+          "answer": "Kỹ thuật phần mềm K26.{0,98}Kh(?:óa|oá) luận tốt nghiệp.{1,6}10 tín chỉ \\[3\\], học kỳ 8 \\[4\\]",
+          "pages": [
+            8
+          ],
+          "evidence": "\\b7\\b.*Thực tập tốt nghiệp.*\\b8\\b.*Kh(?:óa|oá) luận tốt nghiệp"
+        }
+      ]
+    },
+    {
+      "language": "vi",
+      "outcomes": [
+        "answered"
+      ],
+      "id": "joint-analysis-cohort",
+      "question": "Giả sử một nhóm sinh viên ngành Quản trị kinh doanh K26 và ngành Kỹ thuật phần mềm K26 muốn cùng nhau khởi nghiệp bằng việc xây dựng một nền tảng thương mại điện tử. Dựa trên mục tiêu đào tạo, chuẩn đầu ra và danh mục học phần của hai ngành, hãy phân tích những kiến thức, kỹ năng mà sinh viên mỗi ngành có thể đóng góp vào dự án, đề xuất cách phân chia công việc và giải thích vì sao hai ngành có thể bổ trợ cho nhau. Với mỗi nhận định, hãy trích dẫn tên tài liệu, số trang, số dòng và nội dung gốc làm căn cứ.",
+      "sse": true,
+      "require_quote": true,
+      "require_source_quotes": true,
+      "forbid": "\\b(?:dòng|line)\\s*[:#]?\\s*\\d+",
+      "criteria": [
+        {
+          "id": "business-outcome",
+          "source": "business",
+          "answer": "Quản trị kinh doanh K26.{1,650}(?:thị trường|marketing|kinh doanh số|quản trị|quản lý)",
+          "pages": [
+            1,
+            2
+          ],
+          "evidence": "(?:PLO\\s*\\d|chuẩn đầu ra)"
+        },
+        {
+          "id": "business-courses",
+          "source": "business",
+          "answer": "thương mại điện tử|quản trị dự án|phân tích kinh doanh",
+          "pages": [
+            7,
+            11
+          ],
+          "evidence": "ECOM431308.*Thương mại điện tử"
+        },
+        {
+          "id": "software-objective",
+          "source": "software",
+          "answer": "Kỹ thuật phần mềm K26.{1,650}(?:phát triển|thiết kế|lập trình|kiểm thử)",
+          "pages": [
+            1
+          ],
+          "evidence": "mục tiêu đào tạo|triển khai và quản trị dự án"
+        },
+        {
+          "id": "software-outcome",
+          "source": "software",
+          "answer": "Đề xuất phối hợp.{1,850}(?:phối hợp|kết hợp|giúp|bổ trợ|đảm bảo|đáp ứng|bổ sung|phù hợp|hỗ trợ|cùng nhau)",
+          "pages": [
+            2
+          ],
+          "evidence": "ELO\\s*0?\\d"
+        },
+        {
+          "id": "software-courses",
+          "source": "software",
+          "answer": "số dòng chưa được xác minh",
+          "pages": [
+            4,
+            5,
+            6
+          ],
+          "evidence": "(?:lập trình|cơ sở dữ liệu|kiểm thử|phần mềm)"
+        }
+      ]
+    },
+    {
+      "language": "vi",
+      "outcomes": [
+        "answered"
+      ],
+      "id": "reverse-order-capstone",
+      "question": "Học phần Khóa luận tốt nghiệp của ngành Kỹ thuật phần mềm K26 và ngành Quản trị kinh doanh K26 có mấy tín chỉ và học kỳ nào?",
+      "criteria": [
+        {
+          "id": "software-credits",
+          "source": "software",
+          "citation": 1,
+          "answer": "Kỹ thuật phần mềm K26.{0,14}Kh(?:óa|oá) luận tốt nghiệp.{1,6}10 tín chỉ \\[1\\], học kỳ 8 \\[2\\]",
+          "pages": [
+            6
+          ],
+          "evidence": "Kh(?:óa|oá) luận tốt nghiệp.{0,6}\\b10\\b"
+        },
+        {
+          "id": "software-terms",
+          "source": "software",
+          "citation": 2,
+          "answer": "Kỹ thuật phần mềm K26.{0,98}Kh(?:óa|oá) luận tốt nghiệp.{1,6}10 tín chỉ \\[1\\], học kỳ 8 \\[2\\]",
+          "pages": [
+            8
+          ],
+          "evidence": "\\b8\\b.*Kh(?:óa|oá) luận tốt nghiệp"
+        },
+        {
+          "id": "business-credits",
+          "source": "business",
+          "citation": 3,
+          "answer": "Quản trị kinh doanh K26.{0,14}Kh(?:óa|oá) luận tốt nghiệp.{1,6}6 tín chỉ \\[3\\], học kỳ 8 \\[4\\]",
+          "pages": [
+            8
+          ],
+          "evidence": "Kh(?:óa|oá) luận tốt nghiệp.{0,6}\\b6\\b"
+        },
+        {
+          "id": "business-terms",
+          "source": "business",
+          "citation": 4,
+          "answer": "Quản trị kinh doanh K26.{0,98}Kh(?:óa|oá) luận tốt nghiệp.{1,6}6 tín chỉ \\[3\\], học kỳ 8 \\[4\\]",
+          "pages": [
+            12
+          ],
+          "evidence": "\\b8\\b.*Kh(?:óa|oá) luận tốt nghiệp"
+        }
+      ]
+    },
+    {
+      "language": "vi",
+      "outcomes": [
+        "partial"
+      ],
+      "id": "no-leakage-missing-cohort",
+      "question": "Học phần Thực tập tốt nghiệp của ngành Quản trị kinh doanh K26 và ngành Kỹ thuật phần mềm K29 có bao nhiêu tín chỉ và được dạy vào học kỳ nào?",
+      "criteria": [
+        {
+          "id": "business-credits",
+          "source": "business",
+          "citation": 1,
+          "answer": "Quản trị kinh doanh K26.{0,14}Thực tập tốt nghiệp.{1,6}2 tín chỉ \\[1\\], học kỳ 7 \\[2\\]",
+          "pages": [
+            8
+          ],
+          "evidence": "Thực tập tốt nghiệp.{0,6}\\b2\\b"
+        },
+        {
+          "id": "business-terms",
+          "source": "business",
+          "citation": 2,
+          "answer": "Quản trị kinh doanh K26.{0,98}Thực tập tốt nghiệp.{1,6}2 tín chỉ \\[1\\], học kỳ 7 \\[2\\]",
+          "pages": [
+            12
+          ],
+          "evidence": "\\b7\\b.*Thực tập tốt nghiệp"
+        },
+        {
+          "id": "unknown-cohort",
+          "source": "business",
+          "answer": "Kỹ thuật phần mềm K29.{0,70}chưa xác minh"
+        }
+      ],
+      "forbid": "Kỹ thuật phần mềm K29.*(?:\\d tín chỉ|học kỳ \\d)"
+    },
+    {
+      "language": "vi",
+      "outcomes": [
+        "answered"
+      ],
+      "id": "verb-inside-course-title",
+      "question": "Học phần Thương mại điện tử và Phân tích dữ liệu của ngành Quản trị kinh doanh K26 có mấy tín chỉ và học kỳ nào?",
+      "source": "business",
+      "criteria": [
+        {
+          "id": "table-row-1",
+          "answer": "Thương mại điện tử.{1,6}3 tín chỉ \\[1\\], học kỳ 4 \\[1\\]",
+          "pages": [
+            11
+          ],
+          "evidence": "Học kỳ 4.*Thương mại điện tử\\s*\\|\\s*3"
+        },
+        {
+          "id": "table-row-2",
+          "answer": "Phân tích dữ liệu.{1,6}3 tín chỉ \\[1\\], học kỳ 4 \\[1\\]",
+          "pages": [
+            11
+          ],
+          "evidence": "Học kỳ 4.*Phân tích dữ liệu\\s*\\|\\s*3"
+        }
+      ]
     }
   ]
 }

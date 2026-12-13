@@ -149,7 +149,7 @@ class ComparisonColumn(BaseModel):
 def _prompt_and_generate(
     schema: type[GroundedAnswer] | type[ComparisonColumn],
     prompt: ChatPromptTemplate = ANSWER_PROMPT,
-    *, diverse_answers: bool = False, answer_language: str | None = None,
+    *, diverse_answers: bool = False, answer_language: str | None = None, public: bool = True,
 ) -> Runnable:
     def safe_draft(text: str) -> str:
         text = citation_safe_draft(text)
@@ -163,7 +163,7 @@ def _prompt_and_generate(
                    for cell in cells)
 
     model = structured_output(
-        _get_chat_model(diverse_answers), schema, public=True, answer_filter=safe_draft,
+        _get_chat_model(diverse_answers), schema, public=public, answer_filter=safe_draft,
     ).with_config(
         run_name="model_answer_generation",
         tags=["rag", "generation"],
@@ -192,10 +192,10 @@ def _prompt_and_generate(
 
 
 def grounded_comparison_chain(
-    *, diverse_answers: bool = False, answer_language: str | None = None,
+    *, diverse_answers: bool = False, answer_language: str | None = None, public: bool = True,
 ) -> Runnable:
     return _prompt_and_generate(
-        ComparisonColumn, diverse_answers=diverse_answers, answer_language=answer_language,
+        ComparisonColumn, diverse_answers=diverse_answers, answer_language=answer_language, public=public,
     )
 
 

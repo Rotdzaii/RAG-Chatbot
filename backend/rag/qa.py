@@ -14,7 +14,10 @@ from rag.external_answers import (
     WEB_DISABLED, WEB_INSUFFICIENT, WEB_UNAVAILABLE, GroundedResult, WebAnswer, general_answer, web_answer,
 )
 from rag.langchain_pipeline import build_rag_pipeline, no_context_message
+from rag.course_tables import answer_courses, wants_course_facts
 from rag.major_answers import answer_by_major, answer_cohort_codes
+from rag.program_scope import bind_programs, followup_context, normalize_parts
+from rag.program_synthesis import answer_joint, wants_joint
 from rag.major_catalog import MajorCatalog, major_key, read_major_catalog
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import WEB_ANSWER_LABEL, ExternalPart, HistoryMessage, MajorQuery, QueryProcessingResult
@@ -226,7 +229,7 @@ def answer_question(
         query_result = _recover_mixed_question(process_query(question, history), question)
     targeted_local_question = _PROGRAM_FACT_REQUEST.search(question) or (
         _PROGRAM_CONTEXT.search(question) and (
-            curriculum_course(question) or (
+            curriculum_course(question) or wants_course_facts(question) or wants_joint(question) or (
                 re.search(r"mục tiêu đào tạo", question, re.I) and re.search(r"chuẩn đầu ra", question, re.I)
             )
         )
@@ -234,7 +237,8 @@ def answer_question(
     if query_result.action == "clarify" and targeted_local_question:
         catalog = catalog or read_major_catalog(session, filters)
         names = catalog.named_in(question)
-        if len(names) == 1 or catalog.code_requests(question):
+        if (len(names) == 1 or catalog.code_requests(question)
+                or len(names) > 1 and (wants_course_facts(question) or wants_joint(question))):
             query_result = replace(query_result, action="search", scope="answer", standalone_query=question,
                                    clarification=None, include_internal=True,
                                    major_queries=tuple(MajorQuery(major=name, question=question) for name in names))
@@ -394,7 +398,9 @@ def _answer_internal(
     parts = query_result.major_queries
     codes = []
     if query_result.scope in ("answer", "compare") and (
-        parts or (_PROGRAM_CONTEXT.search(question) and (curriculum_course(question) or curriculum_course(standalone)))
+        parts or (_PROGRAM_CONTEXT.search(question) and (
+            curriculum_course(question) or curriculum_course(standalone)
+            or wants_course_facts(question) or wants_joint(question)))
         or _PROGRAM_FACT_REQUEST.search(question)
     ):
         catalog = catalog or read_major_catalog(session, filters)
@@ -405,10 +411,12 @@ def _answer_internal(
             # reordered the two subjects, or included Kxx in a major name.
             parts = tuple(MajorQuery(major=name, question=f"Mã ngành {name} {cohort.upper()}?")
                           for name, cohort in codes)
-        elif not parts and query_result.scope == "answer":
+        elif not parts:
             names = catalog.named_in(question) or catalog.named_in(query_result.search_query or standalone)
-            if len(names) == 1:
-                parts = (MajorQuery(major=names[0], question=standalone, search_question=query_result.search_query),)
+            if ((len(names) == 1 and query_result.scope == "answer")
+                    or wants_course_facts(question) or wants_joint(question)):
+                parts = tuple(MajorQuery(major=name, question=standalone, search_question=query_result.search_query)
+                              for name in names)
         elif len(parts) == 1 and major_key(parts[0].major) not in catalog.majors:
             part = parts[0]
             names = catalog.named_in(question) or catalog.named_in(
@@ -416,6 +424,8 @@ def _answer_internal(
             )
             if len(names) == 1:
                 parts = (part.model_copy(update={"major": names[0]}),)
+        if not codes:
+            parts = normalize_parts(catalog, parts, question)
         if diagnostics is not None:
             diagnostics.plan["major_queries"] = [part.model_dump() for part in parts]
     if query_result.scope == "inventory" or parts:
@@ -448,15 +458,30 @@ def _answer_internal(
                 if focus != parts[0]:
                     parts = (focus,)
                     standalone = f"{focus.major} — {focus.question}"
-            criteria = query_result.comparison_criteria or ("Thông tin theo yêu cầu",)
-            answer, documents, resolution = answer_by_major(
-                session, catalog, parts, criteria=criteria if query_result.scope == "compare" else (),
-                top_k=top_k, filters=filters, config=config,
-                diagnostics=diagnostics,
-                answer_language=query_result.answer_language,
-                diverse_answers=diverse_answers, original_question=question,
-            )
-            sources = _as_sources(documents)
+            joint = len(parts) > 1 and wants_joint(question)
+            language = query_result.answer_language
+            scope_question = followup_context(catalog, parts, question, history)
+            scope = bind_programs(session, catalog, parts, scope_question, filters,
+                                  collect=joint or wants_course_facts(question))
+            if scope is None:
+                return _clarification(query_result, "Which cohort belongs to each major?" if language == "en"
+                                      else "Bạn muốn tra khóa nào cho từng ngành?")
+            if diagnostics is not None:
+                diagnostics.plan["major_queries"] = [part.model_dump() for part in scope.parts]
+            direct = answer_courses(scope, question, language, top_k)
+            if joint and direct is None:
+                direct = answer_joint(session, scope, question, language, top_k, filters, config,
+                                      diverse_answers, diagnostics)
+            if direct is not None:
+                answer, sources, resolution = direct
+            else:
+                criteria = query_result.comparison_criteria or ("Thông tin theo yêu cầu",)
+                answer, documents, resolution = answer_by_major(
+                    session, scope.catalog, scope.parts, criteria=criteria if query_result.scope == "compare" else (),
+                    top_k=top_k, filters=filters, config=config, diagnostics=diagnostics,
+                    answer_language=language, diverse_answers=diverse_answers, original_question=question,
+                )
+                sources = _as_sources(documents)
     else:
         mark_executed("internal")
         pipeline = build_rag_pipeline(

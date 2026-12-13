@@ -37,6 +37,7 @@ class ProgramRecord:
     filename: str
     profile: str | None
     digest: str | None
+    passages: list[RetrievedChunk] | None = None
     chunks: int = 0
     gaps: bool = False
     vectors: int = 0
@@ -75,6 +76,8 @@ class ProgramRecord:
             return
         if not self.name:
             return
+        if self.passages is not None:
+            self.passages.append(source)
         for code in re.findall(PROGRAM_CODE_FIELD, text, re.I):
             self.codes.setdefault(code, source)
         for number in _COHORT.findall(text):
@@ -102,6 +105,7 @@ class ProgramRecord:
 
 def read_program_records(
     session: Session, filters: RetrievalFilters | None = None, *, headers: set[UUID] | None = None,
+    collect: bool = False,
 ) -> list[ProgramRecord]:
     statement = (
         select(Document.id, Document.filename, Document.embedding_profile, Document.content_hash,
@@ -122,7 +126,8 @@ def read_program_records(
     with cancellable_search(session):
         for row in session.execute(statement):
             if not records or records[-1].id != row.id:
-                records.append(ProgramRecord(row.id, row.filename, row.embedding_profile, row.content_hash))
+                records.append(ProgramRecord(row.id, row.filename, row.embedding_profile, row.content_hash,
+                                             passages=[] if collect else None))
             if row.chunk_id is not None:
                 records[-1].observe(RetrievedChunk(
                     chunk_id=row.chunk_id, document_id=row.id, filename=row.filename, chunk_index=row.chunk_index,

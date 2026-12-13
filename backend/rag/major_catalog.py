@@ -68,7 +68,9 @@ def major_key(name: str) -> str:
 
 def major_display_name(name: str, language: str | None) -> str:
     if language == "en":
-        return next((alias.title() for alias, key in _ENGLISH_ALIASES.items() if key == major_key(name)), name)
+        base = re.sub(r" (?:K\d{2,3}|20\d\d)$", "", name)
+        translated = next((alias.title() for alias, key in _ENGLISH_ALIASES.items() if key == major_key(base)), base)
+        return translated + name[len(base):]
     return name
 
 
@@ -158,7 +160,7 @@ class MajorCatalog:
             pairs.append((entry.name if entry else key, "k" + item[2] if item[2] else item[3]))
         return pairs if any(major_key(name) in self.majors for name, _ in pairs) else []
 
-    def named_in(self, question: str) -> list[str]:
+    def mentions(self, question: str) -> list[tuple[int, int, str]]:
         # Prefer the longest match when one program name contains another.
         if not self.majors:
             return []
@@ -167,8 +169,11 @@ class MajorCatalog:
             if name in self.majors:
                 keys.setdefault(alias, name)
         names = "|".join(map(re.escape, sorted(keys, key=len, reverse=True)))
-        matches = re.findall(rf"(?<!\w)(?:{names})(?!\w)", major_key(question))
-        return [self.majors[key].name for key in dict.fromkeys(keys[match] for match in matches)]
+        matches = re.finditer(rf"(?<!\w)(?:{names})(?!\w)", major_key(question))
+        return [(m.start(), m.end(), self.majors[keys[m[0]]].name) for m in matches]
+
+    def named_in(self, question: str) -> list[str]:
+        return list(dict.fromkeys(name for _, _, name in self.mentions(question)))
 
     def inventory_answer(self) -> tuple[str, list[RetrievedChunk]]:
         entries = [self.majors[key] for key in sorted(self.majors)]

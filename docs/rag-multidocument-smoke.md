@@ -72,12 +72,28 @@ của đúng PDF. Cổng kiểm tra ngôn ngữ câu
 trả lời, dữ kiện và trích dẫn PDF theo hash, trang, nội dung. Với ca phân tích nghề
 nghiệp, cổng cũng kiểm tra trích đoạn gốc và giới hạn về số dòng.
 
+Năm ca tiếp theo kiểm tra nhiều môn và nhiều ngành. Hai câu gốc chạy cả trực tiếp và qua SSE.
+Câu tra bảng phải khớp từng cặp tín chỉ và học kỳ của từng ngành với trang nguồn.
+Câu phân tích cần dẫn chứng từ cả hai chương trình, trích đúng văn bản gốc của từng tệp
+và nêu giới hạn khi không xác minh được số dòng. Ba biến thể đổi thứ tự ngành, yêu cầu
+một khóa chưa có và dùng tên môn có chứa động từ chỉ yêu cầu. Bộ kiểm thử ngoại tuyến
+còn đổi tên ngành, khóa và thứ tự các cột, thử tiêu đề chứa liên từ, dữ kiện mâu thuẫn,
+tài liệu tạm ngưng, bộ lọc, phiên bản thay đổi và ngân sách trích dẫn nhỏ.
+
+Cách tách yêu cầu và kết hợp tìm theo cụm từ với tìm theo ngữ nghĩa tham khảo
+[Microsoft Azure AI Search](https://learn.microsoft.com/en-us/azure/search/agentic-retrieval-overview).
+Cách giữ quan hệ giữa tiêu đề, cột và từng hàng tham khảo
+[Google Document AI](https://docs.cloud.google.com/document-ai/docs/layout-parse-chunk).
+Hệ thống đọc văn bản đã lập chỉ mục, không gọi thêm dịch vụ phân tích PDF. Bảng mất hẳn
+tiêu đề, tài liệu chỉ có ảnh hoặc ô gộp không thể khôi phục từ văn bản vẫn cần đối chiếu
+với bản gốc trước khi bổ sung mẫu kiểm thử.
+
 Chuẩn bị ba PDF khớp SHA-256 trong bộ ca gồm hai ngành K26 và Thiết kế công nghiệp K27. Nạp chúng vào một PostgreSQL/pgvector
 staging đã chạy migration, dùng cùng profile embedding với runner. Dùng runtime
 `staging` đã cấu hình riêng, hoặc database loopback tên `rag_regression_staging`
 với runtime local cho lần chạy staging trên máy. Cổng truy vấn corpus trong giao dịch chỉ đọc và dừng nếu thiếu bản tài liệu đang bật
 hoặc profile không khớp. Cổng cũng dừng nếu kho bật thêm nguồn ngoài bộ ca, có bản trùng,
-thiếu đoạn, thiếu vector hoặc có cảnh báo nhận diện chương trình. Sau đó, cổng chạy lại sáu câu có `sse: true` qua API SSE, dùng một tài khoản
+thiếu đoạn, thiếu vector hoặc có cảnh báo nhận diện chương trình. Sau đó, cổng chạy lại các câu có `sse: true` qua API SSE, dùng một tài khoản
 thử được tạo trong tiến trình và dọn các lượt thử khỏi staging sau khi chạy.
 
 Từ `backend` của checkout PR đã commit, chạy sau khi biến môi trường staging và

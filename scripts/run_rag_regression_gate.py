@@ -35,7 +35,8 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
     prose = normal(result.answer)
     actual_language = detect_language(prose)
     outcome = result.resolution.outcome.value if result.resolution else None
-    cited = [result.sources[index - 1] for index in (result.cited_source_indices or ())]
+    references = {index: result.sources[index - 1] for index in (result.cited_source_indices or ())}
+    cited = list(references.values())
     if answer_language != case["language"]:
         failures.append("language_plan")
     if actual_language != case["language"]:
@@ -57,12 +58,12 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
             failures.append(f"answer:{label}")
         if "pages" in criterion and not any(
             sources_by_id.get(str(source.document_id)) == criterion.get("source", case.get("source"))
-            and ("citation" not in criterion or position == criterion["citation"])
+            and ("citation" not in criterion or position == ref == criterion["citation"])
             and source.page_start is not None
             and any(source.page_start <= page <= (source.page_end or source.page_start)
                     for page in criterion["pages"])
             and matches(criterion["evidence"], normal(source.content))
-            for position, source in enumerate(cited, 1)
+            for position, (ref, source) in enumerate(references.items(), 1)
         ):
             failures.append(f"citation:{label}")
 
@@ -75,6 +76,20 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
             for raw_quote in quotes
         ):
             failures.append("missing_verbatim_quote")
+    if case.get("require_source_quotes"):
+        quoted = set()
+        for quote, ref in re.findall(r"(?m)^>\s*“([^”\n]+)”\s*\[(\d+)\]", result.answer):
+            number = int(ref)
+            if number not in references:
+                failures.append("unknown_quote_reference")
+                continue
+            source = references[number]
+            if len(normal(quote)) < 18 or normal(quote) not in normal(source.content):
+                failures.append("quote_source_mismatch")
+            else:
+                quoted.add(sources_by_id.get(str(source.document_id)))
+        if quoted != required_sources:
+            failures.append("missing_program_quote")
     if case.get("forbid") and matches(case["forbid"], prose):
         failures.append("forbidden_claim")
 
@@ -187,10 +202,17 @@ def evaluate_sse(cases, source_by_id, detect_language):
                             chunks = [session.get(Chunk, UUID(item["chunk_id"])) for item in final["sources"]]
                             if any(chunk is None for chunk in chunks):
                                 raise ValueError("Cited chunk is missing")
+                            # The stream omits uncited sources but retains their original block numbers.
+                            refs = tuple(item["citation"] for item in final["sources"])
+                            if len(set(refs)) != len(refs) or any(n < 1 or n > 20 for n in refs):
+                                raise ValueError("Invalid stream citation numbers")
+                            numbered = [None] * max(refs, default=0)
+                            for n, chunk in zip(refs, chunks):
+                                numbered[n - 1] = chunk
                             answer = SimpleNamespace(
                                 answer=final["answer"],
                                 resolution=SimpleNamespace(outcome=SimpleNamespace(value=outcome)),
-                                sources=chunks, cited_source_indices=tuple(range(1, len(chunks) + 1)),
+                                sources=numbered, cited_source_indices=refs,
                             )
                             result = grade(case, answer, case["language"], source_by_id, detect_language)
                         if any(

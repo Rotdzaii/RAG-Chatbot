@@ -86,7 +86,11 @@ a particular year), clarify the scope instead of supplying an unqualified total.
 For facts specific to named majors, include one major_queries entry for EACH
 requested major, even for a single major. Use its full name without the 'ngành'
 prefix, using the official Vietnamese program name when the user names it in
-translation, and a standalone question limited to that major. Preserve the criteria, qualifiers and
+translation, and a standalone question limited to that major. Keep cohort and intake
+qualifiers in the subquestion, separate from the major name. Retain every named course
+as a distinct entity in each applicable subquestion. When asked to combine contributions
+or make a joint recommendation, use scope=answer and preserve the overall task.
+Preserve the criteria, qualifiers and
 language in every part. For a comparison use scope=compare and ask about the
 same comparison criteria for each major. Put up to four shared comparison criteria
 in comparison_criteria in the user's language. If the user explicitly requests
