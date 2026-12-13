@@ -563,6 +563,44 @@ test('multi-upload accepts exactly 50 MiB, rejects another byte and frees space 
   expect(mock.requests.filter(request => new URL(request.url()).pathname === '/documents')).toHaveLength(0)
 })
 
+test('OCR timeout isolates the slow file while other uploads finish', async ({ page }) => {
+  await fixture(page, { empty: true })
+  await page.goto('/admin/sources')
+  const dialog = await openAdd(page)
+  await page.route('**/documents', async route => {
+    if (route.request().postDataBuffer()?.toString().includes('slow.pdf')) {
+      return route.fulfill({ status: 503, json: { detail: 'PDF OCR timed out' } })
+    }
+    await route.fallback()
+  })
+  await dialog.getByLabel('Chọn tài liệu', { exact: true }).setInputFiles([uploadFile('slow.pdf'), uploadFile('ok.pdf')])
+  await dialog.getByRole('button', { name: 'Thêm tài liệu', exact: true }).click()
+  await expect(dialog.getByRole('status')).toContainText('Đã thêm 1/2')
+  await expect(dialog.getByRole('alert')).toContainText('hết thời gian nhận dạng chữ')
+  await expect(dialog.getByRole('button', { name: 'Thử lại các tệp lỗi' })).toBeEnabled()
+})
+
+test('missing OCR tools pause the queue and unreadable scans identify the page', async ({ page }) => {
+  await fixture(page, { empty: true })
+  await page.goto('/admin/sources')
+  const dialog = await openAdd(page)
+  let attempts = 0
+  await page.route('**/documents', async route => {
+    attempts++
+    if (attempts === 1) return route.fulfill({ status: 503, json: { detail: 'PDF OCR requires both vie and eng Tesseract language data' } })
+    if (attempts === 2) return route.fulfill({ status: 400, json: { detail: 'No text recognized by OCR on PDF page 17' } })
+    await route.fallback()
+  })
+  await dialog.getByLabel('Chọn tài liệu', { exact: true }).setInputFiles([uploadFile('scan.pdf'), uploadFile('ok.pdf')])
+  await dialog.getByRole('button', { name: 'Thêm tài liệu', exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Tesseract')
+  await expect(dialog.getByRole('status')).toContainText('tạm dừng')
+  expect(attempts).toBe(1)
+  await dialog.getByRole('button', { name: 'Tiếp tục' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('trang 17')
+  await expect(dialog.getByRole('status')).toContainText('Đã thêm 1/2')
+})
+
 function captureDiagnostics(page: Page) {
   const messages: string[] = []
   page.on('console', message => {

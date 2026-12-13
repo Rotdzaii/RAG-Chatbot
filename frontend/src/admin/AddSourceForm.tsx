@@ -30,7 +30,8 @@ function prepare(file: File): Item {
 function fileSpecific(error: unknown) {
   return error instanceof ApiRequestError && (
     [400, 409, 413, 415, 422].includes(error.status) ||
-    (error.status === 503 && error.message.startsWith('PDF OCR '))
+    (error.status === 503 && ['PDF OCR timed out', 'PDF OCR rendering or decoding failed',
+      'PDF OCR page count mismatch'].includes(error.message))
   )
 }
 
