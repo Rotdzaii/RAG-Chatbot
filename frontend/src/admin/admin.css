@@ -126,8 +126,14 @@
 .admin-filter-count { font-size: 11px; background: #fff0f2; color: var(--vlu-red); padding: 1px 5px; border-radius: 4px; }
 .admin-filter-chips { display: flex; flex-wrap: wrap; gap: 7px; padding: 0 var(--admin-register-gutter) 12px; }
 .admin-filter-chip { border: 1px solid var(--admin-border); background: #f5f6f9; color: var(--vlu-navy); border-radius: 20px; font-size: 12px; padding: 4px 9px; overflow-wrap: anywhere; max-width: 100%; }
-.admin-source-columns, .admin-source-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) 110px 116px; gap: 14px; align-items: center; padding: 12px var(--admin-register-gutter); }
-.admin-source-columns { padding-block: 6px; font-size: 12px; color: var(--admin-muted); background: #f5f6f9; border-block: 1px solid var(--admin-border); }
+.admin-source-columns, .admin-source-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) 110px 136px; gap: 14px; align-items: center; padding: 12px var(--admin-register-gutter); }
+.admin-source-bulk { display: flex; justify-self: end; gap: 6px; white-space: nowrap; }
+.admin-shell .admin-source-delete { background: #bd2034; border-color: #bd2034; color: white; }
+.admin-shell .admin-source-delete:hover:not(:disabled) { background: #99182a; }
+.admin-delete-files { overflow-wrap: anywhere; padding-inline-start: 20px; }
+.admin-source-row:has(input:enabled) { cursor: pointer; }
+.admin-source-row[data-selected="true"] { background: #edf3ff; }
+.admin-source-columns { position: sticky; top: var(--source-heading-height, 0px); z-index: 3; padding-block: 6px; font-size: 12px; color: var(--admin-muted); background: #f5f6f9; border-block: 1px solid var(--admin-border); }
 .admin-source-checkbox { width: 16px; height: 16px; margin: 0; justify-self: center; cursor: pointer; }
 .admin-source-checkbox:disabled { cursor: default; }
 .admin-source-select-page { display: none; }

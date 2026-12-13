@@ -126,8 +126,8 @@ export async function replaceSourceFile(token: string, id: string, file: File): 
   return (await authorizedRequest(`/admin/knowledge-sources/${encodeURIComponent(id)}/file`, token, { method: 'PUT', body })).json()
 }
 
-export async function deleteSource(token: string, id: string) {
-  await authorizedRequest(`/admin/knowledge-sources/${encodeURIComponent(id)}`, token, { method: 'DELETE' })
+export async function deleteSource(token: string, id: string, pausedOnly = false) {
+  await authorizedRequest(`/admin/knowledge-sources/${encodeURIComponent(id)}${pausedOnly ? '?paused_only=true' : ''}`, token, { method: 'DELETE' })
 }
 
 export function sourceFile(file: File): File {

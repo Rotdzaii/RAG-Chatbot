@@ -207,13 +207,15 @@ def replace_source(
         raise
 
 
-def delete_source(session: Session, source_id: UUID) -> bool:
+def delete_source(session: Session, source_id: UUID, *, paused_only: bool = False) -> bool:
     """Delete a document and its chunks in one transaction."""
     try:
         document = session.scalar(select(Document).where(Document.id == source_id).with_for_update())
         if document is None:
             session.rollback()
             return False
+        if paused_only and document.is_active:
+            raise SourceChanged()
         file_versions = [
             (version.id, version.mime_type, version.storage_object_key)
             for version in document.file_versions
