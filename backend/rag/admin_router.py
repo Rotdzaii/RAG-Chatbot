@@ -246,11 +246,13 @@ def replace_file_source(
 
 
 @router.delete("/knowledge-sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_knowledge_source(source_id: UUID) -> None:
+def delete_knowledge_source(source_id: UUID, paused_only: bool = False) -> None:
     session = SessionLocal()
     try:
-        if not delete_source(session, source_id):
+        if not delete_source(session, source_id, paused_only=paused_only):
             raise HTTPException(status_code=404, detail="Knowledge source not found")
+    except SourceChanged as error:
+        raise HTTPException(status_code=409, detail="Source is active. Refresh the list.") from error
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Database unavailable") from error
     finally:

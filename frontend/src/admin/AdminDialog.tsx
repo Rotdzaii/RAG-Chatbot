@@ -15,7 +15,7 @@ export function AdminDialog({ title, children, busy, onClose }: PropsWithChildre
     mm.add('(prefers-reduced-motion: no-preference)', () => {
       gsap.fromTo(dialog, { y: 8, autoAlpha: 0.85 }, { y: 0, autoAlpha: 1, duration: 0.18, ease: 'power1.out' })
     })
-    return () => { mm.revert(); dialog.close(); previous?.focus() }
+    return () => { mm.revert(); dialog.close(); previous?.focus({ preventScroll: true }) }
   }, [])
   return <dialog className="admin-dialog" ref={ref} aria-labelledby="admin-dialog-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>

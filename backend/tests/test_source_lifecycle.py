@@ -212,6 +212,20 @@ class SourceLifecycleTests(unittest.TestCase):
         embed.assert_not_called()
         session.execute.assert_not_called()
 
+    def test_paused_only_delete_rechecks_state_under_lock(self):
+        from rag.source_lifecycle import SourceChanged
+        doc = existing_source()
+        doc.is_active = True
+        session = Mock()
+        session.scalar.return_value = doc
+        with self.assertRaises(SourceChanged):
+            delete_source(session, doc.id, paused_only=True)
+        session.delete.assert_not_called()
+        session.rollback.assert_called_once()
+        doc.is_active = False
+        self.assertTrue(delete_source(session, doc.id, paused_only=True))
+        session.delete.assert_called_once_with(doc)
+
     def test_delete_commits_document_and_rolls_back_on_failure(self):
         doc = existing_source()
         session = Mock()
