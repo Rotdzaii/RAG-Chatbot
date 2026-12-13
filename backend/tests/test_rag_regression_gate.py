@@ -65,6 +65,18 @@ class RegressionGateTests(unittest.TestCase):
         result.answer = f"> “{a}” [1]\n\n> “{b}” [2]"
         self.assertIn("unknown_quote_reference", grade(case, result, "vi", mapping, lambda _: "vi")["failure_reasons"])
 
+    def test_gate_requires_a_matching_filename_and_page_per_excerpt(self):
+        result = self.software_response()
+        result.sources[0].filename = "example.pdf"
+        case = dict(self.cases["image-1-english"], require_source_quotes=True, require_source_details=True)
+        result.answer += "\n\n\x60example.pdf\x60 · trang 1\n\n> “Mã ngành 7480103. Thời gian đào tạo 4 năm.” [1]"
+        def failures():
+            return grade(case, result, "en", {"one": "software"}, lambda _: "en")["failure_reasons"]
+        self.assertEqual(failures(), [])
+        for wrong in ("trang 2", "trang 10", ""):
+            result.answer = result.answer.split(" · ")[0] + f" · {wrong}\n\n> “{result.sources[0].content}” [1]"
+            self.assertIn("missing_or_wrong_quote_location", failures())
+
     def test_followup_gate_requires_same_document_chunk_and_version_in_order(self):
         case = {"reuse": [3]}
         previous = {1: ("doc", "a", "v1"), 3: ("doc", "b", "v1")}

@@ -78,7 +78,9 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
             failures.append("missing_verbatim_quote")
     if case.get("require_source_quotes"):
         quoted = set()
-        for quote, ref in re.findall(r"(?m)^>\s*“([^”\n]+)”\s*\[(\d+)\]", result.answer):
+        detailed_refs = set()
+        for match in re.finditer(r"(?m)^>\s*“([^”\n]+)”\s*\[(\d+)\]", result.answer):
+            quote, ref = match.groups()
             number = int(ref)
             if number not in references:
                 failures.append("unknown_quote_reference")
@@ -88,6 +90,13 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
                 failures.append("quote_source_mismatch")
             else:
                 quoted.add(sources_by_id.get(str(source.document_id)))
+                if case.get("require_source_details"):
+                    filename = getattr(source, "filename", None) or source.document.filename
+                    expected = f"\x60{filename}\x60 · trang {source.page_start}"
+                    if source.page_start and result.answer[:match.start()].rstrip().endswith(expected):
+                        detailed_refs.add(number)
+        if case.get("require_source_details") and detailed_refs != set(references):
+            failures.append("missing_or_wrong_quote_location")
         if quoted != required_sources:
             failures.append("missing_program_quote")
     if case.get("forbid") and matches(case["forbid"], prose):

@@ -7,7 +7,7 @@ from langchain_core.documents import Document
 from langchain_core.runnables.config import RunnableConfig
 from sqlalchemy.orm import Session
 
-from rag.citations import cited_source_indices
+from rag.citations import citation_clauses, cited_source_indices
 from rag.claim_checks import claims_supported
 from rag.langchain_pipeline import (
     CITATION_RETRY_PROMPT, format_documents, grounded_answer_chain, grounded_comparison_chain, no_context_message,
@@ -189,7 +189,48 @@ def _with_training_objective_excerpt(
     return answer
 
 
-def _with_original_excerpts(answer: str, sources: dict[int, str], question: str) -> str:
+def _joint_excerpt(source: str, answer: str, index: int, question: str = "") -> str:
+    """Rank contiguous source sentences or table rows against the claims citing this block."""
+    def phrases(text):
+        words = re.findall(r"[^\W_]+", text.casefold())
+        return {tuple(words[i:i+n]) for n in (1, 2, 3) for i in range(len(words) - n + 1)}
+
+    targets = [phrases(clause) for clause, refs in citation_clauses(answer) if index in refs]
+    topic = {p for p in phrases(question) if len(p) == 3}
+    lines = [" ".join(line.split()) for line in source.splitlines()]
+    candidates = []
+    for i, line in enumerate(lines):
+        # Keep a table row intact. Join wrapped prose only inside the same paragraph.
+        start = i
+        if "|" not in line and line.endswith((".", "!", "?")):
+            while start > 0:
+                prev = lines[start - 1]
+                outcome = re.search(r"\b[EP]LO\s*\d+\b", prev, re.I)
+                if (not prev or ("|" in prev and not outcome) or prev.endswith((".", "!", "?"))
+                        or len(" ".join(lines[start - 1:i + 1])) > 320):
+                    break
+                start -= 1
+                if outcome or len(prev.split()) <= 3:
+                    break
+        passage = " ".join(lines[start:i + 1])
+        if len(passage) >= 18 and not re.search(r'[\[\]“”]', passage):
+            candidates.append(passage)
+
+    def rank(line):
+        tokens = phrases(line)
+        overlap = max((sum(len(t)**2 for t in target & tokens) for target in targets), default=0)
+        # Prefer a relevant full row or sentence over a title split across cells.
+        complete = "|" in line or line.endswith((".", "!", "?"))
+        shared = len(tokens & topic)
+        return (overlap > 0, complete, overlap + 10 * shared, -len(line))
+
+    best = max(candidates, key=rank, default="")
+    return best if len(best) <= 320 else best[:320].rsplit(" ", 1)[0]
+
+
+def _with_original_excerpts(
+    answer: str, sources: dict[int, str], question: str, *, labels: dict[int, str] | None = None,
+) -> str:
     if not _SOURCE_QUOTE.search(question):
         return answer
     cited = cited_source_indices(answer, max(sources, default=0))
@@ -199,6 +240,10 @@ def _with_original_excerpts(answer: str, sources: dict[int, str], question: str)
     excerpts = []
     for index, source in used.items():
         if any(len(quote) >= 18 and quote in source.casefold() for quote in quotes):
+            continue
+        if labels:
+            if snippet := _joint_excerpt(sources[index], answer, index, question):
+                excerpts.append(f"{labels[index]}\n\n> “{snippet}” [{index}]")
             continue
         claim = set(re.findall(r"[^\W\d_]+", " ".join(
             line for line in answer.splitlines() if f"[{index}]" in line

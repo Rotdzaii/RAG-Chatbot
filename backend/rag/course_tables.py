@@ -44,6 +44,39 @@ def course_table(record: ProgramRecord) -> list[Course]:
     return read_course_rows(record.passages or [])
 
 
+def _same_table_page(left, right):
+    """Only an uninterrupted run of chunks of a known page may share labels."""
+    return (left is not None and getattr(left, "source_file_version_id", None) is not None
+            and left.source_file_version_id == right.source_file_version_id
+            and left.document_id == right.document_id and left.chunk_index + 1 == right.chunk_index
+            and left.page_start and left.page_start == left.page_end == right.page_start == right.page_end)
+
+
+def _table_lines(passages):
+    """Trim partial edge lines in overlapping legacy windows, never merge unrelated text."""
+    parts = list(passages)
+    skip_prefix = False
+    for idx, source in enumerate(parts):
+        lines = source.content.splitlines()
+        if skip_prefix:
+            lines = lines[1:]
+        skip_prefix = False
+        if idx + 1 < len(parts) and _same_table_page(source, parts[idx + 1]):
+            following = parts[idx + 1].content
+            # v2 windows overlap by 150 characters minus trimmed whitespace.
+            # v3 aligns both edges to complete rows, which may repeat verbatim.
+            for size in range(min(150, len(source.content), len(following)), 119, -1):
+                if source.content.endswith(following[:size]):
+                    prefix = source.content[:-size]
+                    if prefix and not prefix.endswith(("\r", "\n")) and "\n" in following[:size]:
+                        skip_prefix = True
+                    if (len(following) > size and following[size] not in "\r\n"
+                            and "\n" in following[:size] and lines):
+                        lines.pop()
+                    break
+        yield source, [line.strip() for line in lines if line.strip()]
+
+
 def read_course_rows(passages) -> list[Course]:
     """Support vertical two-column lists, delimited course rows and semester blocks."""
     result: dict[tuple[str, str | None], Course] = {}
@@ -60,15 +93,10 @@ def read_course_rows(passages) -> list[Course]:
                 item.labelled_terms[int(value)] = source
 
     previous = None
-    mode = None
-    for source in passages:
-        if not source.page_start or previous != source.page_start:
-            mode = None
-        previous = source.page_start
-        lines = [line.strip() for line in source.content.splitlines() if line.strip()]
-        semester = None
-        columns = {}
-        credit_header = False
+    for source, lines in _table_lines(passages):
+        if not _same_table_page(previous, source):
+            mode, semester, credit_header, columns = None, None, False, {}
+        previous = source
         for i, line in enumerate(lines):
             following = lines[i + 1] if i + 1 < len(lines) else ""
             if row := _PLAN_ROW.match(line):
@@ -99,16 +127,17 @@ def read_course_rows(passages) -> list[Course]:
                     if semester and "term" not in columns:
                         add(title, semester, source, term=True, code=code)
                     continue
+            if re.match(r"^(?:ghi chú|nguồn|source|notes?)\s*[:：]", line, re.I):
+                mode, semester, credit_header, columns = None, None, False, {}
+                continue
             if _TABLE_CREDITS.search(line):
                 credit_header = True
             if _LIST.fullmatch(line) and _COLUMN.fullmatch(following):
-                mode = "credits"
+                mode, semester, credit_header, columns = "credits", None, False, {}
             elif re.fullmatch(r"học k[ỳì]|semester", line, re.I) and _LIST.search(following):
-                mode = "schedule"
+                mode, semester, credit_header, columns = "schedule", None, False, {}
             elif heading := _TERM_HEADING.fullmatch(line):
                 mode, semester, credit_header, columns = "block", heading[1], False, {}
-            elif re.match(r"^(?:nguồn|source)\s*:", line, re.I):
-                mode, semester, credit_header, columns = None, None, False, {}
             elif mode == "credits" and _NUMBER.fullmatch(following):
                 add(line, following, source)
             elif mode == "schedule" and _NUMBER.fullmatch(line):

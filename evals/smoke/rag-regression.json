@@ -496,7 +496,8 @@
           ],
           "evidence": "(?:lập trình|cơ sở dữ liệu|kiểm thử|phần mềm)"
         }
-      ]
+      ],
+      "require_source_details": true
     },
     {
       "language": "vi",
@@ -993,6 +994,91 @@
             35
           ],
           "evidence": "71DGAP30022 Tin học ứng dụng 2 2"
+        }
+      ]
+    },
+    {
+      "language": "vi",
+      "outcomes": [
+        "answered"
+      ],
+      "id": "joint-platform-capabilities",
+      "question": "Giả sử sinh viên ngành Quản trị kinh doanh K26 và Kỹ thuật phần mềm K26 cùng xây dựng một nền tảng thương mại điện tử. Dựa trên mục tiêu đào tạo, chuẩn đầu ra và danh mục học phần, hãy phân tích năng lực của từng ngành, đề xuất cách phân chia công việc và giải thích sự bổ trợ giữa hai ngành. Với mỗi nhận định, hãy trích dẫn tên tài liệu, số trang, số dòng và nội dung gốc làm căn cứ.",
+      "sse": true,
+      "require_quote": true,
+      "require_source_quotes": true,
+      "forbid": "\\b(?:dòng|line)\\s*[:#]?\\s*\\d+",
+      "criteria": [
+        {
+          "id": "business-outcome",
+          "source": "business",
+          "answer": "Quản trị kinh doanh K26.{1,650}(?:thị trường|marketing|kinh doanh số|quản trị|quản lý)",
+          "pages": [
+            1,
+            2
+          ],
+          "evidence": "(?:PLO\\s*\\d|chuẩn đầu ra)"
+        },
+        {
+          "id": "business-courses",
+          "source": "business",
+          "answer": "thương mại điện tử|quản trị dự án|phân tích kinh doanh",
+          "pages": [
+            7,
+            11
+          ],
+          "evidence": "ECOM431308.*Thương mại điện tử"
+        },
+        {
+          "id": "software-objective",
+          "source": "software",
+          "answer": "Kỹ thuật phần mềm K26.{1,650}(?:phát triển|thiết kế|lập trình|kiểm thử)",
+          "pages": [
+            1
+          ],
+          "evidence": "mục tiêu đào tạo|triển khai và quản trị dự án"
+        },
+        {
+          "id": "software-outcome",
+          "source": "software",
+          "answer": "Đề xuất phối hợp.{1,850}(?:phối hợp|kết hợp|giúp|bổ trợ|đảm bảo|đáp ứng|bổ sung|phù hợp|hỗ trợ|cùng nhau)",
+          "pages": [
+            2
+          ],
+          "evidence": "ELO\\s*0?\\d"
+        },
+        {
+          "id": "software-courses",
+          "source": "software",
+          "answer": "số dòng chưa được xác minh",
+          "pages": [
+            4,
+            5,
+            6
+          ],
+          "evidence": "(?:lập trình|cơ sở dữ liệu|kiểm thử|phần mềm)"
+        }
+      ],
+      "require_source_details": true
+    },
+    {
+      "id": "table-after-window",
+      "language": "vi",
+      "source": "business",
+      "question": "Học phần ENCO240226 của ngành Quản trị kinh doanh K26 có bao nhiêu tín chỉ?",
+      "sse": true,
+      "outcomes": [
+        "answered"
+      ],
+      "criteria": [
+        {
+          "id": "credit",
+          "citation": 1,
+          "answer": "ENCO240226.{0,9}4 tín chỉ \\[1\\]",
+          "pages": [
+            9
+          ],
+          "evidence": "ENCO240226 Kỹ năng giao tiếp tiếng Anh trung cấp\\s*\\|\\s*4\\b"
         }
       ]
     }

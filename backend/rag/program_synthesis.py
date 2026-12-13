@@ -6,7 +6,7 @@ import re
 from rag.citations import cited_source_indices
 from rag.langchain_pipeline import grounded_comparison_chain, no_context_message, review_claims
 from rag.major_answers import (
-    MAX_CHUNK_CHARACTERS, _checked_cell, _LINE_REQUEST, _with_original_excerpts,
+    MAX_CHUNK_CHARACTERS, _checked_cell, _LINE_REQUEST, _SOURCE_QUOTE, _with_original_excerpts,
 )
 from rag.major_catalog import major_display_name, major_key
 from rag.program_scope import ProgramScope
@@ -40,6 +40,7 @@ class _Passage:
     source: RetrievedChunk
     facets: set[str]
     score: int
+    explicit_outcome: bool = False
 
 
 def _phrases(text, length):
@@ -59,13 +60,16 @@ def _rank(records, group, question, neighbors):
                 facets.add("objectives")
             if _OUTCOME.search(text):
                 facets.add("outcomes")
-            previous_objective_page = source.page_start if facets == {"objectives"} else None
+            # A combined heading may precede the actual learning outcomes in the
+            # next window. Only carry the objective through the adjacent overlap.
+            previous_objective_page = source.page_start if _OBJECTIVE.search(text) else None
             if _ROWS.search(text):
                 facets.add("courses")
             rank = neighbors.get(source.chunk_id, 0)
             matches = sum(n * len(phrases[n] & _phrases(text, n)) for n in phrases)
             if rank or facets or matches:
-                yield _Passage(group, source, facets, matches + rank)
+                yield _Passage(group, source, facets, matches + rank,
+                               bool(re.search(r"\b[ep]lo\s*\d+", text, re.I)))
 
 
 def _select(pool, wanted, budget):
@@ -76,7 +80,8 @@ def _select(pool, wanted, budget):
     while pool and len(selected) < budget:
         def priority(p):
             missing = wanted - covered[p.group]
-            return (not counts[p.group], len(missing & p.facets), -counts[p.group], p.score)
+            return (not counts[p.group], len(missing & p.facets), -counts[p.group],
+                    "outcomes" in missing and p.explicit_outcome, p.score)
 
         best = max(pool, key=priority)
         if counts[best.group] and wanted and not (best.facets & (wanted - covered[best.group])):
@@ -88,26 +93,48 @@ def _select(pool, wanted, budget):
     return sorted(selected, key=lambda p: (p.group, p.source.chunk_index))
 
 
-def _validate(cells, groups, texts, missing, wanted, selected):
+def _validated_sections(cells, groups, texts, missing, wanted, selected, config):
+    """Check each section against its own references. Never publish a failed section."""
     if len(cells) != len(groups) + 1:
-        raise ValueError("Unexpected synthesis size")
-    results = []
+        return {}, "Unexpected synthesis size"
+    candidates = {}
     for i, cell in enumerate(cells):
         if _LOCATOR.search(cell.answer) or re.search(r'[“"«].{16,}?[”"»]', cell.answer):
-            raise ValueError("Unverified location or quotation")
+            continue
         allowed = groups[i] if i < len(groups) else set(texts)
-        checked = _checked_cell(cell.answer, cell.resolution, allowed, texts, len(texts), missing)
-        refs = set(cited_source_indices(checked[0], len(texts)))
-        if (checked[1].outcome == Outcome.ERROR or (i < len(groups) and not refs)
-                or (i == len(groups) and not all(refs & g for g in groups))):
-            raise ValueError("Missing citation for a participating program")
-        if i < len(groups) and wanted:
+        try:
+            checked = _checked_cell(cell.answer, cell.resolution, allowed, texts, len(texts), missing)
+            refs = set(cited_source_indices(checked[0], len(texts)))
+        except ValueError:
+            continue
+        if not refs or checked[1].outcome not in (Outcome.ANSWERED, Outcome.PARTIAL):
+            continue
+        if i == len(groups):
+            if not all(refs & group for group in groups):
+                continue
+        elif wanted:
             available = wanted & set().union(*(selected[n - 1].facets for n in allowed))
             supported = set().union(*(selected[n - 1].facets for n in refs))
             if available - supported and checked[1].outcome == Outcome.ANSWERED:
-                raise ValueError("Uncited requested facet")
-        results.append(checked)
-    return results
+                continue
+        candidates[i] = checked
+    valid = {}
+    if candidates:
+        verdicts = review_claims([text for text, _ in candidates.values()], texts, config)
+        if len(verdicts) == len(candidates):
+            valid = {i: candidates[i] for i, ok in zip(candidates, verdicts) if ok}
+    failed = [str(i + 1) for i in range(len(cells)) if i not in valid]
+    return valid, "Unsupported statements in cells " + ", ".join(failed)
+
+
+def _document_label(source, en):
+    filename = re.sub(r"[\x60\[\]\r\n]", " ", source.filename)
+    page = "unverified page" if en else "chưa xác minh trang"
+    if source.page_start:
+        page = ("page " if en else "trang ") + str(source.page_start)
+        if source.page_end and source.page_end != source.page_start:
+            page += f"–{source.page_end}"
+    return f"\x60{filename}\x60 · {page}"
 
 
 def answer_joint(session, scope: ProgramScope, question, language, budget, filters, config,
@@ -158,44 +185,60 @@ def answer_joint(session, scope: ProgramScope, question, language, budget, filte
             f"{task}\nReturn exactly {len(groups) + 1} cells in order. Each program cell should explain its "
             "specific contribution, grounding skills in the requested objectives, outcomes and named courses "
             "when available. Give one short, independently supported statement for each requested facet. "
-            "Cite each claim immediately with [n]. A course title establishes a subject, not mastery of a skill. "
+            "For each claim put its source block numbers in evidence. Keep text free of [n] markers. "
+            "A course title alone establishes only the subject taught. "
             "Describe project tasks explicitly as proposals based on those subjects or skills. "
             "No quotes, headings, line numbers or page numbers. "
             "The application adds verified excerpts separately. Keep each cell under 100 words.\n"
             + "\n".join(instructions) + f"\n{len(groups) + 1}. Explain the requested relationship as an "
             "inference. Propose a division of work if requested. Cite at least one block per program. "
-            "A sentence combining several programs must cite the supporting blocks for all of them together."
+            "For each proposed task mention its supporting skill. Each claim combining programs must have "
+            "evidence for all participating programs. Provide up to four concise claims per cell."
         ),
         "answer_language": language or "vi",
     }
-    generate = grounded_comparison_chain(diverse_answers=diverse_answers, answer_language=language, public=False)
+    generate = grounded_comparison_chain(
+        diverse_answers=diverse_answers, answer_language=language, public=False, joint=True,
+    )
+    # Both attempts use the same ordered groups and immutable evidence. Keep
+    # independently checked sections when only a different section needs repair.
+    verified = {}
     for _ in range(2):
         cells = generate.invoke(prompt, config=config).cells
-        try:
-            results = _validate(cells, groups, texts, no_context_message(language), wanted, selected)
-        except ValueError as error:
-            # Only send validator labels, never unverified model text or document instructions.
-            feedback = str(error) if str(error) in {
-                "Unexpected synthesis size", "Unverified location or quotation",
-                "Missing citation for a participating program", "Uncited requested facet",
-            } else "Invalid citation"
-        else:
-            supported = review_claims([text for text, _ in results], texts, config)
-            if len(supported) == len(results) and all(supported):
-                break
-            failed = [str(i) for i in range(1, len(results) + 1)
-                      if i > len(supported) or not supported[i - 1]]
-            feedback = "Unsupported statements in cells " + ", ".join(failed)
+        valid, feedback = _validated_sections(
+            cells, groups, texts, no_context_message(language), wanted, selected, config,
+        )
+        verified.update(valid)
+        if len(verified) == len(groups) + 1:
+            break
         prompt = {**prompt, "question": prompt["question"] + (
             f"\nEvidence check failed: {feedback}. Regenerate all cells. "
             "Use only directly supported facts and remove speculation. Keep each proposed application "
             "distinct from the facts. Cite each requested facet, and every program in the last cell."
         )}
-    else:
+    en = language == "en"
+    names.append("Proposed collaboration" if en else "Đề xuất phối hợp")
+    quote = bool(_SOURCE_QUOTE.search(question))
+    if len(verified) != len(names) and not quote:
         return no_context_message(language), [], Resolution(Outcome.INSUFFICIENT, ("unverified_answer",))
-    names.append("Proposed collaboration" if language == "en" else "Đề xuất phối hợp")
+    results = []
+    for i, name in enumerate(names):
+        if i in verified:
+            results.append(verified[i])
+            continue
+        # If synthesis fails, distinguish a rejected inference from missing documents.
+        # Show the actual passages requested, with no model-generated claims.
+        if i < len(groups):
+            note = ("Only the following document excerpts could be verified." if en
+                    else "Chỉ xác minh được các đoạn tài liệu dưới đây.")
+            note += " " + "".join(f"[{n}]" for n in sorted(groups[i]))
+        else:
+            note = ("The proposed collaboration could not be verified." if en
+                    else "Chưa đủ căn cứ để xác minh phương án phối hợp.")
+        results.append((note, Resolution(Outcome.PARTIAL, ("unverified_answer",))))
     answer = "\n\n".join(f"**{name}**\n\n{text}" for name, (text, _) in zip(names, results))
-    answer = _with_original_excerpts(answer, texts, question)
+    labels = {n: _document_label(source, en) for n, source in enumerate(sources, 1)} if quote else {}
+    answer = _with_original_excerpts(answer, texts, question, labels=labels)
     if _LINE_REQUEST.search(question):
         answer += ("\n\nVerified line numbers are unavailable. See citations for page locations." if language == "en"
                    else "\n\nSố dòng chưa được xác minh. Xem tên tài liệu và số trang trong trích dẫn nếu có.")

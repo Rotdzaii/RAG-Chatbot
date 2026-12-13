@@ -607,6 +607,55 @@ class MultiDocumentTests(unittest.TestCase):
                 self.assertNotRegex(result["answer"], "Sai ngành|Bỏ sót|123|Thiếu ô")
                 self.assertEqual(len(result["sources"]), 2)
 
+    def test_verified_joint_sections_survive_a_rejected_recommendation(self):
+        for name, topic in (("Luật", "Pháp luật kinh tế"), ("Toán", "Thống kê ứng dụng")):
+            self.seed(f"Ngành: {name}\nKhóa: K34\nMục tiêu đào tạo và chuẩn đầu ra của ngành {name} "
+                      f"là ứng dụng {topic} vào thực tế.\nHọc phần\nTC\n{topic}\n3")
+        self.plan(["Luật", "Toán"])
+        q = ("Sinh viên ngành Luật K34 và Toán K34 cùng xây dựng một dự án. "
+             "Hãy đề xuất cách phân chia công việc theo học phần của từng ngành. "
+             "Với mỗi nhận định hãy trích dẫn tên tài liệu, số trang, số dòng và nội dung gốc.")
+        cells = ["Pháp luật kinh tế [1].", "Thống kê ứng dụng [2].", "Bịa đặt [1][2]."]
+        with patch("rag.program_synthesis.grounded_comparison_chain") as generate, patch(
+            "rag.program_synthesis.review_claims", side_effect=[[True, False, False], [False, True, False]],
+        ):
+            generate.return_value.invoke.return_value = comparison_column(cells)
+            result = self.ask(q)
+        self.assertEqual(len(result["sources"]), 2)
+        for phrase in ("Pháp luật kinh tế [1]", "Thống kê ứng dụng [2]", "trang 1",
+                       "Số dòng chưa được xác minh", "Chưa đủ căn cứ"):
+            self.assertIn(phrase, result["answer"])
+        self.assertNotRegex(result["answer"], "Bịa đặt|Không có ngữ cảnh")
+        with self.db.sessions() as session:
+            self.assertEqual(session.scalar(select(QuestionTurn.outcome)), "partial")
+
+    def test_joint_excerpts_follow_cited_claims_and_join_wrapped_prose(self):
+        from rag.major_answers import _joint_excerpt
+        answer = "Phân tích kinh doanh [1]. Phát triển ứng dụng di động [2]."
+        source = ("ECOM0123 | Phân tích kinh doanh | 3\nELO5\nPhát triển ứng dụng\n"
+                  "di động đáp ứng yêu cầu thực tế.")
+        self.assertEqual(_joint_excerpt(source, answer, 1), "ECOM0123 | Phân tích kinh doanh | 3")
+        self.assertEqual(_joint_excerpt(source, answer, 2),
+                         "ELO5 Phát triển ứng dụng di động đáp ứng yêu cầu thực tế.")
+        source = "Kỹ năng | PLO 4: Áp dụng kỹ năng\nquản trị trong doanh nghiệp."
+        self.assertEqual(_joint_excerpt(source, "Quản trị trong doanh nghiệp [1].", 1), source.replace("\n", " "))
+        source = "Quản trị nguồn nhân lực\nN2.2 ECOM4412 Thương mại điện tử | 3 | 3"
+        self.assertIn("ECOM4412", _joint_excerpt(source, "Quản trị nguồn nhân lực, Thương mại điện tử [1].", 1,
+                                                "Xây dựng trang thương mại điện tử."))
+
+    def test_claim_citation_contract_does_not_borrow_a_previous_marker(self):
+        from rag.langchain_pipeline import JointAnswer
+        claims = [{"text": "Dữ kiện thứ nhất.", "evidence": [1, 1]},
+                  {"text": "Dữ kiện thứ hai.", "evidence": [2]}]
+
+        def render(items):
+            return JointAnswer(cells=[{"outcome": "answered", "claims": items}]).as_column().cells[0]
+
+        self.assertEqual(render(claims).answer, "Dữ kiện thứ nhất [1]. Dữ kiện thứ hai [2].")
+        for bad in ({"text": "Suy diễn.", "evidence": []}, {"text": "Sai [1]", "evidence": [2]},
+                    {"text": "Sai", "evidence": [0]}):
+            self.assertEqual(render([*claims, bad]).outcome, "insufficient_evidence")
+
     def test_joint_retry_targets_failed_cells_and_revalidates_full_answer(self):
         for name, topic in (("Luật", "Pháp luật"), ("Toán", "Thống kê")):
             self.seed(f"Ngành: {name}\nKhóa: K34\nHọc phần\nTC\n{topic}\n3")
