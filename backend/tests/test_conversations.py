@@ -25,7 +25,7 @@ from rag.conversations import (  # noqa: E402
     get_owned_conversation,
     list_owned_conversations,
     list_owned_messages,
-    list_recent_owned_messages,
+    load_owned_history,
     update_owned_conversation,
 )
 
@@ -114,12 +114,13 @@ class ConversationQueryTests(unittest.TestCase):
         ]
         session.scalars.return_value = list(reversed(chronological))
 
-        history = list_recent_owned_messages(
+        history, previous = load_owned_history(
             session,
             conversation_id,
             user_id,
         )
 
+        self.assertIsNone(previous)
         self.assertEqual(HISTORY_MAX_MESSAGES, 12)
         self.assertEqual(
             [message.content for message in history],
@@ -138,7 +139,7 @@ class ConversationQueryTests(unittest.TestCase):
             SimpleNamespace(role="assistant", content="newest"),
             SimpleNamespace(role="user", content="older-value"),
         ]
-        bounded = list_recent_owned_messages(
+        bounded, _ = load_owned_history(
             session,
             conversation_id,
             user_id,

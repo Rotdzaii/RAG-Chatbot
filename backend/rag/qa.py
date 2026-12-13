@@ -20,9 +20,12 @@ from rag.program_scope import bind_programs, followup_context, normalize_parts
 from rag.program_synthesis import answer_joint, wants_joint
 from rag.major_catalog import MajorCatalog, major_key, read_major_catalog
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
-from rag.query_contract import WEB_ANSWER_LABEL, ExternalPart, HistoryMessage, MajorQuery, QueryProcessingResult
+from rag.query_contract import (
+    WEB_ANSWER_LABEL, ExternalPart, HistoryMessage, MajorQuery, PreviousAnswer, QueryProcessingResult,
+)
 from rag.query_processing import process_query
 from rag.retrieval import RetrievedChunk, curriculum_course
+from rag.source_followup import answer_sources, source_language
 from rag.tracing import LangChainTraceHandler
 from rag.progress import notify, check_connected
 from rag.question_drafts import live_draft
@@ -206,6 +209,7 @@ def answer_question(
     top_k: int = 5,
     *,
     history: Sequence[HistoryMessage] = (),
+    previous: PreviousAnswer | None = None,
     filters: RetrievalFilters | None = None,
     diagnostics: QuestionDiagnostics | None = None,
     diverse_answers: bool = False,
@@ -217,7 +221,12 @@ def answer_question(
     started = perf_counter()
     if _PROGRAM_FACT_REQUEST.search(question) and re.search(r"\b(?:k?\d{2,3}|20\d{2})\b", question, re.I):
         catalog = read_major_catalog(session, filters)
-    if catalog and catalog.code_requests(question):
+    if language := source_language(question):
+        query_result = QueryProcessingResult(
+            action="search", standalone_query=question, clarification=None, history_used=bool(history or previous),
+            elapsed_ms=(perf_counter() - started) * 1000, answer_language=language, use_previous_sources=True,
+        )
+    elif catalog and catalog.code_requests(question):
         language = explicit_answer_language(question) or (
             "en" if re.match(r"\s*(?:what|major|program)\b", question, re.I) else "vi"
         )
@@ -227,6 +236,13 @@ def answer_question(
         )
     else:
         query_result = _recover_mixed_question(process_query(question, history), question)
+        if query_result.use_previous_sources:
+            language = source_language(question, planned=True, default=query_result.answer_language)
+            reuse = bool((history or previous) and language and not query_result.external_parts
+                         and query_result.include_internal
+                         and query_result.scope == "answer" and query_result.action == "search")
+            query_result = replace(query_result, use_previous_sources=reuse,
+                                   answer_language=language if reuse else query_result.answer_language)
     targeted_local_question = _PROGRAM_FACT_REQUEST.search(question) or (
         _PROGRAM_CONTEXT.search(question) and (
             curriculum_course(question) or wants_course_facts(question) or wants_joint(question) or (
@@ -261,10 +277,26 @@ def answer_question(
             "major_queries": [part.model_dump() for part in query_result.major_queries],
             "comparison_criteria": list(query_result.comparison_criteria),
             "include_internal": query_result.include_internal,
+            "use_previous_sources": query_result.use_previous_sources,
             "external_parts": [part.model_dump() for part in query_result.external_parts],
         }
     try:
-        if query_result.action == "clarify":
+        if query_result.use_previous_sources:
+            notify("retrieval")
+            mark_executed("internal")
+            answer, sources, resolution = answer_sources(
+                session, question, previous, query_result.answer_language, filters, top_k,
+            )
+            citations = cited_source_indices(answer, len(sources))
+            if draft := live_draft():
+                draft.checked_answer(answer, sources, citations)
+            result = QuestionAnswer(
+                answer, sources, history_used=query_result.history_used,
+                query_processing_action="clarify" if resolution.outcome == Outcome.CLARIFY else "search",
+                query_processing_elapsed_ms=query_result.elapsed_ms, cited_source_indices=citations,
+                resolution=resolution,
+            )
+        elif query_result.action == "clarify":
             if query_result.clarification is None:
                 raise ValueError("Clarification result is missing clarification text")
             result = _clarification(query_result, query_result.clarification)

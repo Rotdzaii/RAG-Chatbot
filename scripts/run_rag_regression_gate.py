@@ -116,6 +116,15 @@ def grade_claim_probes(case, result):
             if (claims_supported(item["claim"], sources) and reviewed[i]) != item["expect"]]
 
 
+def check_reuse(case, previous, current, result):
+    """Require identical persisted evidence, even for two chunks on the same page."""
+    if "reuse" not in case:
+        return
+    expected = [previous[n] for n in case["reuse"]]
+    if list(current) != list(range(1, len(expected) + 1)) or list(current.values()) != expected:
+        result["failure_reasons"].append("changed_previous_evidence")
+
+
 def evaluate(rubric, report):
     sys.path.insert(0, str(ROOT / "backend"))
     from sqlalchemy import select, text
@@ -126,6 +135,7 @@ def evaluate(rubric, report):
     from rag.models import Document
     from rag.source_health import index_health
     from rag.qa import answer_question
+    from rag.query_contract import HistoryMessage, PreviousAnswer, SourcePointer
     from rag.qa_diagnostics import QuestionDiagnostics
 
     target = make_url(settings.database_url)
@@ -162,12 +172,25 @@ def evaluate(rubric, report):
             if health["active"] != len(hashes):
                 report["index_issues"].append("unexpected_documents")
             return False
+        turns = {}
         for case in rubric["cases"]:
             diagnostics = QuestionDiagnostics()
             try:
+                history, previous = turns[case["after"]] if case.get("after") else ([], None)
                 with session.begin_nested():
-                    result = answer_question(session, case["question"], diagnostics=diagnostics)
+                    result = answer_question(session, case["question"], diagnostics=diagnostics,
+                                             history=history, previous=previous)
                 graded = grade(case, result, diagnostics.plan.get("answer_language"), source_by_id, detect_language)
+                pointers = {n: SourcePointer(citation=n, chunk_id=c.chunk_id, document_id=c.document_id,
+                                             source_file_version_id=c.source_file_version_id)
+                            for n in result.cited_source_indices or () for c in [result.sources[n - 1]]}
+                if case.get("after"):
+                    before = {p.citation: p.model_dump(exclude={"citation"}) for p in previous.sources}
+                    check_reuse(case, before, {n: p.model_dump(exclude={"citation"}) for n, p in pointers.items()}, graded)
+                turns[case["id"]] = (
+                    [*history, HistoryMessage("user", case["question"]), HistoryMessage("assistant", result.answer)],
+                    PreviousAnswer(result.answer, tuple(pointers.values())),
+                )
                 if case.get("claim_probes") and not graded["failure_reasons"]:
                     graded["failure_reasons"].extend(grade_claim_probes(case, result))
                     graded["claim_probes"] = len(case["claim_probes"])
@@ -191,7 +214,7 @@ def evaluate_sse(cases, source_by_id, detect_language):
     from rag.models import Chunk, Conversation, QuestionDraft, QuestionTurn
 
     user = AuthenticatedUser(uuid4())
-    conversation_id = None
+    turns = {}
     results = []
     try:
         with patch.dict(app.dependency_overrides, {get_authenticated_user: lambda: user}), (
@@ -202,15 +225,20 @@ def evaluate_sse(cases, source_by_id, detect_language):
                 result = {"id": case["id"], "failure_reasons": ["missing_sse_result"]}
                 try:
                     request = {"question": case["question"], "request_id": str(request_id)}
-                    if case["id"] == "image-2-career" and conversation_id is not None:
-                        request["conversation_id"] = conversation_id
+                    parent = case.get("after") or case.get("sse_after")
+                    if parent:
+                        request["conversation_id"], previous = turns.pop(parent)
                     response = client.post("/questions/stream", json=request)
                     frames = [json.loads(line[6:]) for line in response.text.splitlines()
                               if line.startswith("data: ")]
                     final = next((frame["response"] for frame in reversed(frames) if "response" in frame), None)
                     if response.status_code == 200 and final:
-                        if case["id"] == "image-2-course":
-                            conversation_id = final["conversation_id"]
+                        if parent and request["conversation_id"] != final["conversation_id"]:
+                            raise ValueError("Follow-up switched conversations")
+                        current = {item["citation"]: (item["document_id"], item["chunk_id"],
+                                                      item.get("source_file_version_id"))
+                                   for item in final["sources"]}
+                        turns[case["id"]] = final["conversation_id"], current
                         with SessionLocal() as session:
                             outcome = session.scalar(select(QuestionTurn.outcome).where(
                                 QuestionTurn.user_id == user.id, QuestionTurn.request_id == request_id,
@@ -231,6 +259,8 @@ def evaluate_sse(cases, source_by_id, detect_language):
                                 sources=numbered, cited_source_indices=refs,
                             )
                             result = grade(case, answer, case["language"], source_by_id, detect_language)
+                            if parent:
+                                check_reuse(case, previous, current, result)
                         if any(
                             detect_language(snapshot.get("answer", "")) not in (None, case["language"])
                             for frame in frames for snapshot in (frame.get("snapshot", frame),)

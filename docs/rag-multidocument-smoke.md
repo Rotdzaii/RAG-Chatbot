@@ -105,6 +105,47 @@ Hệ thống đọc văn bản đã lập chỉ mục, không gọi thêm dịch
 tiêu đề, tài liệu chỉ có ảnh hoặc ô gộp không thể khôi phục từ văn bản vẫn cần đối chiếu
 với bản gốc trước khi bổ sung mẫu kiểm thử.
 
+### Giai đoạn 2.1. Hỏi lại nguồn của lượt trước
+
+Trong cùng cuộc trò chuyện, hỏi số tín chỉ khóa luận của Quản trị kinh doanh K26
+và Kỹ thuật phần mềm K26 với giả định đảo ngược (10 và 6). Kiểm tra câu trả lời
+đính chính thành 6 và 10. Hỏi tiếp “Đoạn nào trong tài liệu nói đến thông tin vừa rồi?”.
+Mở từng trích dẫn để đối chiếu với bảng Quản trị kinh doanh trang 8 và bảng Kỹ thuật
+phần mềm trang 6. Hỏi tiếp “Can you quote source [2]?” để kiểm tra việc thu hẹp
+phạm vi và đổi ngôn ngữ. Số trong tiêu đề chỉ nguồn của lượt trước. Liên kết [1]
+trong câu mới dẫn đến đúng đoạn đã mang số [2] ở lượt trước.
+
+Ca có `after` dùng câu trả lời ngay trước trong cùng hội thoại. `reuse` liệt kê số
+nguồn cần giữ theo thứ tự. Cả hai đường kiểm thử đều so khớp tài liệu, đoạn và
+phiên bản, đồng thời kiểm tra trích đoạn với văn bản trong kho. `sse_after` dùng cho
+ca trước đây chỉ nối hội thoại qua API. Nếu không có nguồn tương ứng, cần hỏi lại
+hoặc nêu rõ phần không thể xác minh. Không suy đoán số dòng từ các xuống dòng
+của văn bản được trích xuất.
+
+#### Cơ sở kỹ thuật và phạm vi áp dụng
+
+- [LangChain](https://docs.langchain.com/oss/python/langchain/short-term-memory)
+  mô tả bộ nhớ theo từng hội thoại và rủi ro do ngữ cảnh cũ. Dùng lịch sử đã lưu
+  của đúng chủ sở hữu. Chỉ lấy tham chiếu từ lượt trả lời liền trước để tránh
+  trộn chủ đề khi lượt đó đã bị dừng hoặc không có nguồn.
+- [Microsoft Azure AI Search](https://learn.microsoft.com/en-us/azure/search/agentic-retrieval-how-to-create-index)
+  khuyến nghị dùng tên tài liệu, trang và mã đoạn cho trích dẫn. Kho hiện có
+  đã lưu đủ các trường này. Đọc lại theo mã đoạn, mã tài liệu và phiên bản
+  trong phạm vi tài liệu đang bật cùng bộ lọc của yêu cầu hiện tại.
+- [Anthropic](https://platform.claude.com/docs/en/build-with-claude/citations)
+  mô tả trích dẫn gắn với vị trí trong tài liệu. Áp dụng nguyên tắc này bằng
+  cách trích văn bản trực tiếp từ đoạn đã kiểm tra, chuẩn hóa khoảng trắng.
+  Lời đáp cũ chỉ giúp chọn đoạn liên quan. Nếu thiếu căn cứ để chọn một câu
+  riêng, có thể hiển thị cả đoạn đã dẫn. Không cần thêm dịch vụ hoặc lập lại chỉ mục.
+
+- [LangGraph](https://docs.langchain.com/oss/python/langgraph/workflows-agents#evaluator-optimizer)
+  mô tả cách dùng kết quả đánh giá để hướng dẫn lần tạo lại. Với câu liên ngành,
+  mỗi phần được giới hạn nguồn theo ngành và tiêu chí. Khi kiểm tra thất bại,
+  lần thử thứ hai nhận loại lỗi hoặc số thứ tự phần chưa được hỗ trợ. Toàn bộ
+  câu trả lời mới vẫn phải qua kiểm tra trước khi công bố.
+
+#### Chạy bộ kiểm thử staging
+
 Chuẩn bị ba PDF khớp SHA-256 trong bộ ca gồm hai ngành K26 và Thiết kế công nghiệp K27. Nạp chúng vào một PostgreSQL/pgvector
 staging đã chạy migration, dùng cùng profile embedding với runner. Dùng runtime
 `staging` đã cấu hình riêng, hoặc database loopback tên `rag_regression_staging`

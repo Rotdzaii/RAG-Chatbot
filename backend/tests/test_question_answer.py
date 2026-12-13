@@ -298,7 +298,7 @@ class QuestionAnswerApiTests(unittest.TestCase):
 
         with (
             patch("rag.router.SessionLocal", return_value=session),
-            patch("rag.router.list_recent_owned_messages") as recent_history,
+            patch("rag.router.load_owned_history") as recent_history,
             patch("rag.router.answer_question") as answer_question,
         ):
             response = self.client.post(
@@ -331,8 +331,8 @@ class QuestionAnswerApiTests(unittest.TestCase):
         with (
             patch("rag.router.SessionLocal", return_value=session),
             patch(
-                "rag.router.list_recent_owned_messages",
-                return_value=history,
+                "rag.router.load_owned_history",
+                return_value=(history, None),
             ) as recent_history,
             patch(
                 "rag.router.answer_question",

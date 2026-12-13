@@ -18,7 +18,7 @@ from rag.conversation_router import ConversationReadState
 from rag.conversations import (
     create_title_from_question,
     get_owned_conversation,
-    list_recent_owned_messages,
+    load_owned_history,
     recall_previous_user_message,
     update_owned_conversation,
 )
@@ -201,12 +201,14 @@ def _answer_question_request(
             notify("query")
             result = QuestionAnswer(recalled, [], cited_source_indices=(), resolution=Resolution(Outcome.ANSWERED))
         else:
+            history, previous = (load_owned_history(session, conversation.id, authenticated_user.id)
+                                 if conversation is not None else ([], None))
             result = answer_question(
                 session,
                 request.question,
                 top_k=request.top_k,
-                **({"history": list_recent_owned_messages(session, conversation.id, authenticated_user.id)}
-                   if conversation is not None else {}),
+                **({"history": history} if conversation is not None else {}),
+                **({"previous": previous} if previous is not None else {}),
                 **({"filters": request.filters} if request.filters is not None else {}),
                 **({"diverse_answers": True} if diverse_answers else {}),
                 **({"web_search_enabled": True} if web_search_enabled else {}),
