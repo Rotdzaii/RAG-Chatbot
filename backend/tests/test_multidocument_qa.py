@@ -607,6 +607,25 @@ class MultiDocumentTests(unittest.TestCase):
                 self.assertNotRegex(result["answer"], "Sai ngành|Bỏ sót|123|Thiếu ô")
                 self.assertEqual(len(result["sources"]), 2)
 
+    def test_joint_retry_targets_failed_cells_and_revalidates_full_answer(self):
+        for name, topic in (("Luật", "Pháp luật"), ("Toán", "Thống kê")):
+            self.seed(f"Ngành: {name}\nKhóa: K34\nHọc phần\nTC\n{topic}\n3")
+        self.plan(["Luật K34", "Toán K34"])
+        question = "Ngành Luật K34 và ngành Toán K34 phối hợp thế nào dựa trên các học phần?"
+        bad = ["Pháp luật [1].", "Chi tiết không xác thực [2].", "Đề xuất kết hợp [1][2]."]
+        good = [bad[0], "Thống kê [2].", bad[2]]
+        with patch("rag.program_synthesis.grounded_comparison_chain") as generate, patch(
+            "rag.program_synthesis.review_claims", side_effect=[[True, False, True], [True, True, True]],
+        ) as review:
+            generate.return_value.invoke.side_effect = [comparison_column(bad), comparison_column(good)]
+            result = self.ask(question)
+            retry = generate.return_value.invoke.call_args.args[0]["question"]
+            self.assertIn("Unsupported statements in cells 2", retry)
+            self.assertIn("courses from [2]", retry)
+            self.assertNotIn("không xác thực", retry + result["answer"])
+            self.assertEqual(review.call_args.args[0], good)
+            self.assertIn("Thống kê [2]", result["answer"])
+
     def test_course_table_does_not_join_different_files_or_use_unlabeled_term_as_credits(self):
         self.seed("Ngành: Luật\nKhóa: K35\nHọc phần\nTC\nKế toán\n2")
         self.seed("Ngành: Luật\nKhóa: K35\nHọc kỳ 7:\n1 | KT1234 | Kế toán | 9")

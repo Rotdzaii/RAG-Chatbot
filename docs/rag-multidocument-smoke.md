@@ -138,6 +138,12 @@ của văn bản được trích xuất.
   Lời đáp cũ chỉ giúp chọn đoạn liên quan. Nếu thiếu căn cứ để chọn một câu
   riêng, có thể hiển thị cả đoạn đã dẫn. Không cần thêm dịch vụ hoặc lập lại chỉ mục.
 
+- [LangGraph](https://docs.langchain.com/oss/python/langgraph/workflows-agents#evaluator-optimizer)
+  mô tả cách dùng kết quả đánh giá để hướng dẫn lần tạo lại. Với câu liên ngành,
+  mỗi phần được giới hạn nguồn theo ngành và tiêu chí. Khi kiểm tra thất bại,
+  lần thử thứ hai nhận loại lỗi hoặc số thứ tự phần chưa được hỗ trợ. Toàn bộ
+  câu trả lời mới vẫn phải qua kiểm tra trước khi công bố.
+
 #### Chạy bộ kiểm thử staging
 
 Chuẩn bị ba PDF khớp SHA-256 trong bộ ca gồm hai ngành K26 và Thiết kế công nghiệp K27. Nạp chúng vào một PostgreSQL/pgvector

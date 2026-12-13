@@ -141,8 +141,15 @@ def answer_joint(session, scope: ProgramScope, question, language, budget, filte
         draft.found_chunks(sources)
     texts = {n: s.content[:MAX_CHUNK_CHARACTERS] for n, s in enumerate(sources, 1)}
     names = [major_display_name(p.major, language) for p in scope.parts]
-    instructions = [f"{i}. {name} — only use " + " ".join(f"[{n}]" for n in sorted(refs))
-                    for i, (name, refs) in enumerate(zip(names, groups), 1)]
+    instructions = []
+    for i, (name, refs) in enumerate(zip(names, groups), 1):
+        allowed = " ".join(f"[{n}]" for n in sorted(refs))
+        requirements = []
+        for facet in sorted(wanted):
+            choices = [f"[{n}]" for n in sorted(refs) if facet in selected[n - 1].facets]
+            if choices:
+                requirements.append(f"{facet} from " + " or ".join(choices))
+        instructions.append(f"{i}. {name} — only use {allowed}. " + ". ".join(requirements))
     # File/page metadata and verbatim excerpts are rendered from validated sources, never generated.
     task = re.split(r"(?<=[.?!])\s+(?=(?:Với mỗi nhận định|Hãy trích|For each claim|Cite )\b)", question, flags=re.I)[0]
     prompt = {
@@ -150,11 +157,14 @@ def answer_joint(session, scope: ProgramScope, question, language, budget, filte
         "question": (
             f"{task}\nReturn exactly {len(groups) + 1} cells in order. Each program cell should explain its "
             "specific contribution, grounding skills in the requested objectives, outcomes and named courses "
-            "when available. Cite each supported claim immediately with [n]. Use every relevant source. "
+            "when available. Give one short, independently supported statement for each requested facet. "
+            "Cite each claim immediately with [n]. A course title establishes a subject, not mastery of a skill. "
+            "Describe project tasks explicitly as proposals based on those subjects or skills. "
             "No quotes, headings, line numbers or page numbers. "
             "The application adds verified excerpts separately. Keep each cell under 100 words.\n"
             + "\n".join(instructions) + f"\n{len(groups) + 1}. Explain the requested relationship as an "
-            "inference. Propose a division of work if requested. Cite at least one block per program."
+            "inference. Propose a division of work if requested. Cite at least one block per program. "
+            "A sentence combining several programs must cite the supporting blocks for all of them together."
         ),
         "answer_language": language or "vi",
     }
@@ -163,14 +173,24 @@ def answer_joint(session, scope: ProgramScope, question, language, budget, filte
         cells = generate.invoke(prompt, config=config).cells
         try:
             results = _validate(cells, groups, texts, no_context_message(language), wanted, selected)
-        except ValueError:
-            results = []
-        if results and all(review_claims([text for text, _ in results], texts, config)):
-            break
-        prompt["question"] += (
-            "\nThe response failed evidence validation. Check all figures, cell count and references. "
-            "Use only supported facts. Cite each requested facet, and every program in the last cell."
-        )
+        except ValueError as error:
+            # Only send validator labels, never unverified model text or document instructions.
+            feedback = str(error) if str(error) in {
+                "Unexpected synthesis size", "Unverified location or quotation",
+                "Missing citation for a participating program", "Uncited requested facet",
+            } else "Invalid citation"
+        else:
+            supported = review_claims([text for text, _ in results], texts, config)
+            if len(supported) == len(results) and all(supported):
+                break
+            failed = [str(i) for i in range(1, len(results) + 1)
+                      if i > len(supported) or not supported[i - 1]]
+            feedback = "Unsupported statements in cells " + ", ".join(failed)
+        prompt = {**prompt, "question": prompt["question"] + (
+            f"\nEvidence check failed: {feedback}. Regenerate all cells. "
+            "Use only directly supported facts and remove speculation. Keep each proposed application "
+            "distinct from the facts. Cite each requested facet, and every program in the last cell."
+        )}
     else:
         return no_context_message(language), [], Resolution(Outcome.INSUFFICIENT, ("unverified_answer",))
     names.append("Proposed collaboration" if language == "en" else "Đề xuất phối hợp")
