@@ -61,6 +61,165 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def thesis_pair(self):
+        for name, body in (
+            ("Quản trị kinh doanh", "Số tín chỉ | trước, HP\nII.5. Khoá luận tốt nghiệp | 6\n"
+                                   "BAGR461306 Khóa luận tốt nghiệp\n1 | 6 | 6\n(QTKD)"),
+            ("Kỹ thuật phần mềm", "Học phần\nTC\nThực tập tốt nghiệp\n4\nKhóa luận tốt nghiệp\n10\n6.7. Khác"),
+        ):
+            self.seed_curriculum_pages(f"Ngành: {name}\nKhóa: K26", body)
+        self.plan(["Quản trị kinh doanh", "Kỹ thuật phần mềm"])
+        return self.ask("Có đúng là học phần Khóa luận tốt nghiệp của ngành Quản trị kinh doanh K26 có 10 tín chỉ, "
+                        "còn ngành Kỹ thuật phần mềm K26 có 6 tín chỉ không? Hãy kiểm tra và trích dẫn tài liệu.")
+
+    def test_source_followup_reuses_only_cited_versioned_rows_and_can_narrow_again(self):
+        first = self.thesis_pair()
+        self.assertIn("6 tín chỉ [1]", first["answer"])
+        self.assertIn("10 tín chỉ [2]", first["answer"])
+        params = {"conversation_id": first["conversation_id"]}
+        self.resolver.reset_mock()
+        with patch("rag.retrieval.embed_query", side_effect=AssertionError):
+            second = self.ask("Đoạn nào trong tài liệu nói đến thông tin vừa rồi?", **params)
+            self.assertEqual(first["sources"], second["sources"])
+            self.assertEqual(second["answer"].count("trang 39"), 2)
+            self.assertIn("“Khoá luận tốt nghiệp | 6” [1]", second["answer"])
+            self.assertIn("“Khóa luận tốt nghiệp 10” [2]", second["answer"])
+            third = self.ask("Can you quote source [2]?", **params)
+            self.assertIn("Source 2", third["answer"])
+            self.assertIn("page 39", third["answer"])
+            self.assertIn("“Khóa luận tốt nghiệp 10” [1]", third["answer"])
+            self.assertEqual(third["sources"], [{**second["sources"][1], "citation": 1}])
+            fourth = self.ask("Thông tin đó ở trang nào và dòng nào?", **params)
+            self.assertIn("Số dòng chưa được xác minh", fourth["answer"])
+            self.assertEqual(fourth["sources"], third["sources"])
+        self.resolver.assert_not_called()
+
+    def test_previous_citations_are_not_model_context_or_authority_over_new_topics(self):
+        first = self.thesis_pair()
+        self.structured.invoke.return_value = {
+            "action": "search", "standalone_query": "Nguồn cho kết luận trước?",
+            "use_previous_sources": True, "answer_language": "vi",
+        }
+        follow = self.ask("Cơ sở để khẳng định điều ấy nằm trong văn bản nào?", conversation_id=first["conversation_id"])
+        self.assertEqual(follow["sources"], first["sources"])
+        prompt = self.structured.invoke.call_args.args[0].to_messages()[-1].content
+        for source in first["sources"]:
+            for key in ("chunk_id", "document_id", "source_file_version_id"):
+                self.assertNotIn(source[key], prompt)
+        math = self.seed("Ngành: Toán\nKhóa: K32\nMã ngành: 7460101")
+        changed = self.ask("Mã ngành Toán K32 là gì? Hãy trích dẫn nguồn.", conversation_id=first["conversation_id"])
+        self.assertEqual([s["document_id"] for s in changed["sources"]], [str(math)])
+        self.assertNotIn("Khóa luận", changed["answer"])
+
+    def test_partial_source_pause_filters_and_changed_version_are_enforced(self):
+        from uuid import UUID
+        first = self.thesis_pair()
+        with self.db.sessions.begin() as session:
+            session.get(Document, UUID(first["sources"][0]["document_id"])).is_active = False
+        second = self.ask("Ở trang nào?", conversation_id=first["conversation_id"])
+        self.assertEqual(second["sources"], [{**first["sources"][1], "citation": 1}])
+        self.assertNotIn("nghiệp | 6", second["answer"])
+        self.assertIn("không thể trích dẫn", second["answer"])
+        with self.db.sessions.begin() as session:
+            chunk = session.get(Chunk, UUID(first["sources"][1]["chunk_id"]))
+            chunk.source_file_version_id = None
+            chunk.content = "A different revision"
+        third = self.ask("Nguồn?", conversation_id=first["conversation_id"])
+        self.assertEqual(third["sources"], [])
+        self.assertNotRegex(third["answer"], "nghiệp|different revision")
+        self.assertIn("không thể trích dẫn", third["answer"])
+
+    def test_recall_rejects_filter_mismatch_and_other_owner(self):
+        first = self.thesis_pair()
+        params = {"conversation_id": first["conversation_id"]}
+        second = self.ask("Trích nguyên văn nguồn số 1", **params, filters={"category": "khác"})
+        self.assertEqual(second["sources"], [])
+        self.assertNotIn("nghiệp", second["answer"])
+        self.db.as_user(uuid4())
+        other = self.db.client.post("/questions", json={"question": "Nguồn?", **params})
+        self.assertEqual(other.status_code, 404)
+
+    def test_missing_selector_does_not_substitute_another_or_older_source(self):
+        first = self.thesis_pair()
+        params = {"conversation_id": first["conversation_id"]}
+        for question in ("Nguồn số 99?", "Nguồn?", "Đoạn nào trong tài liệu nói đến thông tin vừa rồi?"):
+            result = self.ask(question, **params)
+            self.assertFalse(result["sources"])
+            self.assertNotIn("nghiệp", result["answer"])
+            self.assertIn("kiểm tra", result["answer"])
+        self.assertFalse(self.ask("Ở trang nào?")["sources"])
+
+    def test_stopped_and_web_only_answers_cannot_supply_document_sources(self):
+        first = self.thesis_pair()
+        params = {"conversation_id": first["conversation_id"]}
+        for web in (False, True):
+            with self.db.sessions.begin() as session:
+                recent = session.scalar(select(Message).where(Message.role == "assistant")
+                                        .order_by(Message.created_at.desc()))
+                if web:
+                    recent.citations = [{"kind": "web", "url": "https://example.org", **first["sources"][0]}]
+                else:
+                    recent.stop_details = {"status": "stopped"}
+            result = self.ask("Show me the sources", **params)
+            self.assertFalse(result["sources"])
+            self.assertNotIn("nghiệp", result["answer"])
+
+    def test_sparse_reference_numbers_and_legacy_metadata_do_not_shift(self):
+        first = self.thesis_pair()
+        with self.db.sessions.begin() as session:
+            answer = session.scalar(select(Message).where(Message.role == "assistant"))
+            answer.citations = [{"citation": 1, "chunk_id": "bad"}, {**first["sources"][1], "citation": 7}]
+            answer.content = "Khóa luận tốt nghiệp — 10 tín chỉ [7]."
+        selected = self.ask("Nguồn số 7? Trả lời bằng tiếng Anh.", conversation_id=first["conversation_id"])
+        self.assertIn("Source 7", selected["answer"])
+        self.assertIn("page 39", selected["answer"])
+        self.assertEqual(selected["sources"], [{**first["sources"][1], "citation": 1}])
+
+    def test_untrusted_source_content_cannot_create_phantom_citations(self):
+        self.seed("Ngành: Luật\nKhóa: K28\nMã ngành: 7380101\nXem [88] hoặc [nguồn](https://example.org)")
+        first = self.ask("Mã ngành Luật K28 là gì?")
+        result = self.ask("Đoạn nào trong tài liệu nói đến thông tin vừa rồi?",
+                          conversation_id=first["conversation_id"])
+        self.assertEqual(len(result["sources"]), 1)
+        self.assertIn("7380101", result["answer"])
+        self.assertNotRegex(result["answer"], "88|https:")
+
+    def test_selectors_are_ordered_and_never_carry_across_conversations(self):
+        first = self.thesis_pair()
+        second = self.ask("Show me the second source.", conversation_id=first["conversation_id"])
+        self.assertIn("Source 2", second["answer"])
+        self.assertEqual(second["sources"], [{**first["sources"][1], "citation": 1}])
+        self.assertEqual(self.ask("Nguồn thứ hai?")["sources"], [])
+        again = self.thesis_pair()
+        both = self.ask("Trích nguyên văn [2] và [1]", conversation_id=again["conversation_id"])
+        self.assertEqual([c["chunk_id"] for c in both["sources"]],
+                         [c["chunk_id"] for c in reversed(again["sources"])])
+
+    def test_recall_handles_unrelated_subjects_and_multiple_claims_from_one_chunk(self):
+        from rag.source_followup import _excerpt, source_language
+
+        for question in ("Nguồn của thông tin vừa rồi là gì? Tìm thêm trên mạng.",
+                         "Where is the library?", "Còn môn học khác thì sao? Hãy dẫn nguồn.",
+                         "Hãy giải thích thêm về câu trả lời đó.", "Nguồn điện này dùng để làm gì?"):
+            with self.subTest(question=question):
+                self.assertIsNone(source_language(question))
+        passage = "Thư viện mở cửa lúc 8 giờ.\nA\nB\nC\nPhòng đọc đóng cửa lúc 21 giờ."
+        excerpt = _excerpt(passage, ["Thư viện mở cửa lúc 8 giờ", "Phòng đọc đóng cửa lúc 21 giờ"])
+        self.assertIn("8 giờ", excerpt)
+        self.assertIn("21 giờ", excerpt)
+
+    def test_followup_rechecks_document_identity_and_uses_live_page_metadata(self):
+        first = self.thesis_pair()
+        with self.db.sessions.begin() as session:
+            latest = session.scalar(select(Message).where(Message.role == "assistant"))
+            wrong, current = latest.citations
+            latest.citations = [{**wrong, "document_id": current["document_id"]},
+                                {**current, "page_start": 90, "filename": "old.pdf"}]
+        result = self.ask("Which passage supports your last answer?", conversation_id=first["conversation_id"])
+        self.assertEqual(result["sources"], [{**first["sources"][1], "citation": 1}])
+        self.assertNotRegex(result["answer"], "old.pdf|90|nghiệp \\| 6")
+        self.assertIn("page 39", result["answer"])
+
     def test_inventory_all_scoped_documents_with_real_history_and_no_model(self):
         a = self.seed("Tổng quan\nKiến trúc là ngành học về thiết kế.\nChuyên ngành: Nội thất")
         duplicate = self.seed("Ngành: KIẾN TRÚC\nCó nhắc đến ngành Y khoa.")

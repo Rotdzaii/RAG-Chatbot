@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -68,6 +69,13 @@ Choose action=clarify when an essential subject or intent is missing and cannot 
 resolved from history. A named VLU program plus a request for its objectives, learning
 outcomes or coursework is enough to search. Asking for the source title, page, line or
 verbatim excerpts is a requirement for the answer, not a reason to ask the user to name a file. Put one concise clarification question in clarification.
+
+Set use_previous_sources=true ONLY if the entire current request is to locate,
+quote or show evidence already cited in the immediately preceding answer.
+This includes paraphrases asking where that information came from. For this
+intent use action=search, include_internal=true, external_parts=[] and scope=answer.
+Keep explicit citation selectors intact. Use false for new facts, a change
+of subject, requests to search the web or a new question asking for citations.
 
 The current question has priority when the user changes topic. Never force a new
 topic back to an older subject. Do not invent a subject, program, policy, or fact.
@@ -172,6 +180,7 @@ class QueryDecision(BaseModel):
     scope: Literal["answer", "compare", "inventory"] = "answer"
     major_queries: list[MajorQuery] = Field(default_factory=list, max_length=MAX_MAJOR_QUERIES)
     comparison_criteria: list[ComparisonCriterion] = Field(default_factory=list, max_length=4)
+    use_previous_sources: bool = False
     include_internal: bool = True
     external_parts: list[ExternalPart] = Field(default_factory=list, max_length=3)
 
@@ -201,6 +210,21 @@ class QueryDecision(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class PreviousAnswer:
+    """Server-only grounding handles, kept separate from the model's history."""
+    content: str
+    sources: tuple["SourcePointer", ...]
+
+
+class SourcePointer(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    citation: int = Field(gt=0, strict=True)
+    chunk_id: UUID
+    document_id: UUID
+    source_file_version_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class HistoryMessage:
     role: Literal["user", "assistant"]
     content: str
@@ -221,6 +245,7 @@ class QueryProcessingResult:
     external_parts: tuple[ExternalPart, ...] = ()
     search_query: str | None = None
     answer_language: str | None = None
+    use_previous_sources: bool = False
 
 
 def query_processing_config(

@@ -4,6 +4,7 @@ import re
 from typing import Literal
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import case, delete, select, update
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,8 @@ from rag.query_contract import (
     HISTORY_MAX_TURNS,
     WEB_ANSWER_LABEL,
     HistoryMessage,
+    PreviousAnswer,
+    SourcePointer,
 )
 
 
@@ -104,14 +107,28 @@ def _cited_chunk_ids(message: Message) -> set[UUID]:
     return ids
 
 
-def list_recent_owned_messages(
+def _previous_answer(message: Message) -> PreviousAnswer | None:
+    if message.role != "assistant" or getattr(message, "stop_details", None):
+        return None
+    sources = []
+    for item in getattr(message, "citations", None) or ():
+        if not isinstance(item, dict) or item.get("kind") == "web":
+            continue
+        with suppress(ValidationError):
+            sources.append(SourcePointer.model_validate(item))
+    if not sources or len({s.citation for s in sources}) != len(sources):
+        return None
+    return PreviousAnswer(message.content, tuple(sources))
+
+
+def load_owned_history(
     session: Session,
     conversation_id: UUID,
     user_id: UUID,
     *,
     max_messages: int = HISTORY_MAX_MESSAGES,
     max_characters: int = HISTORY_MAX_CHARACTERS,
-) -> list[HistoryMessage]:
+) -> tuple[list[HistoryMessage], PreviousAnswer | None]:
     statement = (
         select(Message)
         .join(Conversation, Conversation.id == Message.conversation_id)
@@ -121,6 +138,9 @@ def list_recent_owned_messages(
         .limit(max_messages)
     )
     newest_first = list(session.scalars(statement))[:max_messages]
+    # Capture just the immediate turn before filtering. Never fall back to
+    # older sources if this answer was stopped, uncited or has since expired.
+    previous = _previous_answer(newest_first[0]) if newest_first else None
     history_with_sources = []
     for message in reversed(newest_first):
         if message.role not in {"user", "assistant"}:
@@ -177,7 +197,7 @@ def list_recent_owned_messages(
             remaining -= len(content)
         messages = bounded
 
-    return messages
+    return messages, previous
 
 
 def update_owned_conversation(

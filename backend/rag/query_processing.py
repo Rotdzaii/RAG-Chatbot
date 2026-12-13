@@ -195,5 +195,6 @@ def process_query(
         include_internal=decision.include_internal,
         external_parts=tuple(decision.external_parts),
         search_query=decision.search_query,
+        use_previous_sources=decision.use_previous_sources,
         answer_language=language,
     )

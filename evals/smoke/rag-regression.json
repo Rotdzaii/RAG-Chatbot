@@ -113,7 +113,8 @@
       ],
       "require_quote": true,
       "forbid": "\\b(?:dòng|lines?)\\s*(?:số\\s*)?[:#]?\\s*\\d+",
-      "sse": true
+      "sse": true,
+      "sse_after": "image-2-course"
     },
     {
       "id": "explicit-vietnamese",
@@ -816,6 +817,182 @@
             8
           ],
           "evidence": "\\b6\\b.*Pháp luật đại cương"
+        }
+      ]
+    },
+    {
+      "id": "thesis-credit-check",
+      "language": "vi",
+      "question": "Có đúng là học phần Khóa luận tốt nghiệp của ngành Quản trị kinh doanh K26 có 10 tín chỉ, còn ngành Kỹ thuật phần mềm K26 có 6 tín chỉ không? Hãy kiểm tra và trích dẫn tài liệu.",
+      "outcomes": [
+        "answered"
+      ],
+      "sse": true,
+      "criteria": [
+        {
+          "id": "business-8",
+          "source": "business",
+          "citation": 1,
+          "answer": "Quản trị kinh doanh K26.{0,16}Khóa luận tốt nghiệp.{0,8}6 tín chỉ \\[1\\]",
+          "pages": [
+            8
+          ],
+          "evidence": "(?:Khoá|Khóa) luận tốt nghiệp \\| 6"
+        },
+        {
+          "id": "software-6",
+          "source": "software",
+          "citation": 2,
+          "answer": "Kỹ thuật phần mềm K26.{0,16}Khóa luận tốt nghiệp.{0,8}10 tín chỉ \\[2\\]",
+          "pages": [
+            6
+          ],
+          "evidence": "Khóa luận tốt nghiệp 10"
+        }
+      ]
+    },
+    {
+      "id": "previous-passages",
+      "language": "vi",
+      "question": "Đoạn nào trong tài liệu nói đến thông tin vừa rồi?",
+      "outcomes": [
+        "answered"
+      ],
+      "sse": true,
+      "after": "thesis-credit-check",
+      "reuse": [
+        1,
+        2
+      ],
+      "require_source_quotes": true,
+      "criteria": [
+        {
+          "id": "business-8",
+          "source": "business",
+          "citation": 1,
+          "answer": "Quan_tri_kinh_doanh_K26\\.pdf.{0,10}trang 8.{0,10}“(?:Khoá|Khóa) luận tốt nghiệp \\| 6” \\[1\\]",
+          "pages": [
+            8
+          ],
+          "evidence": "(?:Khoá|Khóa) luận tốt nghiệp \\| 6"
+        },
+        {
+          "id": "software-6",
+          "source": "software",
+          "citation": 2,
+          "answer": "Ky_thuat_phan_mem_K26\\.pdf.{0,10}trang 6.{0,10}“Khóa luận tốt nghiệp 10” \\[2\\]",
+          "pages": [
+            6
+          ],
+          "evidence": "Khóa luận tốt nghiệp 10"
+        }
+      ]
+    },
+    {
+      "id": "previous-select-en",
+      "language": "en",
+      "question": "Can you quote source [2]?",
+      "outcomes": [
+        "answered"
+      ],
+      "sse": true,
+      "after": "previous-passages",
+      "reuse": [
+        2
+      ],
+      "require_source_quotes": true,
+      "criteria": [
+        {
+          "id": "software-6",
+          "source": "software",
+          "citation": 1,
+          "answer": "Source 2.*page 6.{0,10}“Khóa luận tốt nghiệp 10” \\[1\\]",
+          "pages": [
+            6
+          ],
+          "evidence": "Khóa luận tốt nghiệp 10"
+        }
+      ]
+    },
+    {
+      "id": "previous-missing",
+      "language": "vi",
+      "question": "Cho tớ xem nguồn số 9.",
+      "sse": true,
+      "after": "previous-select-en",
+      "reuse": [],
+      "outcomes": [
+        "clarification"
+      ],
+      "uncited": true,
+      "criteria": [
+        {
+          "id": "clarify",
+          "answer": "không thấy nguồn"
+        }
+      ],
+      "forbid": "Khóa luận|\\.pdf|\\[\\d+\\]"
+    },
+    {
+      "id": "previous-pages",
+      "language": "vi",
+      "question": "Bạn dựa vào đâu để kết luận như vậy?",
+      "outcomes": [
+        "answered"
+      ],
+      "sse": true,
+      "after": "k27-cross-page",
+      "reuse": [
+        1,
+        2
+      ],
+      "require_source_quotes": true,
+      "criteria": [
+        {
+          "id": "industrial-1",
+          "source": "industrial",
+          "citation": 1,
+          "answer": "trang 1\\b.{0,180}7210402.{0,50}\\[1\\]",
+          "pages": [
+            1
+          ],
+          "evidence": "7210402"
+        },
+        {
+          "id": "industrial-39",
+          "source": "industrial",
+          "citation": 2,
+          "answer": "trang 39\\b.{0,180}TKCN\\s*[-–—]\\s*K27.{0,50}\\[2\\]",
+          "pages": [
+            39
+          ],
+          "evidence": "TKCN\\s*[-–—]\\s*K27"
+        }
+      ]
+    },
+    {
+      "id": "previous-numbered-line",
+      "language": "vi",
+      "question": "Thông tin này ở trang nào, dòng nào? Chỉ trích nguyên văn nguồn số 2.",
+      "outcomes": [
+        "answered"
+      ],
+      "sse": true,
+      "after": "paired-identifiers",
+      "reuse": [
+        2
+      ],
+      "require_source_quotes": true,
+      "criteria": [
+        {
+          "id": "industrial-35",
+          "source": "industrial",
+          "citation": 1,
+          "answer": "trang 35\\b.{0,180}71DGAP30022 Tin học ứng dụng 2 2.*\\[1\\].*Số dòng chưa được xác minh",
+          "pages": [
+            35
+          ],
+          "evidence": "71DGAP30022 Tin học ứng dụng 2 2"
         }
       ]
     }

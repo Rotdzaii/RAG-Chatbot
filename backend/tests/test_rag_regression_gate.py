@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from run_rag_regression_gate import RUBRIC, grade
+from run_rag_regression_gate import RUBRIC, check_reuse, grade
 
 
 class RegressionGateTests(unittest.TestCase):
@@ -64,6 +64,17 @@ class RegressionGateTests(unittest.TestCase):
         self.assertIn("quote_source_mismatch", grade(case, result, "vi", mapping, lambda _: "vi")["failure_reasons"])
         result.answer = f"> “{a}” [1]\n\n> “{b}” [2]"
         self.assertIn("unknown_quote_reference", grade(case, result, "vi", mapping, lambda _: "vi")["failure_reasons"])
+
+    def test_followup_gate_requires_same_document_chunk_and_version_in_order(self):
+        case = {"reuse": [3]}
+        previous = {1: ("doc", "a", "v1"), 3: ("doc", "b", "v1")}
+        result = {"failure_reasons": []}
+        check_reuse(case, previous, {1: previous[3]}, result)
+        self.assertFalse(result["failure_reasons"])
+        for replacement in (previous[1], ("doc", "b", "v2"), ("other", "b", "v1")):
+            result = {"failure_reasons": []}
+            check_reuse(case, previous, {1: replacement}, result)
+            self.assertIn("changed_previous_evidence", result["failure_reasons"])
 
     def test_genuinely_missing_course_cannot_pass_if_model_guesses(self):
         case = self.cases["genuinely-missing-course"]
