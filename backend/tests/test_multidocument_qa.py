@@ -798,6 +798,145 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertEqual(self.ask("Mã ngành Kỹ thuật phần mềm K26 là gì?")["sources"], [])
         self.assertIsNone(subject_name("Major: Software Engineering\nProgram name: Industrial Design"))
 
+    def test_reformatted_programs_resolve_the_reported_pair_with_current_page_citations(self):
+        business = self.seed_curriculum_pages(
+            "Phụ lục\nTrường Đại học Văn Lang\n1. Chương trình đào tạo\n"
+            "Ngành đào tạo: QUẢN TRỊ KINH DOANH — Mã số: 7340101\nKhóa tuyển sinh: K27 (2021); Thời gian: 4 năm",
+            "Các môn chuyên\nngành\nThẩm mỹ hình khối",
+        )
+        software = self.seed_curriculum_pages(
+            "Trường Đại học Văn Lang\nChương trình đào tạo\nKỸ THUẬT PHẦN MỀM – K27\n"
+            "Tên ngành: Kỹ thuật phần mềm\nMã ngành: 7480103",
+            "Tên ngành: KỸ THUẬT PHẦN MỀM\nMã ngành: 7480103",
+        )
+        question = "Mã ngành của ngành Quản trị kinh doanh K27 và ngành Kỹ thuật phần mềm K27 lần lượt là gì?"
+        for query, ids, codes in (
+            (question, [business, software], ["7340101", "7480103"]),
+            ("What are the major codes for Software Engineering K27 and Business Administration K27?",
+             [software, business], ["7480103", "7340101"]),
+        ):
+            result = self.ask(query)
+            self.assertEqual(re.findall(r"\d{7}", result["answer"]), codes)
+            self.assertEqual([(s["document_id"], s["page_start"]) for s in result["sources"]],
+                             [(doc, 1) for doc in ids])
+        self.assertEqual(self.ask(question.replace("K27", "K26"))["sources"], [])
+        self.assertIn("7340101", self.ask("Mã ngành Quản trị kinh doanh tuyển sinh năm 2021 là gì?")["answer"])
+        self.resolver.assert_not_called()
+
+    def test_identification_after_front_matter_uses_the_declaring_page(self):
+        doc = self.seed_curriculum_pages(
+            "Thông báo\nQuyết định ban hành kèm theo\nMục lục",
+            "Mã ngành | Khoá tuyển sinh | Tên ngành\n7220201 | K31 | Ngôn ngữ Anh",
+        )
+        answer = self.ask("Mã ngành Ngôn ngữ Anh K31 là gì?")
+        self.assertIn("7220201 [1]", answer["answer"])
+        self.assertEqual([(s["document_id"], s["page_start"]) for s in answer["sources"]], [(doc, 39)])
+        self.assertEqual(self.ask("Mã ngành Ngôn ngữ Anh tuyển sinh năm 2025 là gì?")["sources"], [])
+        self.resolver.assert_not_called()
+
+    def test_varied_field_order_separators_and_unicode_do_not_change_identification(self):
+        from itertools import permutations
+        from unicodedata import normalize
+        from rag.program_fields import extract_fields
+
+        fields = ("Tên ngành đào tạo", "Mã số ngành", "Khóa tuyển sinh")
+        values = ("Toán ứng dụng", "7460112", "K 32 (2026)")
+        for order in permutations(range(3)):
+            for sep in (": ", "：", " = ", "\n", " | "):
+                rows = [fields[i] + sep + values[i] for i in order]
+                data = normalize("NFD", "\r\n".join(rows).replace(" ", "\u00a0"))
+                with self.subTest(order=order, sep=sep):
+                    record = extract_fields(data)
+                    self.assertEqual(record.names, {"toán ứng dụng": "Toán ứng dụng"})
+                    self.assertEqual(record.codes, {"7460112"})
+                    self.assertEqual(record.cohorts, {"k32"})
+                    self.assertEqual(record.intakes, {"2026"})
+
+    def test_packed_columns_and_multiple_rows_do_not_silently_select_the_first_program(self):
+        from rag.program_fields import extract_fields
+
+        for text in ("Khóa: K32    Tên ngành: Toán ứng dụng   Mã ngành: 7460112",
+                     "Tên ngành     Mã ngành     Khóa\nToán ứng dụng    7460112      K32",
+                     "Tên ngành\tMã ngành\tKhóa\nToán ứng dụng\t7460112\tK32"):
+            with self.subTest(text=text):
+                fields = extract_fields(text)
+                self.assertEqual(fields.names, {"toán ứng dụng": "Toán ứng dụng"})
+                self.assertEqual(fields.codes, {"7460112"})
+                self.assertEqual(fields.cohorts, {"k32"})
+        table = "Tên ngành | Mã ngành | Khóa\nToán | 7460101 | K30\nLuật | 7380101 | K30"
+        self.assertIsNone(subject_name(table))
+        self.assertEqual(extract_fields(table).codes, {"7460101", "7380101"})
+        self.seed("Ngành: Toán\nMã ngành: 7460101 hoặc 7380101\nKhóa: K30")
+        self.assertEqual(self.ask("Mã ngành Toán K30 là gì?")["sources"], [])
+
+    def test_conflicting_and_unrelated_values_cannot_supply_program_codes(self):
+        for name, row in (("Toán", "Mã ngành: 7654321"), ("Luật", "Tên ngành: Hóa học"),
+                          ("Kiến trúc", "Khóa: K34")):
+            self.seed_curriculum_pages(f"Ngành: {name}\nMã ngành: 7123456\nKhóa: K33", row)
+            with self.subTest(name=name):
+                self.assertEqual(self.ask(f"Mã ngành {name} K33 là gì?")["sources"], [])
+        self.seed("Ngành: Vật lý\nKhóa: K33\nMã số: 7123456")
+        self.assertEqual(self.ask("Mã ngành Vật lý K33 là gì?")["sources"], [])
+        self.assertIsNone(subject_name("Ngành: Chưa xác định\nMã ngành: 7123456"))
+        self.assertIsNone(subject_name("Ví dụ\nNgành: Toán\nMã ngành: 7123456"))
+
+    def test_upload_and_replacement_use_only_the_new_layout_and_version(self):
+        from test_extraction import create_two_page_pdf
+
+        self.db.as_user(self.db.admin)
+        initial = create_two_page_pdf("Major: Software Engineering; Cohort: K30; Major code: 7111111", "Page two")
+        response = self.db.client.post("/documents", files={"file": ("K30.pdf", initial, "application/pdf")})
+        doc = response.json()["document_id"]
+        self.db.as_user(uuid4())
+        question = "What is the major code for Software Engineering K30?"
+        first = self.ask(question)
+        self.assertIn("7111111 [1]", first["answer"])
+        replacement = create_two_page_pdf(
+            "Contents", "Program code | Program name | Cohort\n7222222 | Software Engineering | K31",
+        )
+        self.db.as_user(self.db.admin)
+        result = self.db.client.put(f"/admin/knowledge-sources/{doc}/file",
+                                    files={"file": ("still-K30.pdf", replacement, "application/pdf")})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.db.as_user(uuid4())
+        self.assertEqual(self.ask(question)["sources"], [])
+        latest = self.ask(question.replace("K30", "K31"))
+        self.assertIn("7222222 [1]", latest["answer"])
+        source, = latest["sources"]
+        self.assertEqual((source["document_id"], source["page_start"]), (doc, 2))
+        self.assertNotEqual(source["source_file_version_id"], first["sources"][0]["source_file_version_id"])
+        self.resolver.assert_not_called()
+
+    def test_explicit_code_request_does_not_use_examples_when_catalog_has_no_match(self):
+        self.seed_curriculum_pages("Hướng dẫn điền phiếu\nVí dụ minh họa\nHọ tên: Sinh viên A",
+                                   "Tên ngành: Kế toán\nKhóa: K31\nMã ngành: 7340301")
+        self.seed_curriculum_pages("Ngành: Luật\nKhóa: K31",
+                                   "Phụ lục. Ví dụ minh họa\nHọ tên: Sinh viên B\nMã ngành: 7340101")
+        for question in ("Mã ngành Kế toán K31 là gì?", "Mã ngành Luật K31 là gì?",
+                         "What is the major code for Accounting K31?"):
+            with self.subTest(question=question):
+                result = self.ask(question)
+                self.assertEqual(result["sources"], [])
+                self.assertNotRegex(result["answer"], r"\d{7}")
+        self.resolver.assert_not_called()
+        self.db.model.assert_not_called()
+
+    def test_semantic_code_search_checks_the_section_before_the_selected_chunk(self):
+        from langchain_core.documents import Document as Passage
+        from rag.major_answers import _verified_code_hits
+
+        self.seed_curriculum_pages("Ngành: Luật\nKhóa: K31\nMã ngành: 7380101\nTài liệu tham khảo",
+                                   "Mã ngành: 7340101\nThời gian đào tạo: 4 năm")
+        with self.db.sessions() as session:
+            hits = [Passage(page_content=c.content, metadata={
+                "chunk_id": str(c.id), "source_file_version_id": str(c.source_file_version_id)
+            }) for c in session.scalars(select(Chunk).order_by(Chunk.chunk_index))]
+            kept = _verified_code_hits(session, None, hits)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].page_content, "Ngành: Luật\nKhóa: K31\nMã ngành: 7380101")
+        self.assertEqual(kept[0].metadata, hits[0].metadata)
+        self.assertIn("Tài liệu tham khảo", hits[0].page_content)
+
     def seed_compiled_programs(self):
         business = self.seed("Bản biên soạn\n1\nTRƯỜNG ĐẠI HỌC VĂN LANG • DỮ LIỆU KIỂM THỬ\n"
                              "Chương trình đào tạo\nQuản trị kinh doanh – K26 (nhãn bộ dữ liệu)\n"

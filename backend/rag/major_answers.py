@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import combinations, zip_longest
+from uuid import UUID
 import re
 
 from langchain_core.documents import Document
@@ -14,7 +15,8 @@ from rag.langchain_pipeline import (
     review_claims,
 )
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
-from rag.major_catalog import PROGRAM_CODE_FIELD, MajorCatalog, major_display_name, major_key
+from rag.major_catalog import MajorCatalog, major_display_name, major_key
+from rag.program_fields import PROGRAM_CODE_FIELD, declaration_text, extract_fields
 from rag.program_evidence import read_program_records
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import MajorQuery
@@ -83,7 +85,9 @@ def _exact_program_facts(
     for _, pattern in _PROGRAM_FACTS:
         values = {}
         for index, source in sources.items():
-            for value in re.findall(pattern, source, re.I):
+            matches = (extract_fields(source).codes if pattern == PROGRAM_CODE_FIELD
+                       else re.findall(pattern, source, re.I))
+            for value in matches:
                 values.setdefault(value.replace(",", "."), index)
         facts.append(values)
     if any(len(values) != 1 for values in facts):
@@ -385,6 +389,29 @@ def _search_query(name: str, question: str, criterion: str | None) -> str:
     return " — ".join([*missing, question])
 
 
+def _verified_code_hits(session, filters, hits: list[Document]) -> list[Document]:
+    """Check code-bearing search hits against the same version and section as direct lookup."""
+    candidates = {UUID(str(hit.metadata["chunk_id"])) for hit in hits
+                  if hit.metadata.get("source_file_version_id") and re.search(r"\b[0-9]{7}\b", hit.page_content)}
+    valid = set()
+    if candidates:
+        for record in read_program_records(session, filters, headers=candidates):
+            if record.name and not (record.ambiguous or record.mixed_versions) and len(record.codes) == 1:
+                source = next(iter(record.codes.values()))
+                valid.add(source.chunk_id)
+    rejected = {str(chunk_id) for chunk_id in candidates - valid}
+    result = []
+    for hit in hits:
+        if str(hit.metadata.get("chunk_id")) in rejected:
+            continue
+        # Keep the source ID and page but never include illustrative lines
+        # in the model's input for an official field.
+        clean, _ = declaration_text(hit.page_content)
+        if clean.strip():
+            result.append(hit if clean == hit.page_content else hit.model_copy(update={"page_content": clean}))
+    return result
+
+
 def _eligible_passages(hits: list[Document], criterion: str | None, question: str) -> list[Document]:
     # Program codes have a verifiable field and format. Keep semantic retrieval for
     # open-ended criteria that cannot be validated from a field.
@@ -568,6 +595,9 @@ def answer_by_major(
             with observe_search(diagnostics, name, criterion, part.question, query,
                                 candidate_limit=candidate_limit, context_budget=budget) as observation:
                 hits = retriever.invoke(query, config=config) if retriever is not None else []
+                if not course and ((criterion and _CODE_CRITERION.match(major_key(criterion)))
+                                   or PROGRAM_CODE_FIELD in fact_patterns):
+                    hits = _verified_code_hits(session, filters, hits)
                 eligible = _eligible_passages(_course_passages(hits, course) if course else hits, criterion, search_question)
                 ranked.append(eligible)
                 if observation is not None:
