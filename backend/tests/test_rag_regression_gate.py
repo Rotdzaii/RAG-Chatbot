@@ -49,6 +49,22 @@ class RegressionGateTests(unittest.TestCase):
         result.cited_source_indices = (2, 1)
         self.assertIn("citation:software-code", grade(case, result, "vi", mapping, lambda _: "vi")["failure_reasons"])
 
+    def test_quotes_must_be_from_their_own_numbered_source_even_with_gaps(self):
+        result = self.software_response()
+        a, b = "Nội dung học phần về kinh doanh", "Nội dung học phần về kiểm thử"
+        result.sources[0].content = b
+        result.sources[:0] = [SimpleNamespace(document_id="two", content=a, page_start=2, page_end=2), None]
+        result.cited_source_indices = (1, 3)
+        mapping = {"one": "software", "two": "business"}
+        case = {"outcomes": ["answered"], "language": "vi", "require_source_quotes": True,
+                "criteria": [{"id": name, "source": name, "answer": "học phần"} for name in mapping.values()]}
+        result.answer = f"> “{a}” [1]\n\n> “{b}” [3]"
+        self.assertEqual(grade(case, result, "vi", mapping, lambda _: "vi")["failure_reasons"], [])
+        result.answer = f"> “{a}” [3]\n\n> “{b}” [1]"
+        self.assertIn("quote_source_mismatch", grade(case, result, "vi", mapping, lambda _: "vi")["failure_reasons"])
+        result.answer = f"> “{a}” [1]\n\n> “{b}” [2]"
+        self.assertIn("unknown_quote_reference", grade(case, result, "vi", mapping, lambda _: "vi")["failure_reasons"])
+
     def test_genuinely_missing_course_cannot_pass_if_model_guesses(self):
         case = self.cases["genuinely-missing-course"]
         result = SimpleNamespace(

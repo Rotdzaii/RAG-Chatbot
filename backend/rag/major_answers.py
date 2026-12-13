@@ -205,7 +205,13 @@ def _with_original_excerpts(answer: str, sources: dict[int, str], question: str)
         candidates = [line for line in lines if len(line) >= 24 and len(line.split()) >= 5 and "[" not in line]
         if not candidates:
             continue
-        best = max(candidates, key=lambda line: len(claim & set(line.casefold().split())))
+        # Prefer a complete matching passage over a fragment cut at a PDF line break.
+        def rank(line):
+            words = set(re.findall(r"[^\W\d_]+", line.casefold()))
+            overlap = len(claim & words)
+            return (overlap, int(not line.endswith((" trong", " và", " các", " của"))), len(line))
+
+        best = max(candidates, key=rank)
         snippet = best if len(best) <= 150 else best[:150].rsplit(" ", 1)[0]
         excerpts.append(f"> “{snippet}” [{index}]")
     return answer + ("\n\n" + "\n\n".join(excerpts) if excerpts else "")
@@ -471,6 +477,10 @@ def answer_by_major(
         search_question = part.search_question or part.question
         course = None if criteria else (curriculum_course(original_question)
                                         or curriculum_course(part.question) or curriculum_course(search_question))
+        if course and re.search(r"(?:[,;&]|\s(?:và|and)\s)", course, re.I):
+            # The table reader resolves whole titles first. A combined list is not
+            # a mandatory literal substring for the semantic fallback.
+            course = None
         question_scope = f"{original_question} {part.question}"
         facets = (() if criteria or course else tuple(
             pattern for trigger, pattern in _CURRICULUM_FACETS if re.search(trigger, question_scope, re.I)
