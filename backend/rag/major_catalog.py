@@ -12,6 +12,28 @@ from rag.retrieval import RetrievedChunk
 from rag.source_metadata import RetrievalFilters
 
 
+# Only remove entire clauses that the cited lookup already satisfies. Keep the
+# original question for language selection and any additional information needs.
+_CODE_PRESENTATION = re.compile(
+    r"please answer in (?:english|vietnamese)|hãy trả lời bằng tiếng (?:anh|việt)"
+    r"|(?:(?:vui lòng|hãy|xin) )?(?:trích dẫn|dẫn|nêu|ghi|chỉ ra|kèm|đưa ra)(?: rõ)? "
+    r"(?:nguồn(?: tài liệu)?|tài liệu|căn cứ|dẫn chứng|bằng chứng|trích dẫn|số trang)"
+    r"(?: (?:để )?(?:xác định|xác nhận|chứng minh) (?:mã (?:số )?)?ngành(?: và (?:khóa|khoá))?"
+    r"| (?:và |kèm )?(?:số )?trang)?"
+    r"|(?:please )?(?:cite|include|provide|show) (?:(?:the|your) )?"
+    r"(?:sources?|references?|citations?|evidence)(?: and (?:page numbers?|pages?))?"
+)
+
+
+def _code_lookup_text(question: str) -> str:
+    text = major_key(question).rstrip(" ?!.")
+    for boundary in reversed(list(re.finditer(r"[?!.;,]+ *", text))):
+        if not _CODE_PRESENTATION.fullmatch(text[boundary.end():]):
+            break
+        text = text[:boundary.start()].rstrip()
+    return text
+
+
 def major_display_name(name: str, language: str | None) -> str:
     if language == "en":
         base = re.sub(r" (?:K\d{2,3}|20\d\d)$", "", name)
@@ -41,10 +63,7 @@ class MajorCatalog:
 
     def code_requests(self, question: str) -> list[tuple[str, str]]:
         """Resolve an explicit list of major + cohort pairs in the user's order."""
-        text = re.sub(
-            r"[?!.] (?:please answer in (?:english|vietnamese)|hãy trả lời bằng tiếng (?:anh|việt))[.!]?$",
-            "", major_key(question),
-        )
+        text = _code_lookup_text(question)
         if reverse := re.fullmatch(r"(?:ngành )?(.+?) (?:có )?mã (?:số )?ngành(?: đào tạo)? là (?:gì|bao nhiêu)[?!.]*", text):
             text = "mã ngành " + reverse[1]
         match = re.fullmatch(
