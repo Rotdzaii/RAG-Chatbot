@@ -56,7 +56,7 @@ class RegressionGateTests(unittest.TestCase):
         result.sources[:0] = [SimpleNamespace(document_id="two", content=a, page_start=2, page_end=2), None]
         result.cited_source_indices = (1, 3)
         mapping = {"one": "software", "two": "business"}
-        case = {"outcomes": ["answered"], "language": "vi", "require_source_quotes": True,
+        case = {"id": "sparse-citations", "outcomes": ["answered"], "language": "vi", "require_source_quotes": True,
                 "criteria": [{"id": name, "source": name, "answer": "học phần"} for name in mapping.values()]}
         result.answer = f"> “{a}” [1]\n\n> “{b}” [3]"
         self.assertEqual(grade(case, result, "vi", mapping, lambda _: "vi")["failure_reasons"], [])
