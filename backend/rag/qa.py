@@ -541,13 +541,6 @@ def _answer_internal(
     citations = cited_source_indices(answer, len(sources))
     if not citations and query_result.scope == "answer" and not parts:
         answer = no_context_message(query_result.answer_language)
-        if (
-            resolution and resolution.outcome == Outcome.INSUFFICIENT
-            and query_result.answer_language in (None, "vi")
-            and (uses_ollama_embeddings() or uses_openrouter_embeddings())
-        ):
-            asked = " ".join(standalone.split()).translate(str.maketrans("[]", "［］"))
-            answer = f"Tài liệu hiện hành không có đủ thông tin để trả lời câu hỏi “{asked}”."
         if resolution and resolution.outcome in (Outcome.ANSWERED, Outcome.PARTIAL):
             # The generation claimed coverage but failed the evidence contract.
             resolution = Resolution(Outcome.ERROR, ("unverified_answer",))
