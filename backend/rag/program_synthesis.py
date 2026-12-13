@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import re
 
 from rag.citations import cited_source_indices
-from rag.langchain_pipeline import grounded_comparison_chain, no_context_message
+from rag.langchain_pipeline import grounded_comparison_chain, no_context_message, review_claims
 from rag.major_answers import (
     MAX_CHUNK_CHARACTERS, _checked_cell, _LINE_REQUEST, _with_original_excerpts,
 )
@@ -112,7 +112,7 @@ def _validate(cells, groups, texts, missing, wanted, selected):
 
 def answer_joint(session, scope: ProgramScope, question, language, budget, filters, config,
                  diverse_answers, diagnostics):
-    """Return None to retain independent supported answers if synthesis cannot be verified."""
+    """Use separate program answers only when there is no evidence for a joint request."""
     if language not in (None, "vi", "en") or not all(scope.records.values()):
         return None
     wanted = {name for name, pattern in (("objectives", _OBJECTIVE), ("outcomes", _OUTCOME), ("courses", _COURSES))
@@ -163,11 +163,16 @@ def answer_joint(session, scope: ProgramScope, question, language, budget, filte
         cells = generate.invoke(prompt, config=config).cells
         try:
             results = _validate(cells, groups, texts, no_context_message(language), wanted, selected)
-            break
         except ValueError:
-            prompt["question"] += "\nCheck cell count, permitted references and coverage. Cite each requested facet and every program in the last cell."
+            results = []
+        if results and all(review_claims([text for text, _ in results], texts, config)):
+            break
+        prompt["question"] += (
+            "\nThe response failed evidence validation. Check all figures, cell count and references. "
+            "Use only supported facts. Cite each requested facet, and every program in the last cell."
+        )
     else:
-        return None
+        return no_context_message(language), [], Resolution(Outcome.INSUFFICIENT, ("unverified_answer",))
     names.append("Proposed collaboration" if language == "en" else "Đề xuất phối hợp")
     answer = "\n\n".join(f"**{name}**\n\n{text}" for name, (text, _) in zip(names, results))
     answer = _with_original_excerpts(answer, texts, question)

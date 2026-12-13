@@ -7,9 +7,11 @@ from langchain_core.documents import Document
 from langchain_core.runnables.config import RunnableConfig
 from sqlalchemy.orm import Session
 
-from rag.citations import cited_source_indices, monetary_claims_supported
+from rag.citations import cited_source_indices
+from rag.claim_checks import claims_supported
 from rag.langchain_pipeline import (
     CITATION_RETRY_PROMPT, format_documents, grounded_answer_chain, grounded_comparison_chain, no_context_message,
+    review_claims,
 )
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
 from rag.major_catalog import PROGRAM_CODE_FIELD, MajorCatalog, major_display_name, major_key
@@ -357,7 +359,7 @@ def _checked_cell(
         raise ValueError("Generated answer references a citation outside its major or criterion")
     if not cited:
         return missing, Resolution(Outcome.ERROR, ("unverified_answer",))
-    if not monetary_claims_supported(answer, {index: sources[index] for index in cited}):
+    if not claims_supported(answer, {index: sources[index] for index in cited}):
         return missing, Resolution(Outcome.INSUFFICIENT, ("unverified_answer",))
     return answer.strip(), resolution
 
@@ -475,8 +477,11 @@ def answer_by_major(
         ranked = []
         observations = []
         search_question = part.search_question or part.question
-        course = None if criteria else (curriculum_course(original_question)
-                                        or curriculum_course(part.question) or curriculum_course(search_question))
+        # A multi-program request can mention a different course in each clause.
+        scoped_course = curriculum_course(part.question) or curriculum_course(search_question)
+        original_course = curriculum_course(original_question)
+        course = None if criteria else ((scoped_course or original_course) if len(parts) > 1
+                                        else (original_course or scoped_course))
         if course and re.search(r"(?:[,;&]|\s(?:và|and)\s)", course, re.I):
             # The table reader resolves whole titles first. A combined list is not
             # a mandatory literal substring for the semantic fallback.
@@ -594,6 +599,11 @@ def answer_by_major(
                 cells[i] = _checked_cell(
                     reply.answer, reply.resolution, evidence.allowed[i], sources, len(documents), missing,
                 )
+            reviewable = [i for i in covered if cells[i][1].outcome in (Outcome.ANSWERED, Outcome.PARTIAL)]
+            decisions = review_claims([cells[i][0] for i in reviewable], sources, config)
+            for i, supported in zip(reviewable, decisions):
+                if not supported:
+                    cells[i] = missing, Resolution(Outcome.INSUFFICIENT, ("unverified_answer",))
         first += len(evidence.documents)
         texts, resolutions = zip(*cells)
         outcomes.extend(resolutions)

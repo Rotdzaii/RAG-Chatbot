@@ -39,6 +39,12 @@ def normalize_parts(
     """Recover dropped and reordered subjects for explicitly scoped multi-program requests."""
     normalized = tuple(p.model_copy(update={"major": _canonical(catalog, p.major)}) for p in parts)
     names = catalog.named_in(question)
+    text = major_key(question)
+    marked = list(dict.fromkeys(name for start, end, name in catalog.mentions(text)
+                                if re.search(r"\b(?:ngành|major|program)\s+$", text[:start])
+                                or _SCOPE.match(text[end:].lstrip(" (,–—-"))))
+    if len(marked) >= 2 and all(p.major in marked for p in normalized):
+        names = marked
     if len(names) < 2 or not (_scopes(question) or re.search(r"\b(?:ngành|majors?)\b", question, re.I)):
         return normalized
     indexed = {major_key(p.major): p for p in normalized}

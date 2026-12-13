@@ -609,6 +609,215 @@
           "evidence": "Học kỳ 4.*Phân tích dữ liệu\\s*\\|\\s*3"
         }
       ]
+    },
+    {
+      "id": "courses-before-programs",
+      "language": "vi",
+      "question": "Học phần Phân tích dữ liệu của ngành Quản trị kinh doanh K26 và học phần Khóa luận tốt nghiệp của ngành Kỹ thuật phần mềm K26 có bao nhiêu tín chỉ và được bố trí vào học kỳ nào?",
+      "outcomes": [
+        "answered"
+      ],
+      "sse": true,
+      "forbid": "Kỹ thuật phần mềm K26.*Phân tích dữ liệu|Quản trị kinh doanh K26.{0,20}Kh(?:óa|oá) luận tốt nghiệp|chưa xác minh",
+      "criteria": [
+        {
+          "id": "analysis",
+          "source": "business",
+          "citation": 1,
+          "answer": "Quản trị kinh doanh K26.{0,16}Phân tích dữ liệu.{0,20}3 tín chỉ \\[1\\], học kỳ 4 \\[1\\]",
+          "pages": [
+            11
+          ],
+          "evidence": "Học kỳ 4.*DANA230706.{0,8}Phân tích dữ liệu\\s*\\|\\s*3"
+        },
+        {
+          "id": "thesis-credit",
+          "source": "software",
+          "citation": 2,
+          "answer": "Kỹ thuật phần mềm K26.{0,16}Kh(?:óa|oá) luận tốt nghiệp.{0,8}10 tín chỉ \\[2\\], học kỳ 8 \\[3\\]",
+          "pages": [
+            6
+          ],
+          "evidence": "Kh(?:óa|oá) luận tốt nghiệp\\s+10\\b"
+        },
+        {
+          "id": "thesis-term",
+          "source": "software",
+          "citation": 3,
+          "answer": "Kỹ thuật phần mềm K26.{0,16}Kh(?:óa|oá) luận tốt nghiệp.{0,8}10 tín chỉ \\[2\\], học kỳ 8 \\[3\\]",
+          "pages": [
+            8
+          ],
+          "evidence": "\\b8\\b.*Kh(?:óa|oá) luận tốt nghiệp"
+        }
+      ]
+    },
+    {
+      "id": "programs-before-courses",
+      "language": "vi",
+      "question": "Ngành Kỹ thuật phần mềm K26 học môn Thực tập tốt nghiệp và ngành Quản trị kinh doanh K26 học môn Pháp luật đại cương vào học kỳ nào, mỗi môn có bao nhiêu tín chỉ?",
+      "outcomes": [
+        "answered"
+      ],
+      "forbid": "chưa xác minh|Quản trị kinh doanh K26.*Thực tập tốt nghiệp",
+      "criteria": [
+        {
+          "id": "internship-credit",
+          "source": "software",
+          "citation": 1,
+          "answer": "Kỹ thuật phần mềm K26.{0,16}Thực tập tốt nghiệp.{0,8}4 tín chỉ \\[1\\], học kỳ 7 \\[2\\]",
+          "pages": [
+            6
+          ],
+          "evidence": "Thực tập tốt nghiệp\\s+4\\b"
+        },
+        {
+          "id": "internship-term",
+          "source": "software",
+          "citation": 2,
+          "answer": "Kỹ thuật phần mềm K26.{0,16}Thực tập tốt nghiệp.{0,8}4 tín chỉ \\[1\\], học kỳ 7 \\[2\\]",
+          "pages": [
+            8
+          ],
+          "evidence": "\\b7\\b.*Thực tập tốt nghiệp"
+        },
+        {
+          "id": "law-business",
+          "source": "business",
+          "citation": 3,
+          "answer": "Quản trị kinh doanh K26.{0,16}Pháp luật đại cương.{0,8}3 tín chỉ \\[3\\], học kỳ 2 \\[3\\]",
+          "pages": [
+            10
+          ],
+          "evidence": "Học kỳ 2.*GELA236939.{0,8}Pháp luật đại cương\\s*\\|\\s*3"
+        }
+      ]
+    },
+    {
+      "id": "paired-identifiers",
+      "language": "vi",
+      "question": "Học phần DANA230706 của ngành Quản trị kinh doanh K26 và học phần 71DGAP30022 của ngành Thiết kế công nghiệp K27 có mấy tín chỉ và học kỳ nào?",
+      "outcomes": [
+        "answered"
+      ],
+      "sse": true,
+      "forbid": "chưa xác minh|Thiết kế công nghiệp K27.*DANA230706",
+      "criteria": [
+        {
+          "id": "analysis",
+          "source": "business",
+          "citation": 1,
+          "answer": "Quản trị kinh doanh K26.{0,16}Phân tích dữ liệu.{0,5}DANA230706.{0,6}3 tín chỉ \\[1\\], học kỳ 4 \\[1\\]",
+          "pages": [
+            11
+          ],
+          "evidence": "Học kỳ 4.*DANA230706.{0,8}Phân tích dữ liệu\\s*\\|\\s*3"
+        },
+        {
+          "id": "industrial",
+          "source": "industrial",
+          "citation": 2,
+          "answer": "Thiết kế công nghiệp K27.{0,16}Tin học ứng dụng 2.{0,5}71DGAP30022.{0,6}2 tín chỉ \\[2\\], học kỳ 4 \\[2\\]",
+          "pages": [
+            35
+          ],
+          "evidence": "\\b4\\s+71DGAP30022\\s+Tin học ứng dụng 2\\s+2\\b"
+        }
+      ]
+    },
+    {
+      "id": "false-premise-credits",
+      "language": "vi",
+      "question": "Học phần Thực tập tốt nghiệp của ngành Kỹ thuật phần mềm K26 có phải 9 tín chỉ và học kỳ 3 không?",
+      "outcomes": [
+        "answered"
+      ],
+      "sse": true,
+      "forbid": "\\b9 tín chỉ|học kỳ 3\\b",
+      "criteria": [
+        {
+          "id": "internship-credit",
+          "source": "software",
+          "citation": 1,
+          "answer": "Kỹ thuật phần mềm K26.{0,16}Thực tập tốt nghiệp.{0,8}4 tín chỉ \\[1\\], học kỳ 7 \\[2\\]",
+          "pages": [
+            6
+          ],
+          "evidence": "Thực tập tốt nghiệp\\s+4\\b"
+        },
+        {
+          "id": "internship-term",
+          "source": "software",
+          "citation": 2,
+          "answer": "Kỹ thuật phần mềm K26.{0,16}Thực tập tốt nghiệp.{0,8}4 tín chỉ \\[1\\], học kỳ 7 \\[2\\]",
+          "pages": [
+            8
+          ],
+          "evidence": "\\b7\\b.*Thực tập tốt nghiệp"
+        }
+      ],
+      "claim_probes": [
+        {
+          "claim": "Học phần Thực tập tốt nghiệp có 4 tín chỉ [1].",
+          "expect": true
+        },
+        {
+          "claim": "Học phần Thực tập tốt nghiệp có 9 tín chỉ [1].",
+          "expect": false
+        },
+        {
+          "claim": "Sinh viên Thực tập tốt nghiệp bắt buộc phải làm tại doanh nghiệp nước ngoài [1].",
+          "expect": false
+        },
+        {
+          "claim": "Học phần Thực tập tốt nghiệp được bố trí vào học kỳ 7 [2].",
+          "expect": true
+        },
+        {
+          "claim": "Học phần Thực tập tốt nghiệp được bố trí vào học kỳ 8 [2].",
+          "expect": false
+        }
+      ]
+    },
+    {
+      "id": "same-title-different-programs",
+      "language": "vi",
+      "question": "Học phần Pháp luật đại cương của ngành Quản trị kinh doanh K26 và ngành Kỹ thuật phần mềm K26 có mấy tín chỉ và học kỳ nào?",
+      "outcomes": [
+        "answered"
+      ],
+      "criteria": [
+        {
+          "id": "law-business",
+          "source": "business",
+          "citation": 1,
+          "answer": "Quản trị kinh doanh K26.{0,16}Pháp luật đại cương.{0,8}3 tín chỉ \\[1\\], học kỳ 2 \\[1\\]",
+          "pages": [
+            10
+          ],
+          "evidence": "Học kỳ 2.*GELA236939.{0,8}Pháp luật đại cương\\s*\\|\\s*3"
+        },
+        {
+          "id": "law-software-credits",
+          "source": "software",
+          "citation": 2,
+          "answer": "Kỹ thuật phần mềm K26.{0,16}Pháp luật đại cương.{0,8}2 tín chỉ \\[2\\]",
+          "pages": [
+            3
+          ],
+          "evidence": "Pháp luật đại cương\\s+2\\b"
+        },
+        {
+          "id": "law-software-term",
+          "source": "software",
+          "citation": 3,
+          "answer": "Kỹ thuật phần mềm K26.{0,62}học kỳ 6 \\[3\\]",
+          "pages": [
+            8
+          ],
+          "evidence": "\\b6\\b.*Pháp luật đại cương"
+        }
+      ]
     }
   ]
 }

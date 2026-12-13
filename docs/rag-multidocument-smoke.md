@@ -80,6 +80,23 @@ một khóa chưa có và dùng tên môn có chứa động từ chỉ yêu c�
 còn đổi tên ngành, khóa và thứ tự các cột, thử tiêu đề chứa liên từ, dữ kiện mâu thuẫn,
 tài liệu tạm ngưng, bộ lọc, phiên bản thay đổi và ngân sách trích dẫn nhỏ.
 
+Năm ca tra cứu bổ sung kiểm tra cặp môn và ngành theo cả hai thứ tự, hai mã học phần
+khác khóa, tiền đề sai và cùng tên môn có tín chỉ khác nhau giữa hai ngành. Với câu có
+tiền đề sai, cổng còn đối chiếu năm nhận định đúng và sai trực tiếp với đoạn văn bản
+thật đã truy xuất. Không cho qua nếu bộ kiểm tra chấp nhận điều kiện thực tập bịa đặt
+hoặc bác số tín chỉ, học kỳ đúng.
+
+Mỗi lượt tra bảng giữ phạm vi ngành, khóa và phiên bản tài liệu riêng. Khi tên môn trùng
+nhiều mã, người hỏi cần chỉ rõ mã. Nếu đã có mã thì so khớp chính xác như hướng dẫn
+[Elastic về tra cứu định danh](https://www.elastic.co/docs/reference/query-languages/query-dsl/term-level-queries).
+Bộ kiểm tra số liệu đối chiếu từng cụm trích dẫn với đơn vị và hàng của môn tương ứng.
+Với phần diễn giải nội bộ, OpenRouter còn kiểm tra mức độ hỗ trợ của các đoạn đã dẫn
+theo nguyên tắc [kiểm chứng nhận định](https://docs.cloud.google.com/generative-ai-app-builder/docs/check-grounding).
+Đây là một lượt gọi bổ sung theo nhóm nhận định, chỉ gửi các nhận định và các đoạn đã dẫn.
+Không có dịch vụ mới, thay đổi biến môi trường hay yêu cầu lập chỉ mục lại. Bản Ollama
+chỉ áp dụng kiểm tra bằng quy tắc. SSE tiếp tục gửi tiến độ và thông tin nguồn trong khi
+chờ, giữ kín phần văn bản nội bộ chưa kiểm chứng kể cả khi người dùng dừng giữa chừng.
+
 Cách tách yêu cầu và kết hợp tìm theo cụm từ với tìm theo ngữ nghĩa tham khảo
 [Microsoft Azure AI Search](https://learn.microsoft.com/en-us/azure/search/agentic-retrieval-overview).
 Cách giữ quan hệ giữa tiêu đề, cột và từng hàng tham khảo
