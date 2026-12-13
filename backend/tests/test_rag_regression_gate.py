@@ -73,6 +73,13 @@ class RegressionGateTests(unittest.TestCase):
         def failures():
             return grade(case, result, "en", {"one": "software"}, lambda _: "en")["failure_reasons"]
         self.assertEqual(failures(), [])
+        case["criteria"][0]["quote_evidence"] = "7480103"
+        self.assertEqual(failures(), [])
+        original = result.answer
+        result.sources[0].content += " Phần mở đầu của chương trình."
+        result.answer = original.split(">")[0] + "> “Phần mở đầu của chương trình.” [1]"
+        self.assertIn("citation:code", failures())
+        result.answer = original
         for wrong in ("trang 2", "trang 10", ""):
             result.answer = result.answer.split(" · ")[0] + f" · {wrong}\n\n> “{result.sources[0].content}” [1]"
             self.assertIn("missing_or_wrong_quote_location", failures())

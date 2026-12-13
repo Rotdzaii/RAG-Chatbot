@@ -643,6 +643,18 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertIn("ECOM4412", _joint_excerpt(source, "Quản trị nguồn nhân lực, Thương mại điện tử [1].", 1,
                                                 "Xây dựng trang thương mại điện tử."))
 
+    def test_vertical_course_excerpts_skip_running_titles_and_unrelated_sections(self):
+        from rag.major_answers import _joint_excerpt
+        source = ("Kỹ thuật phần mềm K26 | Bản tổng hợp\n4\n6. Danh mục học phần\nHọc phần\nTC\n"
+                  "Lập trình Web\n4\nLập trình di động 2\n4\nKiểm thử phần mềm\n3")
+        answer = "**Kỹ thuật phần mềm K26**\n\nHọc phần lập trình web và kiểm thử phần mềm [1]."
+        quote = _joint_excerpt(source, answer, 1, "Kỹ thuật phần mềm K26")
+        self.assertIn("Lập trình Web 4", quote)
+        self.assertIn("Kiểm thử phần mềm 3", quote)
+        self.assertNotIn("Bản tổng hợp", quote)
+        source = "Tổng cộng 100 tín chỉ\n2. Mục tiêu đào tạo\nĐào tạo cử nhân\nlàm việc hiệu quả."
+        self.assertEqual(_joint_excerpt(source, "Đào tạo cử nhân [1].", 1), "Đào tạo cử nhân làm việc hiệu quả.")
+
     def test_claim_citation_contract_does_not_borrow_a_previous_marker(self):
         from rag.langchain_pipeline import JointAnswer
         claims = [{"text": "Dữ kiện thứ nhất.", "evidence": [1, 1]},

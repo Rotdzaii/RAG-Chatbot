@@ -52,6 +52,8 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
     } != required_sources:
         failures.append("wrong_or_missing_citation")
 
+    matches_in_answer = list(re.finditer(r"(?m)^>\s*“([^”\n]+)”\s*\[(\d+)\]", result.answer))
+    excerpts = {int(m[2]): normal(m[1]) for m in matches_in_answer}
     for criterion in case["criteria"]:
         label = criterion["id"]
         if not matches(criterion["answer"], prose):
@@ -63,6 +65,7 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
             and any(source.page_start <= page <= (source.page_end or source.page_start)
                     for page in criterion["pages"])
             and matches(criterion["evidence"], normal(source.content))
+            and ("quote_evidence" not in criterion or matches(criterion["quote_evidence"], excerpts.get(ref, "")))
             for position, (ref, source) in enumerate(references.items(), 1)
         ):
             failures.append(f"citation:{label}")
@@ -79,7 +82,7 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
     if case.get("require_source_quotes"):
         quoted = set()
         detailed_refs = set()
-        for match in re.finditer(r"(?m)^>\s*“([^”\n]+)”\s*\[(\d+)\]", result.answer):
+        for match in matches_in_answer:
             quote, ref = match.groups()
             number = int(ref)
             if number not in references:

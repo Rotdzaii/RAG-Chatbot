@@ -200,6 +200,17 @@ def _joint_excerpt(source: str, answer: str, index: int, question: str = "") -> 
     lines = [" ".join(line.split()) for line in source.splitlines()]
     candidates = []
     for i, line in enumerate(lines):
+        # A vertical course list alternates a name and its credit value.
+        # Keep adjacent complete pairs together, never append a synthetic separator.
+        if i >= 2 and (lines[i - 1].isdigit() or re.fullmatch(r"TC|tín chỉ|credits?", lines[i - 1], re.I)):
+            end = i
+            while (end + 1 < len(lines) and end < i + 6 and lines[end] and lines[end][0].isalpha()
+                   and "|" not in lines[end] and re.fullmatch(r"[1-9]\d?", lines[end + 1])):
+                end += 2
+            if end > i:
+                row = " ".join(lines[i:end])
+                if 18 <= len(row) <= 320 and not re.search(r'[\[\]“”]', row):
+                    candidates.append(row)
         # Keep a table row intact. Join wrapped prose only inside the same paragraph.
         start = i
         if "|" not in line and line.endswith((".", "!", "?")):
@@ -207,6 +218,7 @@ def _joint_excerpt(source: str, answer: str, index: int, question: str = "") -> 
                 prev = lines[start - 1]
                 outcome = re.search(r"\b[EP]LO\s*\d+\b", prev, re.I)
                 if (not prev or ("|" in prev and not outcome) or prev.endswith((".", "!", "?"))
+                        or re.match(r"^\d+(?:\.\d+)*\.\s+\D", prev)
                         or len(" ".join(lines[start - 1:i + 1])) > 320):
                     break
                 start -= 1
@@ -220,7 +232,8 @@ def _joint_excerpt(source: str, answer: str, index: int, question: str = "") -> 
         tokens = phrases(line)
         overlap = max((sum(len(t)**2 for t in target & tokens) for target in targets), default=0)
         # Prefer a relevant full row or sentence over a title split across cells.
-        complete = "|" in line or line.endswith((".", "!", "?"))
+        row = bool(re.search(r"\s[1-9]\d?$|\b[a-z]{2,10}\d{3,10}\b", line, re.I))
+        complete = row or line.endswith((".", "!", "?"))
         shared = len(tokens & topic)
         return (overlap > 0, complete, overlap + 10 * shared, -len(line))
 

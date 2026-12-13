@@ -494,7 +494,8 @@
             5,
             6
           ],
-          "evidence": "(?:lập trình|cơ sở dữ liệu|kiểm thử|phần mềm)"
+          "evidence": "(?:lập trình|cơ sở dữ liệu|kiểm thử|phần mềm)",
+          "quote_evidence": "(?:lập trình|cơ sở dữ liệu|kiểm thử|phần mềm|thiết kế|ứng dụng|giải thuật|mạng máy tính).{0,95}\\s[1-9]\\d?\\b"
         }
       ],
       "require_source_details": true
@@ -1056,7 +1057,8 @@
             5,
             6
           ],
-          "evidence": "(?:lập trình|cơ sở dữ liệu|kiểm thử|phần mềm)"
+          "evidence": "(?:lập trình|cơ sở dữ liệu|kiểm thử|phần mềm)",
+          "quote_evidence": "(?:lập trình|cơ sở dữ liệu|kiểm thử|phần mềm|thiết kế|ứng dụng|giải thuật|mạng máy tính).{0,95}\\s[1-9]\\d?\\b"
         }
       ],
       "require_source_details": true
