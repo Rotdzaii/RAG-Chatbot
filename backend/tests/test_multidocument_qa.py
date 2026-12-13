@@ -668,6 +668,28 @@ class MultiDocumentTests(unittest.TestCase):
                     {"text": "Sai", "evidence": [0]}):
             self.assertEqual(render([*claims, bad]).outcome, "insufficient_evidence")
 
+    def test_joint_partial_triggers_repair_without_downgrading_other_verified_sections(self):
+        from rag.langchain_pipeline import GroundedAnswer
+        for name, topic in (("Luật", "Pháp luật"), ("Toán", "Thống kê")):
+            self.seed(f"Ngành: {name}\nKhóa: K34\nHọc phần\nTC\n{topic}\n3")
+        self.plan(["Luật K34", "Toán K34"])
+        question = "Ngành Luật K34 và ngành Toán K34 phối hợp thế nào dựa trên các học phần?"
+        first = comparison_column(["Pháp luật [1].", GroundedAnswer(outcome="partial", answer="Toán [2]."),
+                                   "Đề xuất kết hợp [1][2]."])
+        second = comparison_column([GroundedAnswer(outcome="partial", answer="Luật [1]."),
+                                    "Thống kê [2].", None])
+        with patch("rag.program_synthesis.grounded_comparison_chain") as generate, patch(
+            "rag.program_synthesis.review_claims", side_effect=[[True] * 3, [True] * 2],
+        ):
+            generate.return_value.invoke.side_effect = [first, second]
+            result = self.ask(question)
+            retry = generate.return_value.invoke.call_args.args[0]["question"]
+            self.assertIn("Incomplete evidence coverage in cells 2", retry)
+        for text in ("Pháp luật [1]", "Thống kê [2]", "Đề xuất kết hợp [1][2]"):
+            self.assertIn(text, result["answer"])
+        with self.db.sessions() as session:
+            self.assertEqual(session.scalar(select(QuestionTurn.outcome)), "answered")
+
     def test_joint_retry_targets_failed_cells_and_revalidates_full_answer(self):
         for name, topic in (("Luật", "Pháp luật"), ("Toán", "Thống kê")):
             self.seed(f"Ngành: {name}\nKhóa: K34\nHọc phần\nTC\n{topic}\n3")

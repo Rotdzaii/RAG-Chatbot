@@ -124,7 +124,13 @@ def _validated_sections(cells, groups, texts, missing, wanted, selected, config)
         if len(verdicts) == len(candidates):
             valid = {i: candidates[i] for i, ok in zip(candidates, verdicts) if ok}
     failed = [str(i + 1) for i in range(len(cells)) if i not in valid]
-    return valid, "Unsupported statements in cells " + ", ".join(failed)
+    partial = [str(i + 1) for i, (_, result) in valid.items() if result.outcome == Outcome.PARTIAL]
+    feedback = []
+    if failed:
+        feedback.append("Unsupported statements in cells " + ", ".join(failed))
+    if partial:
+        feedback.append("Incomplete evidence coverage in cells " + ", ".join(partial))
+    return valid, ". ".join(feedback)
 
 
 def _document_label(source, en):
@@ -186,13 +192,16 @@ def answer_joint(session, scope: ProgramScope, question, language, budget, filte
             "specific contribution, grounding skills in the requested objectives, outcomes and named courses "
             "when available. Give one short, independently supported statement for each requested facet. "
             "For each claim put its source block numbers in evidence. Keep text free of [n] markers. "
+            "Use one or two relevant course names as written in the source, avoiding long lists. "
             "A course title alone establishes only the subject taught. "
+            "Assess coverage per cell only. Locations and quotations are handled separately. "
             "Describe project tasks explicitly as proposals based on those subjects or skills. "
             "No quotes, headings, line numbers or page numbers. "
             "The application adds verified excerpts separately. Keep each cell under 100 words.\n"
             + "\n".join(instructions) + f"\n{len(groups) + 1}. Explain the requested relationship as an "
             "inference. Propose a division of work if requested. Cite at least one block per program. "
-            "For each proposed task mention its supporting skill. Each claim combining programs must have "
+            "Describe each task as a suggestion tied to a documented skill. Avoid predictions of success. "
+            "Each claim combining programs must have "
             "evidence for all participating programs. Provide up to four concise claims per cell."
         ),
         "answer_language": language or "vi",
@@ -208,12 +217,19 @@ def answer_joint(session, scope: ProgramScope, question, language, budget, filte
         valid, feedback = _validated_sections(
             cells, groups, texts, no_context_message(language), wanted, selected, config,
         )
-        verified.update(valid)
-        if len(verified) == len(groups) + 1:
+        # A supported but incomplete section is a fallback, not a reason to
+        # stop early or replace an already complete section on a later attempt.
+        for i, section in valid.items():
+            if i not in verified or verified[i][1].outcome != Outcome.ANSWERED:
+                verified[i] = section
+        if len(verified) == len(groups) + 1 and all(
+            resolution.outcome == Outcome.ANSWERED for _, resolution in verified.values()
+        ):
             break
         prompt = {**prompt, "question": prompt["question"] + (
             f"\nEvidence check failed: {feedback}. Regenerate all cells. "
-            "Use only directly supported facts and remove speculation. Keep each proposed application "
+            "Fill missing facets only where evidence exists. Use shorter claims, one specific example "
+            "per facet and no predictions. Keep each proposed application "
             "distinct from the facts. Cite each requested facet, and every program in the last cell."
         )}
     en = language == "en"
