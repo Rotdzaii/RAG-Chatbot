@@ -166,6 +166,35 @@ và bảng đã trích xuất, chưa phục dựng bố cục ảnh quét.
 minh họa việc gắn nội dung với vị trí trong nguồn. Ứng dụng tự đối chiếu nguồn bằng dữ liệu
 của kho hiện có và tiếp tục dùng OpenRouter.
 
+#### Kiểm tra nhận diện chương trình khi đổi bố cục PDF
+
+Bộ đọc lấy tên ngành, mã ngành, khóa và năm tuyển sinh từ các nhãn trong văn bản
+đã trích xuất. Việc nhận diện chạy trên các đoạn đã lưu, nên nếu chữ và trang
+đã đúng thì không cần tạo lại vector. Khi đoạn đầu chỉ có lời mở đầu, bộ đọc
+kiểm tra các đoạn tiếp theo của PDF có phiên bản xác định. Các trường phải
+thuộc cùng tài liệu và cùng phiên bản. Tên tệp chỉ giúp phát hiện trường hợp
+cần kiểm tra, không chứng minh ngành hoặc khóa.
+
+Chạy `python -m unittest discover -s tests -p test_multidocument_qa.py` từ `backend`.
+Bộ ca gồm cả tải mới và thay tệp qua HTTP. Kiểm tra thứ tự ngành, trường đảo cột,
+nhãn và giá trị nằm ở hai dòng, tiêu đề lặp, hồ sơ mâu thuẫn và trang trích dẫn.
+Một bảng liệt kê nhiều ngành không được coi là chương trình của ngành đầu tiên.
+
+Để kiểm tra với PDF thật, dùng kho thử riêng ngoài kho ba PDF của cổng bên dưới.
+Nạp hai bản K27, thay bằng K26 trên cùng hai ID tài liệu rồi thay lại bằng K27.
+Ở mỗi bước, hỏi mã hai ngành theo cả hai thứ tự, kiểm tra mã, trang và ID phiên bản
+hiện hành của từng trích dẫn. Hỏi lại khóa cũ và kiểm tra không có nguồn lẫn vào.
+Hai khóa có thể có cùng mã ngành nên chỉ so mã là chưa đủ. Dùng thêm câu hỏi
+mở về nội dung học để kiểm tra kết nối model. Tra cứu chính xác mã theo khóa
+có thể trả lời trực tiếp từ trường đã xác minh mà không cần gọi model.
+
+Thiết kế áp dụng cách liên kết [nhãn và giá trị của Amazon Textract](https://docs.aws.amazon.com/textract/latest/dg/how-it-works-kvp.html)
+và phân biệt trường dữ liệu với mẫu cố định của [Google Document AI](https://docs.cloud.google.com/document-ai/docs/extracting-overview).
+Bộ đọc chạy cục bộ trên chữ, không gửi tài liệu sang hai dịch vụ này.
+Nếu [bước trích chữ PDF](https://pypdf.readthedocs.io/en/stable/user/extract-text.html)
+làm mất nhãn hoặc đảo ô đến mức không ghép được thì cần kiểm tra lại văn bản
+gốc và kết quả OCR. Không suy ra khóa từ năm, hoặc mã ngành từ mã học phần.
+
 #### Chạy bộ kiểm thử staging
 
 Chuẩn bị ba PDF khớp SHA-256 trong bộ ca gồm hai ngành K26 và Thiết kế công nghiệp K27. Nạp chúng vào một PostgreSQL/pgvector

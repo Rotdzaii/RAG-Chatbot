@@ -14,7 +14,8 @@ from rag.langchain_pipeline import (
     review_claims,
 )
 from rag.langchain_retriever import SQLAlchemyVectorRetriever
-from rag.major_catalog import PROGRAM_CODE_FIELD, MajorCatalog, major_display_name, major_key
+from rag.major_catalog import MajorCatalog, major_display_name, major_key
+from rag.program_fields import PROGRAM_CODE_FIELD, extract_fields
 from rag.program_evidence import read_program_records
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import MajorQuery
@@ -83,7 +84,9 @@ def _exact_program_facts(
     for _, pattern in _PROGRAM_FACTS:
         values = {}
         for index, source in sources.items():
-            for value in re.findall(pattern, source, re.I):
+            matches = (extract_fields(source).codes if pattern == PROGRAM_CODE_FIELD
+                       else re.findall(pattern, source, re.I))
+            for value in matches:
                 values.setdefault(value.replace(",", "."), index)
         facts.append(values)
     if any(len(values) != 1 for values in facts):

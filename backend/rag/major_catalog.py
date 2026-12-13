@@ -1,69 +1,15 @@
-"""Major identities supported by the opening declaration of current source documents."""
+"""Catalog and query matching based on the same program evidence as answer generation."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import re
-import unicodedata
 from uuid import UUID
 
-from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
-from rag.models import Chunk, Document
-from rag.retrieval import RetrievedChunk, active_document_scope
+from rag.program_evidence import read_program_records
+from rag.program_fields import ENGLISH_ALIASES as _ENGLISH_ALIASES, NAME as _NAME, major_key, extract_fields
+from rag.retrieval import RetrievedChunk
 from rag.source_metadata import RetrievalFilters
-from rag.question_drafts import cancellable_search
-
-
-# Recognize the structured header of a program sheet and the opening definition
-# of a VLU program overview. Never scan body text for mentions of other majors.
-_HEADER = re.compile(
-    r"\A(?:(?:nguồn thử nghiệm:|trang giới thiệu ngành |chương trình đào tạo\b)[^\n]*\n)?"
-    r"(?:trường:[^\n]*\n)?(?:(?:tên )?ngành(?: đào tạo)?|major|program(?:me)? name)"
-    r"[ \t]*[:：][ \t]*(?P<name>[^\n]+)",
-    re.IGNORECASE,
-)
-# Official curricula may start with a numbered cover and declare the major
-# farther down the same opening chunk. Require the program and school headings.
-_PROGRAM_COVER = re.compile(
-    r"\A(?:[ \t]*[0-9]+[ \t]*\n)?[ \t\n]*"
-    r"(?:Bộ Giáo dục và Đào tạo[ \t]*\n[ \t]*)?Trường Đại học Văn Lang[ \t]*\n"
-    r"(?s:.*?)^[ \t]*Chương trình đào tạo[ \t]*$"
-    r"(?s:.*?)^[ \t]*(?:Tên )?Ngành(?: đào tạo)?[ \t]*[:：][ \t]*(?P<name>[^\n]+)",
-    re.I | re.M,
-)
-# Compiled curricula have a running title, a page number and a school
-# masthead. The line immediately below the program heading names the major.
-_SUMMARY_COVER = re.compile(
-    r"\A(?:[^\n]{1,160}\n)?(?:[ \t]*1[ \t]*\n)?"
-    r"[ \t]*Trường Đại học Văn Lang(?:[ \t]*[/•][ \t]*"
-    r"(?:(?:khóa|khoá) K?(?P<intake>[0-9]{2,3})|dữ liệu kiểm thử))?[ \t]*\n"
-    r"[ \t]*Chương trình đào tạo[ \t]*\n[ \t]*"
-    r"(?P<label>ngành[ \t]+)?(?P<name>[^\n]+?)"
-    r"(?:[ \t]*[-–—][ \t]*K(?P<cohort>[0-9]{2,3})(?:[ \t]*\(nhãn bộ dữ liệu\))?)?[ \t]*$",
-    re.I | re.M,
-)
-PROGRAM_CODE_FIELD = (
-    r"(?:^|[\r\n])[ \t]*(?:mã[ \t]+(?:số[ \t]+)?ngành(?:[ \t]+đào tạo)?|(?:major|program)[ \t]+code)"
-    r"[ \t]*[:：]?[ \t\r\n]*([0-9]{7})(?=$|[^\w-])"
-)
-_TRAILING_PROGRAM_CODE = re.compile(
-    r"[ \t]+(?:mã(?: số(?: ngành)?| ngành(?: đào tạo)?)?|(?:major|program) code)"
-    r"[ \t]*[:：][ \t]*([0-9]{7})[ \t]*$", re.I,
-)
-_OVERVIEW = re.compile(r"\Atổng quan\n(?P<name>[^\n]+?) là ngành học\b", re.IGNORECASE)
-_NAME = re.compile(r"[^\W\d_][\w &\-–—()]{0,119}")
-# These translations identify an already verified local program. An alias
-# never adds a program to the catalog or substitutes for its source.
-_ENGLISH_ALIASES = {
-    "business administration": "quản trị kinh doanh",
-    "software engineering": "kỹ thuật phần mềm",
-    "industrial design": "thiết kế công nghiệp",
-}
-
-
-def major_key(name: str) -> str:
-    name = unicodedata.normalize("NFC", " ".join(name.split())).casefold()
-    return re.sub(r"\s*[-–—]\s*", "-", name)
 
 
 def major_display_name(name: str, language: str | None) -> str:
@@ -74,49 +20,11 @@ def major_display_name(name: str, language: str | None) -> str:
     return name
 
 
-def _identify_subject(content: str) -> tuple[str | None, str]:
-    opening = unicodedata.normalize("NFC", content.strip()).replace("\r\n", "\n")
-    match = _HEADER.match(opening) or _PROGRAM_COVER.match(opening) or _OVERVIEW.match(opening)
-    if match is None:
-        match = _SUMMARY_COVER.match(opening)
-        if match and not (match["label"] or match["cohort"]):
-            match = None
-    if match is None:
-        return None, "unrecognized_declaration" if opening else "empty_opening_chunk"
-    name = _TRAILING_PROGRAM_CODE.sub("", match["name"]).strip()
-    name = re.sub(r"[ \t]+[-–—][ \t]*K\d{2,3}$", "", name, flags=re.I)
-    if not _NAME.fullmatch(name) or re.search(r"\b(?:chuyên ngành|ngành)\b", name, re.I):
-        return None, "invalid_subject_name"
-    if major_key(name) in {"chưa xác định", "chưa cập nhật", "đang cập nhật", "không rõ"}:
-        return None, "placeholder_subject"
-    # These overviews put a translation in parentheses after the program name.
-    if match.re == _OVERVIEW:
-        name = re.sub(r" \([^()]+\)$", "", name)
-    # A sheet with several subject declarations needs manual disambiguation.
-    if re.search(r"^[ \t]*(?:(?:tên )?ngành(?: đào tạo)?|major|program(?:me)? name)[ \t]*[:：]", opening[match.end():], re.I | re.M):
-        return None, "multiple_declarations"
-    name = _ENGLISH_ALIASES.get(major_key(name), name)
-    return name[0].upper() + name[1:], "overview_definition" if match.re == _OVERVIEW else "subject_header"
-
-
-def opening_fields(content: str) -> tuple[str | None, set[str]]:
-    """Read only the program declaration, never an unrelated 'Mã số' in body text."""
-    opening = unicodedata.normalize("NFC", content.strip()).replace("\r\n", "\n")
-    match = _HEADER.match(opening) or _PROGRAM_COVER.match(opening) or _SUMMARY_COVER.match(opening)
-    if not match:
-        return None, set()
-    numbers = set()
-    if match.re == _SUMMARY_COVER:
-        numbers.update(value for value in (match["intake"], match["cohort"]) if value)
-    name = _TRAILING_PROGRAM_CODE.sub("", match["name"]).strip()
-    if label := re.search(r"[ \t]+[-–—][ \t]*K([0-9]{2,3})$", name, re.I):
-        numbers.add(label[1])
-    code = _TRAILING_PROGRAM_CODE.search(match["name"])
-    return code[1] if code else None, {"k" + value for value in numbers}
-
-
 def subject_name(content: str) -> str | None:
-    return _identify_subject(content)[0]
+    fields = extract_fields(content)
+    if len(fields.names) == 1 and (fields.direct or fields.curriculum or fields.codes):
+        return next(iter(fields.names.values()))
+    return None
 
 
 @dataclass
@@ -194,41 +102,32 @@ class MajorCatalog:
 
 def read_major_catalog(session: Session, filters: RetrievalFilters | None, *,
                        inventory: list[dict] | None = None) -> MajorCatalog:
-    # Include documents without chunks: silently dropping them would imply a
-    # complete inventory. Counting uses text evidence and needs no embeddings.
-    statement = (
-        select(Document.id, Document.filename, Document.mime_type, Document.source_url,
-               Chunk.id.label("chunk_id"), Chunk.content, Chunk.page_start, Chunk.page_end,
-               Chunk.source_file_version_id)
-        .outerjoin(Chunk, and_(Chunk.document_id == Document.id, Chunk.chunk_index == 0))
-        .where(*active_document_scope(filters))
-        .order_by(Document.id)
-        .execution_options(yield_per=256)
-    )
     catalog = MajorCatalog()
-    with cancellable_search(session):
-        rows = session.execute(statement)
-        for row in rows:
-            name, reason = _identify_subject(row.content or "")
-            if inventory is not None:
-                inventory.append({
-                    "document_id": str(row.id), "filename": row.filename, "major": name,
-                    "recognition": reason if row.chunk_id is not None else "missing_opening_chunk",
-                    "chunk_id": str(row.chunk_id) if row.chunk_id is not None else None,
-                    "chunk_index": 0 if row.chunk_id is not None else None, "content": row.content,
-                    "page_start": row.page_start, "page_end": row.page_end,
-                })
-            if name is None:
-                catalog.incomplete = True
-                continue
-            key = major_key(name)
-            source = RetrievedChunk(
-                chunk_id=row.chunk_id, document_id=row.id, filename=row.filename,
-                chunk_index=0, content=row.content, cosine_distance=None,
-                mime_type=row.mime_type, source_url=row.source_url, title=name,
-                source_file_version_id=row.source_file_version_id,
-                page_start=row.page_start, page_end=row.page_end,
-            )
-            entry = catalog.majors.setdefault(key, MajorEvidence(name, source))
-            entry.header_ids.append(row.chunk_id)
+    openings = read_program_records(session, filters, opening_only=True)
+    # Most declarations fit the first chunk. Resolve only unknown, versioned
+    # PDFs in a single additional streaming query, without a fixed page limit.
+    pending = {r.cover.chunk_id for r in openings
+               if not r.name and not r.ambiguous and r.cover and r.cover.mime_type == "application/pdf"
+               and r.cover.source_file_version_id}
+    expanded = {r.id: r for r in read_program_records(session, filters, headers=pending)} if pending else {}
+    for initial in openings:
+        record = expanded.get(initial.id, initial)
+        source = record.cover
+        name = record.name if not (record.mixed_versions or record.ambiguous) else None
+        if inventory is not None:
+            inventory.append({
+                "document_id": str(record.id), "filename": record.filename, "major": name,
+                "recognition": record.recognition if source else "missing_opening_chunk",
+                "chunk_id": str(source.chunk_id) if source else None,
+                "chunk_index": source.chunk_index if source else None,
+                "content": source.content if source else None,
+                "page_start": source.page_start if source else None,
+                "page_end": source.page_end if source else None,
+            })
+        if name is None or source is None:
+            catalog.incomplete = True
+            continue
+        key = major_key(name)
+        entry = catalog.majors.setdefault(key, MajorEvidence(name, replace(source, title=name)))
+        entry.header_ids.append(source.chunk_id)
     return catalog
