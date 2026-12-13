@@ -66,7 +66,9 @@ class MajorCatalog:
                 return []
             entry = self.majors.get(key)
             pairs.append((entry.name if entry else key, "k" + item[2] if item[2] else item[3]))
-        return pairs if any(major_key(name) in self.majors for name, _ in pairs) else []
+        # A complete, explicit lookup with no authoritative declaration must
+        # not fall through to vector search over examples or reference forms.
+        return pairs
 
     def mentions(self, question: str) -> list[tuple[int, int, str]]:
         # Prefer the longest match when one program name contains another.

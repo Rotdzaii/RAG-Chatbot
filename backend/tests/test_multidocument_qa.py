@@ -907,6 +907,36 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertNotEqual(source["source_file_version_id"], first["sources"][0]["source_file_version_id"])
         self.resolver.assert_not_called()
 
+    def test_explicit_code_request_does_not_use_examples_when_catalog_has_no_match(self):
+        self.seed_curriculum_pages("Hướng dẫn điền phiếu\nVí dụ minh họa\nHọ tên: Sinh viên A",
+                                   "Tên ngành: Kế toán\nKhóa: K31\nMã ngành: 7340301")
+        self.seed_curriculum_pages("Ngành: Luật\nKhóa: K31",
+                                   "Phụ lục. Ví dụ minh họa\nHọ tên: Sinh viên B\nMã ngành: 7340101")
+        for question in ("Mã ngành Kế toán K31 là gì?", "Mã ngành Luật K31 là gì?",
+                         "What is the major code for Accounting K31?"):
+            with self.subTest(question=question):
+                result = self.ask(question)
+                self.assertEqual(result["sources"], [])
+                self.assertNotRegex(result["answer"], r"\d{7}")
+        self.resolver.assert_not_called()
+        self.db.model.assert_not_called()
+
+    def test_semantic_code_search_checks_the_section_before_the_selected_chunk(self):
+        from langchain_core.documents import Document as Passage
+        from rag.major_answers import _verified_code_hits
+
+        self.seed_curriculum_pages("Ngành: Luật\nKhóa: K31\nMã ngành: 7380101\nTài liệu tham khảo",
+                                   "Mã ngành: 7340101\nThời gian đào tạo: 4 năm")
+        with self.db.sessions() as session:
+            hits = [Passage(page_content=c.content, metadata={
+                "chunk_id": str(c.id), "source_file_version_id": str(c.source_file_version_id)
+            }) for c in session.scalars(select(Chunk).order_by(Chunk.chunk_index))]
+            kept = _verified_code_hits(session, None, hits)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].page_content, "Ngành: Luật\nKhóa: K31\nMã ngành: 7380101")
+        self.assertEqual(kept[0].metadata, hits[0].metadata)
+        self.assertIn("Tài liệu tham khảo", hits[0].page_content)
+
     def seed_compiled_programs(self):
         business = self.seed("Bản biên soạn\n1\nTRƯỜNG ĐẠI HỌC VĂN LANG • DỮ LIỆU KIỂM THỬ\n"
                              "Chương trình đào tạo\nQuản trị kinh doanh – K26 (nhãn bộ dữ liệu)\n"

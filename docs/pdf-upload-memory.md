@@ -25,3 +25,16 @@ Các chỉ số dùng KiB. Chia cho 1024 để đổi sang MiB. `rss_kib` đo ti
 1. Thử trong kho thử nghiệm riêng với hai PDF có chữ, thay đồng thời rồi đối chiếu số trang, nội dung trích dẫn và các mốc log. Thử cả tệp đổi tên nhưng giữ nguyên nội dung để kiểm tra việc từ chối bản trùng trước khi tạo vector.
 2. Dùng thêm PDF scan có chữ Việt và Anh. Đối chiếu mã số, dấu tiếng Việt và số trang với bản gốc. Kiểm tra cả trang trắng giữa các trang có chữ.
 3. Nếu dịch vụ khởi động lại, ghi thời gian kèm múi giờ, SHA, các mốc RAM và số yêu cầu cùng lúc. Khi chia sẻ log, loại bỏ token, nội dung tài liệu và đường dẫn có chữ ký.
+
+## Giới hạn cho bước đọc bố cục
+
+Bộ đọc dùng [visitor_text của pypdf](https://pypdf.readthedocs.io/en/stable/user/extract-text.html)
+ngay trong lượt đọc chữ hiện có. Tọa độ chỉ tồn tại theo từng trang. Tối đa
+384 đoạn chữ và 12.000 ký tự được giữ cho bước sắp ô. Khi vượt giới hạn,
+bộ đọc bỏ bộ đệm tọa độ và tiếp tục với văn bản gốc. Các trang xoay hoặc
+có biến đổi tọa độ không được hỗ trợ cũng dùng văn bản gốc. Bước này không
+tạo ảnh trang hay khởi chạy OCR bổ sung.
+
+Giới hạn này chỉ áp dụng cho phần phân tích tọa độ. Bộ nhớ của pypdf khi giải
+nén, bộ nhớ OCR và các yêu cầu khác vẫn tính vào tổng của container. Đối chiếu
+các mốc log và biểu đồ Memory khi chạy trên Render, nhất là với PDF scan.

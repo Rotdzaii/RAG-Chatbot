@@ -15,10 +15,6 @@ from rag.retrieval import RetrievedChunk, active_document_scope
 from rag.source_metadata import RetrievalFilters
 
 
-_PROGRAM_HEADING = re.compile(
-    r"^[ \t]*(?:lưu đồ )?chương trình (?:môn học|đào tạo) ngành[ \t]+"
-    r"(?P<name>[^\n]{1,120}?)[ \t]*[-–—][ \t]*K(?P<number>[0-9]{2,3})[ \t]*$", re.I | re.M,
-)
 _CURRICULUM = re.compile(r"chương trình đào tạo|curriculum|(?:^|\n)(?:tên )?ngành(?: đào tạo)?\s*[:：]", re.I)
 
 
@@ -38,6 +34,7 @@ class ProgramRecord:
     _candidate: str | None = None
     _declaration: RetrievedChunk | None = None
     _has_heading: bool = False
+    _excluded: bool = False
     curriculum: bool = False
     mixed_versions: bool = False
     ambiguous: bool = False
@@ -65,7 +62,8 @@ class ProgramRecord:
 
         if self.passages is not None:
             self.passages.append(source)
-        fields = extract_fields(text, opening=first)
+        fields = extract_fields(text, opening=first, excluded=self._excluded)
+        self._excluded = fields.excluded
         # A later PDF field needs explicit program context or a corroborating
         # program code. A filename or an isolated mention is insufficient.
         opening = first or source.mime_type == "application/pdf"
@@ -95,10 +93,9 @@ class ProgramRecord:
             return
         name = major_key(self.name)
         initials = "".join(word[0] for word in re.findall(r"[^\W\d_]+", name))
-        for heading in _PROGRAM_HEADING.finditer(text):
-            subject = major_key(heading["name"])
+        for subject, number in fields.headings:
             if subject == name or (len(initials) >= 3 and subject == initials):
-                self.cohorts.setdefault("k" + heading["number"], source)
+                self.cohorts.setdefault("k" + number, source)
             else:
                 self.ambiguous = True
 

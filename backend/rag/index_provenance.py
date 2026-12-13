@@ -15,7 +15,7 @@ BASELINE_EMBEDDING_PROFILE = "gemini-embedding-001:768:l2:v1"
 OLLAMA_EMBEDDING_PROFILE = f"ollama:{OLLAMA_EMBEDDING_MODEL}:{OUTPUT_DIMENSIONALITY}:l2:retrieval-prompts:v1"
 OPENROUTER_EMBEDDING_PROFILE = f"openrouter:{OPENROUTER_EMBEDDING_MODEL}:{OUTPUT_DIMENSIONALITY}:l2:v1"
 CHUNKING_PROFILE = "fixed-character-window:1000:150:v2:pdf-ocr-vie-eng"
-PDF_PAGE_CHUNKING_PROFILE = "layout-lines:1000:150:v3:pdf-ocr-vie-eng:page-local"
+PDF_PAGE_CHUNKING_PROFILE = "layout-lines:1000:150:v4:pdf-ocr-vie-eng:page-local:positioned-fields"
 
 
 def current_embedding_profile() -> str:

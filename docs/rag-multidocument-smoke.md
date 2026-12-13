@@ -195,6 +195,28 @@ Nếu [bước trích chữ PDF](https://pypdf.readthedocs.io/en/stable/user/ext
 làm mất nhãn hoặc đảo ô đến mức không ghép được thì cần kiểm tra lại văn bản
 gốc và kết quả OCR. Không suy ra khóa từ năm, hoặc mã ngành từ mã học phần.
 
+#### Kiểm tra bảng và nguồn minh họa
+
+Chạy `python -m unittest discover -s tests -p test_program_layout.py` từ `backend`
+để kiểm tra các dạng nhãn xuống dòng, tên bị ngắt dòng, cột mất dấu phân cách,
+trường song ngữ, hàng đảo thứ tự và các trường hợp không được suy đoán mã.
+Hai bảng PDF dựng trong bộ thử dùng thứ tự vẽ khác thứ tự đọc. Kiểm tra cả thứ tự
+từ, ID phiên bản và trang trích dẫn qua các ca HTTP trong `test_multidocument_qa.py`.
+
+Khi nạp hoặc thay PDF, bộ đọc dùng tọa độ của các ô thẳng hàng nếu xác minh
+được một khối liên tục, đúng kiểu dữ liệu và xuất hiện duy nhất. Bảng không
+rõ ràng giữ nguyên văn bản gốc. Phiên bản xử lý trang PDF tăng lên v4. Các
+quy tắc đọc nhãn và phân biệt phần minh họa áp dụng cả với chữ đã lưu.
+Nếu bản cũ bị mất thứ tự ô và cần dùng tọa độ, phải xử lý lại PDF gốc trong
+lần tạo chỉ mục mới. Không xóa nguồn để làm việc này.
+
+Bộ nhận diện giữ trạng thái phần ví dụ, mẫu đơn, phụ lục và tài liệu tham khảo
+qua các đoạn cùng phiên bản. Tiêu đề chương trình rõ ràng có thể mở lại phần
+khai báo chính trong phụ lục. Câu hỏi mã ngành kèm khóa hoặc năm tuyển sinh
+chỉ dùng trường đã xác minh. Khi thiếu trường, không chuyển câu hỏi đó sang
+tìm kiếm ngữ nghĩa để lấy số thay thế. Khi kiểm tra tài liệu mới, nên giữ riêng
+một bộ PDF chưa dùng lúc tinh chỉnh và đối chiếu từng trường với trang gốc.
+
 #### Chạy bộ kiểm thử staging
 
 Chuẩn bị ba PDF khớp SHA-256 trong bộ ca gồm hai ngành K26 và Thiết kế công nghiệp K27. Nạp chúng vào một PostgreSQL/pgvector

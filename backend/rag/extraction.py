@@ -8,6 +8,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from rag.ocr import ocr_empty_pages
+from rag.pdf_layout import PageLayout
 from rag.pdf_memory import log_pdf_memory
 
 
@@ -69,7 +70,12 @@ def _read_pdf_pages(path: Path) -> list[str]:
     # Pass a file handle so PdfReader need not copy the entire PDF into BytesIO.
     # Close its decoded object cache before starting the optional OCR pass.
     with path.open("rb") as stream, PdfReader(stream) as reader:
-        return [page.extract_text().strip() for page in reader.pages]
+        pages = []
+        for page in reader.pages:
+            layout = PageLayout()
+            text = page.extract_text(visitor_text=layout.visit).strip()
+            pages.append(text if page.rotation else layout.restore(text))
+        return pages
 
 
 def _extract_pdf_content(content: bytes) -> ExtractedContent:
