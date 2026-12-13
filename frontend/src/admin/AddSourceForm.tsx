@@ -4,6 +4,10 @@ import { ApiRequestError, uploadDocument } from '../api'
 import { adminError, importSourceURL, sourceFile } from './adminApi'
 import type { useAdminMutation } from './adminHooks'
 
+const maxFiles = 10
+const maxBatchMiB = 50
+const bytesPerMiB = 1024 * 1024
+
 type Item = {
   file: File
   state: 'waiting' | 'sending' | 'done' | 'failed' | 'invalid'
@@ -45,6 +49,7 @@ export function AddSourceForm({ token, mutation, onClose, reload }: Props) {
   const [stopping, setStopping] = useState(false)
   const stop = useRef(false)
   const busy = mutation.pending
+  const selectedBytes = items.reduce((sum, item) => sum + item.file.size, 0)
   const batch = mode === 'file' && items.length > 1
   const done = items.filter(item => item.state === 'done').length
   const pending = items.filter(item => item.state === 'waiting' || item.state === 'failed')
@@ -61,18 +66,31 @@ export function AddSourceForm({ token, mutation, onClose, reload }: Props) {
   function select(files: FileList | null) {
     if (!files?.length) return
     const keys = new Set(items.map(item => fileKey(item.file)))
-    const next = [...items]
-    const duplicates: string[] = []
-    for (const file of Array.from(files)) {
+    const additions: File[] = []
+    let bytes = selectedBytes
+    let duplicates = 0
+    // Validate the entire new selection before changing the existing queue.
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i]
       const key = fileKey(file)
-      if (keys.has(key)) duplicates.push(file.name)
-      else {
-        keys.add(key)
-        next.push(prepare(file))
+      if (keys.has(key)) {
+        duplicates++
+        continue
       }
+      if (items.length + additions.length >= maxFiles) {
+        setValidation(`Chưa thêm các tệp vừa chọn. Mỗi lượt tối đa ${maxFiles} tệp. Hãy chọn ít tệp hơn.`)
+        return
+      }
+      bytes += file.size
+      if (bytes > maxBatchMiB * bytesPerMiB) {
+        setValidation(`Chưa thêm các tệp vừa chọn. Tổng dung lượng vượt ${maxBatchMiB} MiB. Hãy chia thành nhiều lượt.`)
+        return
+      }
+      keys.add(key)
+      additions.push(file)
     }
-    setItems(next)
-    setValidation(duplicates.length ? 'Đã bỏ qua tệp trùng tên trong danh sách chọn: ' + duplicates.join(', ') : '')
+    setItems([...items, ...additions.map(prepare)])
+    setValidation(duplicates ? `Đã bỏ qua tệp trùng tên trong danh sách chọn (${duplicates} tệp).` : '')
     setStopping(false)
     mutation.clear()
   }
@@ -152,11 +170,13 @@ export function AddSourceForm({ token, mutation, onClose, reload }: Props) {
               <input data-dialog-initial-focus type="file" multiple aria-label="Chọn tài liệu" accept=".pdf,.txt,application/pdf,text/plain"
                 onChange={event => { select(event.target.files); event.target.value = '' }} aria-describedby="admin-file-help admin-file-naming-help" />
               <span className="admin-file-picker__button" aria-hidden="true">{items.length ? 'Chọn thêm tệp' : 'Chọn tệp'}</span>
-              <span id="admin-file-help">Có thể chọn nhiều tệp PDF hoặc TXT (UTF-8), tối đa 10 MiB mỗi tệp.</span>
+              <span id="admin-file-help">PDF hoặc TXT (UTF-8), tối đa 10 MiB mỗi tệp. Mỗi lượt tối đa {maxFiles} tệp và tổng cộng {maxBatchMiB} MiB.</span>
             </span>
             <span>Tên và nội dung phải khác các tệp đã lưu, kể cả tệp tạm ngưng.</span>
             <span id="admin-file-naming-help">Gợi ý đặt tên: ky-thuat-phan-mem_k32_chuong-trinh-dao-tao.pdf (không bắt buộc).</span>
           </label>
+          {validation && <p className="admin-field-error" role="alert">{validation}</p>}
+          {items.length > 0 && <p aria-live="polite">Đã chọn {items.length}/{maxFiles} tệp · {(selectedBytes / bytesPerMiB).toLocaleString('vi-VN', { maximumFractionDigits: 2 })}/{maxBatchMiB} MiB</p>}
           {items.length > 0 && <ol className="admin-upload-list" aria-label="Tệp đã chọn">
             {items.map(({ file, state, error }) => <li key={fileKey(file)} data-state={state}>
               <div><strong>{file.name}</strong>
@@ -168,7 +188,7 @@ export function AddSourceForm({ token, mutation, onClose, reload }: Props) {
           </ol>}
         </> : <label className="admin-field">Địa chỉ liên kết<input type="url" required placeholder="https://www.vlu.edu.vn/…" value={url} onChange={event => setURL(event.target.value)} /><span>Trang web, PDF hoặc TXT thuộc tên miền VLU.</span></label>}
       </div>
-      {validation && <p className="admin-field-error" role="alert">{validation}</p>}
+      {mode === 'url' && validation && <p className="admin-field-error" role="alert">{validation}</p>}
     </fieldset>
     {mutation.error && mode === 'url' && <p className="admin-field-error" role="alert">{mutation.error}</p>}
     </div>
