@@ -1,77 +1,77 @@
-import { useCallback } from 'react'
-import { authorizedRequest } from '../api'
-import { useAdminResource } from './adminHooks'
+import { useEffect } from 'react'
+import { ApiNetworkError, ApiRequestError, authorizedRequest, QuestionAuthenticationError } from '../api'
 
-type Report = {
-  active: number
-  profile: string
-  chunks: number
-  compatible_vectors: number
-  warnings: { id: string; filename: string; issues: string[] }[]
+type Report = { active: number; warnings: { issues: string[] }[] }
+type Budget = { status: string }
+
+const issues = new Map([
+  ['empty', 'chưa có nội dung được lập chỉ mục'],
+  ['missing_chunks', 'thiếu đoạn văn bản'],
+  ['missing_vectors', 'thiếu vector'],
+  ['profile', 'chỉ mục khác cấu hình embedding hiện tại'],
+  ['duplicate', 'trùng nội dung với tài liệu đang bật'],
+  ['versions', 'các đoạn thuộc nhiều phiên bản'],
+  ['major', 'chưa xác định được ngành'],
+  ['code', 'chưa đọc được mã ngành'],
+  ['cohort', 'chưa đọc được khóa hoặc năm tuyển sinh'],
+  ['conflict', 'thông tin ngành, mã hoặc khóa chưa nhất quán'],
+])
+const indexErrors = new Set(['empty', 'missing_chunks', 'missing_vectors', 'profile', 'versions'])
+
+const budgetMessages = new Map([
+  ['credentials', 'Cần kiểm tra khóa API'],
+  ['forbidden', 'Kiểm tra quyền truy cập và hạn mức'],
+  ['budget', 'Yêu cầu vượt ngân sách'],
+  ['exhausted', 'Đã hết hạn mức'],
+  ['rate_limit', 'Đang bị giới hạn tần suất'],
+  ['timeout', 'Quá thời gian kiểm tra'],
+  ['unavailable', 'Chưa kiểm tra được hạn mức'],
+  ['low', 'Sắp hết hạn mức (còn tối đa 10%)'],
+])
+
+// Only log known codes. The admin can match warnings[i] in the Network response
+// without copying filenames, provider responses or credentials into the console.
+function logReport(report: Report) {
+  if (report.active === 0) console.warn('[RAG] rag-health · Chưa có tài liệu đang sử dụng.')
+  report.warnings.forEach(({ issues: codes }, index) => {
+    const details = codes.map(code => issues.has(code) ? code + ' — ' + issues.get(code) : 'Cảnh báo chưa xác định')
+    const message = '[RAG] rag-health · warnings[' + index + '] · ' + details.join(' · ')
+    if (codes.some(code => indexErrors.has(code))) console.error(message)
+    else console.warn(message)
+  })
 }
-type Budget = { status: string; remaining_usd?: number }
 
-const issues: Record<string, string> = {
-  empty: 'chưa có nội dung được lập chỉ mục',
-  missing_chunks: 'thiếu đoạn văn bản',
-  missing_vectors: 'thiếu vector',
-  profile: 'chỉ mục khác cấu hình embedding hiện tại',
-  duplicate: 'trùng nội dung với tài liệu đang bật',
-  versions: 'các đoạn thuộc nhiều phiên bản',
-  major: 'chưa xác định được ngành',
-  code: 'chưa đọc được mã ngành',
-  cohort: 'chưa đọc được khóa hoặc năm tuyển sinh',
-  conflict: 'thông tin ngành, mã hoặc khóa chưa nhất quán',
-}
-
-const budgetMessages: Record<string, string> = {
-  credentials: 'Cần kiểm tra khóa API',
-  forbidden: 'Kiểm tra quyền truy cập và hạn mức',
-  budget: 'Yêu cầu vượt ngân sách',
-  exhausted: 'Đã hết hạn mức',
-  rate_limit: 'Đang bị giới hạn tần suất',
-  timeout: 'Quá thời gian kiểm tra',
-  unavailable: 'Chưa kiểm tra được hạn mức',
-  uncapped: 'Khóa không đặt hạn mức riêng',
-  available: 'Hạn mức còn lại',
-  low: 'Sắp hết hạn mức (còn tối đa 10%)',
-}
-
-function budgetText(budget: Budget) {
-  const left = budget.remaining_usd
-  const amount = left === undefined ? '' : left > 0 && left < 0.01 ? ' · dưới 0,01 USD' :
-    ' · ' + left.toLocaleString('vi-VN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' USD'
-  return 'OpenRouter · ' + (budgetMessages[budget.status] ?? budgetMessages.unavailable) + amount
+function logBudget({ status }: Budget) {
+  if (['disabled', 'available', 'uncapped'].includes(status)) return
+  const code = budgetMessages.has(status) ? status : 'unavailable'
+  const message = '[RAG] OpenRouter · ' + code + ' — ' + budgetMessages.get(code)
+  if (code === 'low') console.warn(message)
+  else console.error(message)
 }
 
 export function SourceHealth({ token, revision, onFailure }: {
   token: string; revision: number; onFailure: (error: unknown) => void
 }) {
-  const loadHealth = useCallback(async (signal: AbortSignal): Promise<Report> =>
-    (await authorizedRequest('/admin/rag-health', token, { signal, cache: 'no-store' })).json(), [token])
-  const loadBudget = useCallback(async (signal: AbortSignal): Promise<Budget> =>
-    (await authorizedRequest('/admin/openrouter-budget', token, { signal, cache: 'no-store' })).json(), [token])
-  const key = JSON.stringify([token, revision])
-  const health = useAdminResource(key, loadHealth, onFailure)
-  const budget = useAdminResource(key, loadBudget, onFailure)
-  const report = health.data
-  const status = budget.data?.status
-  const warning = health.error || budget.error || report?.warnings.length || report?.active === 0 ||
-    (status && !['disabled', 'available', 'uncapped'].includes(status))
-  return <details className={'admin-source-health' + (warning ? ' admin-source-health--warning' : '')}>
-    <summary>
-      <strong>{report ? report.active ? 'Chỉ mục · ' + report.compatible_vectors + '/' + report.chunks + ' vector tương thích'
-        : 'Chưa có tài liệu đang sử dụng' : health.loading ? 'Đang kiểm tra chỉ mục…' : 'Chưa kiểm tra được chỉ mục'}</strong>
-      {!!report?.warnings.length && <strong> · {report.warnings.length} tài liệu cần kiểm tra</strong>}
-      {status !== 'disabled' && <span>{budget.data ? budgetText(budget.data) : budget.loading ?
-        'Đang kiểm tra hạn mức…' : 'Chưa kiểm tra được hạn mức OpenRouter'}</span>}
-    </summary>
-    {report && <p>{report.active} tài liệu đang sử dụng · <code>{report.profile}</code></p>}
-    {!!report?.warnings.length && <ul>{report.warnings.map(item =>
-      <li key={item.id}><strong>{item.filename}</strong> — {item.issues.map(code => issues[code] ?? code).join(', ')}</li>
-    )}</ul>}
-    {health.error && <p>Hãy tải lại danh sách để kiểm tra chỉ mục.</p>}
-    {status !== 'disabled' && <p>Hạn mức áp dụng cho khóa API. Xem <a href="https://openrouter.ai/settings/credits"
-      target="_blank" rel="noopener noreferrer">số dư tài khoản trên OpenRouter</a>.</p>}
-  </details>
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    async function check<T>(endpoint: string, log: (data: T) => void) {
+      try {
+        const response = await authorizedRequest('/admin/' + endpoint, token, { signal, cache: 'no-store' })
+        const data = await response.json()
+        if (!signal.aborted) log(data)
+      } catch (error) {
+        if (signal.aborted) return
+        onFailure(error)
+        const reason = error instanceof ApiRequestError ? 'HTTP ' + error.status
+          : error instanceof QuestionAuthenticationError ? 'HTTP 401'
+          : error instanceof ApiNetworkError ? 'Lỗi kết nối' : 'Phản hồi không hợp lệ'
+        console.error('[RAG] ' + endpoint + ' · ' + reason)
+      }
+    }
+    void check('rag-health', logReport)
+    void check('openrouter-budget', logBudget)
+    return () => controller.abort()
+  }, [token, revision, onFailure])
+  return null
 }

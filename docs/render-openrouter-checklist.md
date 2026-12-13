@@ -6,7 +6,7 @@
 
 1. Vào [Credits](https://openrouter.ai/settings/credits) trong đúng tài khoản hoặc workspace, xem số dư khả dụng. Nếu không còn đủ cho yêu cầu, kiểm tra [Activity](https://openrouter.ai/activity) và cân nhắc nạp thêm theo nhu cầu.
 2. Vào [Keys](https://openrouter.ai/settings/keys), tìm khóa backend đang dùng. Xem giới hạn chi tiêu và chu kỳ đặt lại nếu có. Chỉ đổi khóa khi cần. Giữ khóa trong phần Environment của backend và tránh đưa vào Git, ảnh chụp hoặc biến `VITE_*`.
-3. Trang quản trị gọi [API kiểm tra hạn mức](https://openrouter.ai/docs/api/reference/limits) bằng chính khóa backend. Cảnh báo xuất hiện khi còn tối đa 10% hạn mức của khóa hoặc ngân sách hiệu lực do API trả về. Nếu khóa không đặt trần riêng, vẫn phải xem số dư tài khoản ở Credits. Không cần Management Key.
+3. Trang quản trị gọi [API kiểm tra hạn mức](https://openrouter.ai/docs/api/reference/limits) bằng chính khóa backend. Console ghi cảnh báo khi còn tối đa 10% hạn mức của khóa hoặc ngân sách hiệu lực do API trả về. Nếu khóa không đặt trần riêng, vẫn phải xem số dư tài khoản ở Credits. Không cần Management Key.
 
 ## 2. Kiểm tra backend trước khi deploy
 
@@ -35,7 +35,13 @@ Trong [Render Dashboard](https://dashboard.render.com/), chọn web service back
 
 ## 4. Xác nhận dữ liệu và câu trả lời
 
-Dùng tài khoản admin vào [Quản lý tài liệu](https://vlu-assistant.onrender.com/admin/sources). Mở dòng **Chỉ mục**. Khi giữ nguyên bộ ba PDF, dự kiến có 3 tài liệu, 130/130 vector tương thích và profile `openrouter:openai/text-embedding-3-small:768:l2:v1`. Các số này sẽ đổi nếu kho thay đổi. Bấm **Tải lại danh sách** để cập nhật. Kiểm tra cũng tự chạy khi mở trang và sau thay đổi tài liệu thành công. Chỉ mục được kiểm theo các đoạn đang có, chưa thể phát hiện trang bị bỏ qua từ lúc trích xuất nếu thứ tự đoạn vẫn liên tục.
+Dùng tài khoản admin vào [Quản lý tài liệu](https://vlu-assistant.onrender.com/admin/sources). Mở **F12 → Console**, bật mức **Warnings** và **Errors**, lọc theo `[RAG]` rồi tải lại danh sách. Hệ thống cũng kiểm tra khi mở trang và sau khi cập nhật kho. Trang quản lý không hiển thị bảng chẩn đoán. Nếu không có vấn đề, Console không ghi thêm dòng nào cho hai kiểm tra này.
+
+- Nếu thấy `rag-health · warnings[0]`, vào **Network → rag-health → Response** và xem phần tử đầu tiên trong `warnings` để biết tên file. Các mã `major`, `code`, `cohort` lần lượt chỉ thông tin ngành, mã ngành và khóa hoặc năm tuyển sinh chưa nhận diện được. Số vector tương thích bằng tổng số đoạn vẫn có thể đi kèm các cảnh báo này.
+- Xem `compatible_vectors`, `chunks` và `profile` trong cùng phản hồi. Số liệu thay đổi theo kho. Kiểm tra này không phát hiện được trang bị bỏ qua khi trích xuất nếu thứ tự đoạn vẫn liên tục.
+- Xem **Network → openrouter-budget → Response** để đối chiếu trạng thái hạn mức. Không chia sẻ phần Headers chứa thông tin xác thực.
+
+Khi thêm hoặc thay file, hệ thống kiểm tra cả **Đang sử dụng** và **Tạm ngưng**. Tên trùng sau chuẩn hóa Unicode, chữ hoa/thường và khoảng trắng hoặc tệp có cùng SHA-256 đều bị chặn. Dùng **Mở lại** nếu file cũ đang tạm ngưng, **Thay file** nếu cần cập nhật tài liệu đó hoặc đổi tên nếu hai tài liệu khác nhau bị trùng tên. Quy tắc áp dụng cho phiên bản hiện tại của file, không áp dụng cho liên kết và các phiên bản cũ. Việc kiểm tra không tự xóa các bản trùng đã có.
 
 Dùng tài khoản người dùng thường, mở [Chat](https://vlu-assistant.onrender.com/chat) và thử từng câu trong cuộc trò chuyện mới.
 

@@ -342,9 +342,66 @@ for (const width of [1440, 390]) {
   })
 }
 
+test('API mock: file conflicts show the source, state and next action without closing the form', async ({ page }) => {
+  await fixture(page)
+  await page.goto('/admin/sources')
+  const dialog = await openAdd(page)
+  await dialog.getByLabel('Chọn tài liệu', { exact: true }).setInputFiles({
+    name: 'K26.pdf', mimeType: 'application/pdf', buffer: Buffer.from('same bytes'),
+  })
+  let detail = 'Duplicate file content (paused): old.pdf'
+  await page.route('**/documents', route => route.fulfill({ status: 409, json: { detail } }))
+  const submit = dialog.getByRole('button', { name: 'Thêm tài liệu', exact: true })
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toContainText('Trùng nội dung với “old.pdf” trong mục Tạm ngưng. Chọn “Mở lại”')
+  detail = 'Duplicate file name (active): k26.pdf'
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toContainText('Trùng tên với “k26.pdf” trong mục Đang sử dụng')
+  await expect(dialog.getByRole('alert')).toContainText('“Thay file”')
+  await expect(submit).toBeEnabled()
+})
+
+function captureDiagnostics(page: Page) {
+  const messages: string[] = []
+  page.on('console', message => {
+    if (message.text().startsWith('[RAG]')) messages.push(message.type() + ' ' + message.text())
+  })
+  return messages
+}
+
+test('index and budget diagnostics use only DevTools and omit raw data', async ({ page }) => {
+  await fixture(page)
+  const messages = captureDiagnostics(page)
+  let failure = false
+  await page.route('**/admin/rag-health', route => route.fulfill(failure
+    ? { status: 503, json: { detail: 'private provider details' } }
+    : { json: { active: 3, chunks: 113, compatible_vectors: 113, warnings: [
+        { filename: 'private-name.pdf', issues: ['major', 'code', 'cohort'] },
+        { filename: 'private-file.pdf', issues: ['private-unknown-code'] },
+      ] } }))
+  await page.route('**/admin/openrouter-budget', route => route.fulfill({ json: {
+    status: failure ? 'exhausted' : 'available', remaining_usd: 0.44,
+  } }))
+  await page.goto('/admin/sources')
+  await expect.poll(() => messages.join(' ')).toContain('warning [RAG] rag-health · warnings[0] · major — chưa xác định được ngành')
+  await expect.poll(() => messages.join(' ')).toContain('warnings[1] · Cảnh báo chưa xác định')
+  expect(messages.join(' ')).not.toMatch(/OpenRouter|error |private|0[.,]44/)
+  await expect(page.getByRole('button', { name: 'Kiểm tra kho' })).toHaveCount(0)
+  await expect(page.locator('body')).not.toContainText(/Chỉ mục ·|Hạn mức còn lại|chưa xác định được ngành|Cảnh báo chưa xác định/)
+  failure = true
+  await page.getByRole('button', { name: 'Tải lại danh sách' }).click()
+  await expect.poll(() => messages).toContain('error [RAG] rag-health · HTTP 503')
+  await expect.poll(() => messages.join(' ')).toContain('error [RAG] OpenRouter · exhausted')
+  expect(messages.join(' ')).not.toMatch(/private|0[.,]44/)
+  await expect(page.getByRole('heading', { name: file.filename })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.locator('body')).not.toContainText(/Đã hết hạn mức|HTTP 503|private provider details/)
+})
+
 for (const kind of ['pdf', 'txt', 'url']) {
   test(`API mock: ${kind} upload validation, pending state, retry and list update`, async ({ page }) => {
     const mock = await fixture(page, { empty: true })
+    const messages = captureDiagnostics(page)
     await page.goto('/admin/sources')
     const dialog = await openAdd(page, kind)
     if (kind === 'url') await dialog.getByLabel('Địa chỉ liên kết').fill('https://www.vlu.edu.vn/new-source')
@@ -367,11 +424,11 @@ for (const kind of ['pdf', 'txt', 'url']) {
     await expect(dialog).toHaveCount(0)
     await expect(page.getByRole('heading', { name: kind === 'url' ? 'new-source' : `new.${kind}`, exact: true })).toBeVisible()
     if (kind === 'pdf') {
-      const health = page.locator('.admin-source-health')
-      await expect(health).toContainText('Sắp hết hạn mức')
-      await expect(health).toContainText('1 tài liệu cần kiểm tra')
-      await health.locator('summary').click()
-      await expect(health.getByRole('listitem')).toContainText('new.pdf — chưa đọc được mã ngành, chưa đọc được khóa')
+      await expect.poll(() => messages.join(' ')).toContain('warning [RAG] rag-health · warnings[0] · code — chưa đọc được mã ngành · cohort')
+      await expect.poll(() => messages.join(' ')).toContain('warning [RAG] OpenRouter · low')
+      expect(messages.join(' ')).not.toMatch(/new\.pdf|0[.,]05/)
+      await expect(page.locator('.admin-source-health')).toHaveCount(0)
+      await expect(page.locator('body')).not.toContainText(/Sắp hết hạn mức|tài liệu cần kiểm tra|chưa đọc được mã ngành/)
     }
     const request = mock.requests.filter(request => request.method() === 'POST').at(-1)!
     if (kind === 'url') expect(request.postDataJSON()).toEqual({ url: 'https://www.vlu.edu.vn/new-source' })

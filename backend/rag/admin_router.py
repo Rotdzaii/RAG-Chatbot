@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from auth import require_admin
 from database import SessionLocal
+from rag.file_identity import DuplicateFile
 from rag.ingestion import SourceEmbeddingError, ingest_document, ingestion_error_detail
 from rag.source_health import index_health, openrouter_budget
 from rag.ocr import OCRFailed, OCRUnavailable
@@ -238,6 +239,8 @@ def replace_file_source(
             mime_type=file.content_type, content=content,
         )
         return _replacement_response(result)
+    except DuplicateFile as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except (SourceNotFound, SourceTypeMismatch, SourceChanged, ValueError,
             SQLAlchemyError, APIError, GoogleGenerativeAIError, RuntimeError, OSError) as error:
         raise _mutation_error(error) from error

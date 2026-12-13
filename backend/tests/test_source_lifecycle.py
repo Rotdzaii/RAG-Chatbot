@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import tempfile
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 
@@ -45,7 +45,7 @@ class SourceLifecycleTests(unittest.TestCase):
 
     def test_unchanged_versioned_file_skips_embedding(self):
         doc = existing_source()
-        session = Mock()
+        session = MagicMock()
         session.scalar.side_effect = [doc, 2, None]
         with patch("rag.ingestion.embed_documents") as embed:
             result = replace_source(
@@ -60,7 +60,7 @@ class SourceLifecycleTests(unittest.TestCase):
 
     def test_unchanged_legacy_file_gains_original_without_reembedding(self):
         doc = existing_source()
-        session = Mock()
+        session = MagicMock()
         session.scalar.side_effect = [doc, 1, uuid4()]
         with patch("rag.ingestion.embed_documents") as embed:
             result = replace_source(
@@ -76,7 +76,7 @@ class SourceLifecycleTests(unittest.TestCase):
 
     def test_changed_file_replaces_chunks_after_embedding_in_one_commit(self):
         doc = existing_source()
-        session = Mock()
+        session = MagicMock()
         session.scalar.side_effect = [doc, doc]
         events = []
         session.execute.side_effect = lambda _stmt: events.append("delete-old")
@@ -103,7 +103,7 @@ class SourceLifecycleTests(unittest.TestCase):
 
     def test_embedding_failure_never_deletes_old_chunks(self):
         doc = existing_source()
-        session = Mock()
+        session = MagicMock()
         session.scalar.return_value = doc
         with (
             patch("rag.ingestion.extract_content", return_value=ExtractedContent("new text")),
@@ -122,7 +122,7 @@ class SourceLifecycleTests(unittest.TestCase):
         old = existing_source()
         newer = existing_source(content=b"changed elsewhere")
         newer.id = old.id
-        session = Mock()
+        session = MagicMock()
         session.scalar.side_effect = [old, newer]
         with (
             patch("rag.ingestion.extract_content", return_value=ExtractedContent("new text")),
@@ -138,7 +138,7 @@ class SourceLifecycleTests(unittest.TestCase):
     def test_index_profile_change_rebuilds_even_with_same_bytes(self):
         doc = existing_source()
         doc.chunking_profile = "old-profile"
-        session = Mock()
+        session = MagicMock()
         session.scalar.side_effect = [doc, doc]
         with (
             patch("rag.ingestion.extract_content", return_value=ExtractedContent("new text")),
@@ -154,7 +154,7 @@ class SourceLifecycleTests(unittest.TestCase):
 
     def test_commit_failure_rolls_back_replaced_chunks(self):
         doc = existing_source()
-        session = Mock()
+        session = MagicMock()
         session.scalar.side_effect = [doc, doc]
         session.commit.side_effect = OSError("database failed")
         with (
@@ -177,7 +177,7 @@ class SourceLifecycleTests(unittest.TestCase):
         )
         doc.file_versions.append(old)
         store_version(old.id, old.mime_type, b"old")
-        session = Mock()
+        session = MagicMock()
         session.scalar.side_effect = [doc, doc]
         with (
             patch("rag.ingestion.extract_content", return_value=ExtractedContent("new text")),

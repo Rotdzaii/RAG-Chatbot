@@ -28,11 +28,14 @@ class MetadataRetrievalTests(unittest.TestCase):
         self.sessions = self.fixture.sessions
         self.query = qa_module.process_query
         self.chat_user = uuid4()
+        self.seed_count = 0
 
     def seed(self, category=None, audience=None, *, active=True, vector=None, kind="file"):
+        self.seed_count += 1
+        suffix = "" if self.seed_count == 1 else f"-{self.seed_count}"
         with self.sessions() as session:
             document = ingest_document(
-                session, "fixture.txt", "text/plain", b"fixture context",
+                session, f"fixture{suffix}.txt", "text/plain", f"fixture context{suffix}".encode(),
                 category=category, audience=audience,
                 **({"source_url": f"https://www.vlu.edu.vn/fixture-{uuid4()}"} if kind == "url" else {}),
             )

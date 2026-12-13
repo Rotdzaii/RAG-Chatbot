@@ -6,7 +6,7 @@ import sys
 import unittest
 from hashlib import sha256
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -26,7 +26,7 @@ from test_extraction import create_two_page_pdf  # noqa: E402
 
 
 def mock_write_session() -> Mock:
-    session = Mock()
+    session = MagicMock()
 
     def commit() -> None:
         document = session.add.call_args.args[0]

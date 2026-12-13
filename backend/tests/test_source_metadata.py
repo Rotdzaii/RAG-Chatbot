@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -104,7 +104,7 @@ class SourceMetadataTests(unittest.TestCase):
     def test_pdf_txt_url_ingestion_persists_normalized_optional_metadata(self):
         for kind in ("pdf", "txt", "url"):
             with self.subTest(kind=kind):
-                session, lookup = Mock(), Mock()
+                session, lookup = MagicMock(), Mock()
                 lookup.scalar.return_value = None
                 session.add.side_effect = lambda document: setattr(document, "id", uuid4())
                 with (
@@ -141,7 +141,7 @@ class SourceMetadataTests(unittest.TestCase):
                 document = existing_source()
                 document.category = " legacy category "
                 document.audience = None
-                session = Mock()
+                session = MagicMock()
                 session.scalar.side_effect = [document, 2, None] if content == b"old" else [document, document]
                 with patch("rag.source_lifecycle._prepare_chunks", return_value=([TextChunk("new", 0, 3)], (), [[1.0] * 768])):
                     replace_source(session, document.id, filename="guide.txt", mime_type="text/plain", content=content)
