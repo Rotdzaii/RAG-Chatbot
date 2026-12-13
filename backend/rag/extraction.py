@@ -2,11 +2,17 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
 
-from langchain_community.document_loaders import PyPDFLoader
+from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from rag.ocr import ocr_empty_pages
+from rag.pdf_memory import log_pdf_memory
+
+
+# One PDF parser at a time per process. Release it before network or DB work.
+_PDF_EXTRACTION_LOCK = Lock()
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +65,13 @@ class _HTMLTextParser(HTMLParser):
         )
 
 
+def _read_pdf_pages(path: Path) -> list[str]:
+    # Pass a file handle so PdfReader need not copy the entire PDF into BytesIO.
+    # Close its decoded object cache before starting the optional OCR pass.
+    with path.open("rb") as stream, PdfReader(stream) as reader:
+        return [page.extract_text().strip() for page in reader.pages]
+
+
 def _extract_pdf_content(content: bytes) -> ExtractedContent:
     temporary_path: Path | None = None
     try:
@@ -66,15 +79,12 @@ def _extract_pdf_content(content: bytes) -> ExtractedContent:
             temporary_path = Path(temporary.name)
             temporary.write(content)
 
-        documents = PyPDFLoader(
-            temporary_path,
-            mode="page",
-            extract_images=False,
-        ).load()
-
-        page_texts = [document.page_content for document in documents]
+        log_pdf_memory("parse")
+        page_texts = _read_pdf_pages(temporary_path)
         if any(not text.strip() for text in page_texts):
+            log_pdf_memory("ocr")
             page_texts = ocr_empty_pages(temporary_path, page_texts)
+        log_pdf_memory("parsed")
         raw_text = "\n\n".join(page_texts)
         text_start = len(raw_text) - len(raw_text.lstrip())
         text_end = len(raw_text.rstrip())
@@ -106,7 +116,8 @@ def _extract_pdf_content(content: bytes) -> ExtractedContent:
 
 def extract_content(content: bytes, mime_type: str) -> ExtractedContent:
     if mime_type == "application/pdf":
-        extracted = _extract_pdf_content(content)
+        with _PDF_EXTRACTION_LOCK:
+            extracted = _extract_pdf_content(content)
     elif mime_type == "text/plain":
         try:
             extracted = ExtractedContent(content.decode("utf-8-sig").strip())

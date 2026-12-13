@@ -148,7 +148,7 @@ class ExtractTextTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No text could be extracted"):
             extract_text(create_two_page_pdf("", ""), "application/pdf")
 
-    @patch("rag.extraction.PyPDFLoader.load", side_effect=PdfReadError("invalid"))
+    @patch("rag.extraction._read_pdf_pages", side_effect=PdfReadError("invalid"))
     def test_cleans_up_when_loader_raises(self, _loader: object) -> None:
         with TemporaryDirectory() as directory:
             temporary_path = Path(directory) / "loader-error.pdf"
@@ -161,7 +161,7 @@ class ExtractTextTests(unittest.TestCase):
 
             self.assertFalse(temporary_path.exists())
 
-    @patch("rag.extraction.PyPDFLoader.load", side_effect=PermissionError("denied"))
+    @patch("rag.extraction._read_pdf_pages", side_effect=PermissionError("denied"))
     def test_does_not_mask_system_error_and_still_cleans_up(
         self, _loader: object
     ) -> None:

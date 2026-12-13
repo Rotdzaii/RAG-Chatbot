@@ -41,6 +41,25 @@ def _run(command: list[str], timeout: float, content: bytes | None = None) -> by
     return result.stdout
 
 
+# A4 at 300 DPI is about 8.7 million pixels. Larger pages are downscaled.
+_MAX_PIXELS = 9_000_000
+
+
+def _render_page(pdf, index: int) -> tuple[bytes, int] | None:
+    # Drop the page, bitmap and Pillow view before launching Tesseract or
+    # rendering another page. A grayscale bitmap uses one byte per pixel.
+    with closing(pdf[index]) as page:
+        width, height = page.get_size()
+        scale = min(300 / 72, math.sqrt(_MAX_PIXELS / (width * height)))
+        with closing(page.render(scale=scale, grayscale=True)) as bitmap:
+            with bitmap.to_pil() as image:
+                if image.getextrema() == (255, 255):
+                    return None
+                with BytesIO() as buffer:
+                    image.save(buffer, format="PNG")
+                    return buffer.getvalue(), max(1, round(scale * 72))
+
+
 def ocr_empty_pages(path: Path, page_texts: list[str]) -> list[str]:
     """Retain native text and page order; OCR only nonblank textless pages.
 
@@ -62,34 +81,28 @@ def ocr_empty_pages(path: Path, page_texts: list[str]) -> list[str]:
             for index, text in enumerate(page_texts):
                 if text.strip():
                     continue
-                with closing(pdf[index]) as page:
-                    width, height = page.get_size()
-                    # Bound memory for oversized pages while targeting 300 DPI.
-                    scale = min(300 / 72, math.sqrt(20_000_000 / (width * height)))
-                    with closing(page.render(scale=scale)) as bitmap:
-                        with bitmap.to_pil() as image:
-                            if all(low == high == 255 for low, high in image.getextrema()):
-                                continue
-                            if not ready:
-                                from config import settings
+                rendered = _render_page(pdf, index)
+                if rendered is None:
+                    continue
+                if not ready:
+                    from config import settings
 
-                                command = getattr(settings, "rag_tesseract_cmd", "tesseract")
-                                timeout = getattr(settings, "rag_ocr_timeout_seconds", 60)
-                                if timeout <= 0:
-                                    raise OCRUnavailable("PDF OCR timeout must be positive")
-                                languages = _run([command, "--list-langs"], timeout).decode("utf-8").splitlines()
-                                if not {"vie", "eng"}.issubset({line.strip() for line in languages}):
-                                    raise OCRUnavailable("PDF OCR requires both vie and eng Tesseract language data")
-                                ready = True
-                            with BytesIO() as buffer:
-                                image.save(buffer, format="PNG")
-                                output = _run(
-                                    [command, "stdin", "stdout", "-l", "vie+eng", "--dpi", "300"],
-                                    timeout, buffer.getvalue(),
-                                )
-                            result[index] = output.decode("utf-8").strip()
-                            if not result[index]:
-                                raise OCRNoText(f"No text recognized by OCR on PDF page {index + 1}")
+                    command = getattr(settings, "rag_tesseract_cmd", "tesseract")
+                    timeout = getattr(settings, "rag_ocr_timeout_seconds", 60)
+                    if timeout <= 0:
+                        raise OCRUnavailable("PDF OCR timeout must be positive")
+                    languages = _run([command, "--list-langs"], timeout).decode("utf-8").splitlines()
+                    if not {"vie", "eng"}.issubset({line.strip() for line in languages}):
+                        raise OCRUnavailable("PDF OCR requires both vie and eng Tesseract language data")
+                    ready = True
+                output = _run(
+                    [command, "stdin", "stdout", "-l", "vie+eng", "--dpi", str(rendered[1])],
+                    timeout, rendered[0],
+                )
+                del rendered
+                result[index] = output.decode("utf-8").strip()
+                if not result[index]:
+                    raise OCRNoText(f"No text recognized by OCR on PDF page {index + 1}")
     except (OCRUnavailable, OCRFailed, OCRNoText):
         raise
     except Exception as error:

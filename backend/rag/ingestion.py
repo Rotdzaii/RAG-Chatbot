@@ -12,6 +12,7 @@ from rag.extraction import PageSpan, extract_content
 from rag.file_identity import check_file
 from rag.index_provenance import current_chunking_profile, current_embedding_profile
 from rag.models import Chunk, Document, SourceFileVersion
+from rag.pdf_memory import log_pdf_memory
 from rag.provider_errors import MODEL_CALL_ERRORS, ProviderCallError, provider_error_kind, provider_failure, provider_status_code
 from rag.source_files import (
     SourceFileWriteError, SourceFileWritesDisabled, check_source_file_write, cleanup_version,
@@ -21,6 +22,8 @@ from rag.source_metadata import normalize_metadata
 
 
 MAX_URL_CHUNKS = 50
+# Bound the transient provider JSON and normalized vector copies per request.
+EMBEDDING_BATCH_SIZE = 64
 logger = logging.getLogger("uvicorn.error")
 
 
@@ -91,15 +94,25 @@ def _prepare_chunks(
         chunks = chunk_text_with_offsets(extracted.text)
     if is_url and len(chunks) > MAX_URL_CHUNKS:
         raise ValueError("URL source exceeds 50 chunks")
+    spans = extracted.page_spans
+    del extracted
+    if mime_type == "application/pdf":
+        log_pdf_memory("embedding")
     embeddings = embed_chunk_texts([chunk.content for chunk in chunks])
-    return chunks, extracted.page_spans, embeddings
+    if mime_type == "application/pdf":
+        log_pdf_memory("embedded")
+    return chunks, spans, embeddings
 
 
 def embed_chunk_texts(texts: list[str]) -> list[list[float]]:
     try:
-        embeddings = embed_documents(texts)
-        if len(embeddings) != len(texts):
-            raise ValueError("Chunk and embedding counts must match")
+        embeddings = []
+        for start in range(0, len(texts), EMBEDDING_BATCH_SIZE):
+            batch = texts[start:start + EMBEDDING_BATCH_SIZE]
+            vectors = embed_documents(batch)
+            if len(vectors) != len(batch):
+                raise ValueError("Chunk and embedding counts must match")
+            embeddings.extend(vectors)
     except (*MODEL_CALL_ERRORS, APIError, GoogleGenerativeAIError, RuntimeError, ValueError) as error:
         raise SourceEmbeddingError("Could not create the document embeddings") from error
     return embeddings
@@ -182,9 +195,13 @@ def ingest_document(
     try:
         if file_version is not None:
             check_file(session, filename, digest, lock=True)
+            if mime_type == "application/pdf":
+                log_pdf_memory("storage")
             store_source_file(file_version.id, mime_type, content, object_key=file_version.storage_object_key)
             stored = True
         session.add(document)
+        if mime_type == "application/pdf":
+            log_pdf_memory("commit")
         session.commit()
     except Exception:
         session.rollback()
@@ -192,4 +209,6 @@ def ingest_document(
             cleanup_version(file_version.id, mime_type, object_key=file_version.storage_object_key)
         raise
 
+    if mime_type == "application/pdf":
+        log_pdf_memory("uploaded")
     return document
