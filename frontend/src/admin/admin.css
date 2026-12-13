@@ -286,6 +286,17 @@
 .admin-dialog-body fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 .admin-dialog__actions { flex-shrink: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; border-top: 1px solid #e2e6ed; padding: 14px 22px; margin: 0; background: #fff; }
 .admin-dialog__actions .admin-button { min-width: 0; max-width: 100%; white-space: normal; text-align: center; }
+.admin-upload-list { list-style: none; padding: 0; margin: 0; }
+.admin-upload-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--admin-border); font-size: 13px; overflow-wrap: anywhere; }
+.admin-upload-list span { display: block; color: var(--admin-muted); font-size: 12px; margin-top: 3px; line-height: 1.5; }
+.admin-upload-list [data-state=done] span { color: #167044; }
+.admin-upload-list [data-state=sending] span { color: #214f9b; font-weight: 600; }
+.admin-upload-list [role=alert] { color: #a0192b; }
+.admin-upload-list .admin-icon-button { flex: none; }
+.admin-upload-progress { display: grid; gap: 5px 12px; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex: 1 0 100%; min-width: 0; font-size: 12px; }
+.admin-upload-progress progress { width: 100%; height: 10px; accent-color: #167044; }
+.admin-upload-progress span { grid-column: 1 / -1; color: var(--admin-muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.admin-dialog .admin-field-error { color: #a0192b; overflow-wrap: anywhere; }
 .admin-upload-tabs { display: flex; gap: 22px; border-bottom: 1px solid #e2e6ed; margin-bottom: 20px; }
 .admin-upload-tabs button { background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 0 0 11px; color: #607087; font-size: 13px; cursor: pointer; }
 .admin-upload-tabs [aria-selected=true] { border-bottom-color: var(--vlu-red); color: var(--vlu-red); }

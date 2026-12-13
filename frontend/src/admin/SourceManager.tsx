@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
-import { uploadDocument } from '../api'
+import { AddSourceForm } from './AddSourceForm'
 import { downloadFile } from '../downloadFile'
 import { AdminDialog } from './AdminDialog'
 import { SourceActions } from './SourceActions'
 import type { SourceAction } from './SourceActions'
-import { adminError, deleteSource, getSource, getSourceDownload, importSourceURL, listSources, replaceSourceFile, setSourceStatus, sourceDownloadError, sourceFile } from './adminApi'
+import { adminError, deleteSource, getSource, getSourceDownload, listSources, replaceSourceFile, setSourceStatus, sourceDownloadError, sourceFile } from './adminApi'
 import type { KnowledgeSource } from './adminApi'
 import { useAdminMutation, useAdminResource } from './adminHooks'
 import { SourceHealth } from './SourceHealth'
@@ -34,8 +33,6 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
   const [draftType, setDraftType] = useState('')
   const [revision, setRevision] = useState(0)
   const [dialog, setDialog] = useState<Dialog>()
-  const [mode, setMode] = useState('file')
-  const [url, setURL] = useState('')
   const [file, setFile] = useState<File>()
   const [validation, setValidation] = useState('')
   const load = useCallback(async (signal: AbortSignal) => {
@@ -81,7 +78,11 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
       return next
     })
   }
-  const close = () => { setDialog(undefined); setValidation('') }
+  const close = () => {
+    setDialog(undefined)
+    setValidation('')
+  }
+  const cancelAdd = () => { mutation.clear(); close() }
   const open = (next: Dialog) => { mutation.clear(); setValidation(''); setFile(undefined); setDialog(next) }
   const source = dialog && 'source' in dialog ? dialog.source : undefined
   const items = page.data?.items ?? []
@@ -161,24 +162,6 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
   function validatedFile() {
     try { if (!file) throw new Error('Hãy chọn tài liệu trước khi tiếp tục.'); return sourceFile(file) }
     catch (error) { setValidation(error instanceof Error ? error.message : 'Tài liệu chưa hợp lệ.') }
-  }
-
-  function addSource(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (mutation.pending) return
-    setValidation('')
-    const done = () => { close(); setURL(''); reload() }
-    if (mode === 'file') {
-      const selected = validatedFile(); if (!selected) return
-      void mutation.run(async () => { await uploadDocument(selected, token); return `Đã thêm tài liệu “${selected.name}”.` }, done)
-    } else {
-      let parsed: URL
-      try { parsed = new URL(url.trim()) } catch { setValidation('Nhập địa chỉ URL hợp lệ.'); return }
-      if (parsed.protocol !== 'https:' || !['vlu.edu.vn', 'www.vlu.edu.vn'].includes(parsed.hostname) || parsed.username || parsed.password || parsed.port || parsed.hash) {
-        setValidation('Dùng URL HTTPS thuộc vlu.edu.vn hoặc www.vlu.edu.vn, không có thông tin đăng nhập, cổng riêng hoặc phần #.'); return
-      }
-      void mutation.run(async () => { await importSourceURL(token, url.trim()); return 'Đã thêm tài liệu từ liên kết.' }, done)
-    }
   }
 
   function action(action: SourceAction, item: KnowledgeSource) {
@@ -298,7 +281,7 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
       <div className="admin-pagination"><span>{page.data ? `Hiển thị ${items.length} / ${page.data.total} tài liệu` : ''}</span><div><button className="admin-button" disabled={!offset || page.loading || mutation.pending} onClick={() => changePage(Math.max(0, offset - pageSize))}>Trang trước</button><span>Trang {offset / pageSize + 1}</span><button className="admin-button" disabled={page.loading || mutation.pending || !page.data || offset + pageSize >= page.data.total} onClick={() => changePage(offset + pageSize)}>Trang sau</button></div></div>
     </section>
     {mutation.pending && !dialog && <p className="admin-working" role="status">Đang xử lý tài liệu. Vui lòng chờ kết quả trước khi gửi lại.</p>}
-    {dialog && <AdminDialog title={title} busy={mutation.pending} onClose={close}>
+    {dialog && <AdminDialog title={title} busy={mutation.pending} onClose={dialog.action === 'add' ? cancelAdd : close}>
       {dialog.action === 'filters' ? <form onSubmit={event => { event.preventDefault(); applySourceType(draftType); close() }}>
         <div className="admin-dialog-body">
           <label className="admin-field">Loại tài liệu
@@ -313,13 +296,8 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
           <button type="button" className="admin-button" onClick={() => { applySourceType(''); close() }}>Xóa bộ lọc</button>
           <button type="submit" className="admin-button admin-button--primary">Áp dụng</button>
         </footer>
-      </form> : dialog.action === 'add' ? <form onSubmit={addSource} aria-busy={mutation.pending}>
-        <div className="admin-dialog-body"><fieldset disabled={mutation.pending}>
-          <div className="admin-upload-tabs" role="tablist" aria-label="Cách thêm tài liệu">{[['file', 'Tải tệp lên'], ['url', 'Nhập URL']].map(([value, label]) => <button type="button" role="tab" id={`source-tab-${value}`} key={value} aria-selected={mode === value} aria-controls="admin-upload-panel" onClick={() => { setMode(value); setValidation('') }}>{label}</button>)}</div><div id="admin-upload-panel" role="tabpanel" aria-labelledby={`source-tab-${mode}`}>
-            {mode === 'file' ? <label className="admin-file-input">Chọn tài liệu<span className="admin-file-picker"><input data-dialog-initial-focus type="file" aria-label="Chọn tài liệu" accept=".pdf,.txt,application/pdf,text/plain" onChange={event => { setFile(event.target.files?.[0]); setValidation('') }} aria-describedby="admin-file-help admin-file-naming-help" /><span className="admin-file-picker__button" aria-hidden="true">Chọn file</span><span aria-hidden="true">{file?.name ?? 'Chưa chọn file'}</span></span><span id="admin-file-help">PDF hoặc TXT mã hóa UTF-8, tối đa 10 MiB. Tên và nội dung phải khác các tệp đã lưu, kể cả tệp tạm ngưng.</span><span id="admin-file-naming-help">Gợi ý đặt tên: ky-thuat-phan-mem_k32_chuong-trinh-dao-tao.pdf (không bắt buộc).</span></label> : <label className="admin-field">Địa chỉ liên kết<input type="url" required placeholder="https://www.vlu.edu.vn/…" value={url} onChange={event => setURL(event.target.value)} /><span>Trang web, PDF hoặc TXT thuộc tên miền VLU.</span></label>}
-          </div>{validation && <p className="admin-field-error" role="alert">{validation}</p>}
-        </fieldset><MutationFeedback pending={mutation.pending} error={mutation.error} /></div><footer className="admin-dialog__actions"><button type="button" className="admin-button" disabled={mutation.pending} onClick={close}>Hủy</button><button type="submit" className="admin-button admin-button--primary" disabled={mutation.pending}>{mutation.pending ? 'Đang xử lý…' : 'Thêm tài liệu'}</button></footer>
-      </form> : (dialog.action === 'status' || dialog.action === 'bulkDelete') ? <form aria-busy={mutation.pending} onSubmit={event => {
+      </form> : dialog.action === 'add' ? <AddSourceForm token={token} mutation={mutation} onClose={close} reload={reload} />
+        : (dialog.action === 'status' || dialog.action === 'bulkDelete') ? <form aria-busy={mutation.pending} onSubmit={event => {
         event.preventDefault()
         changeSources(dialog.sources, dialog.action === 'bulkDelete' ? 'delete' : 'pause')
       }}>
