@@ -23,6 +23,7 @@ from rag.conversations import (
     update_owned_conversation,
 )
 from rag.external_answers import GroundedResult, WebAnswer, WebSource, legacy_web_answer
+from rag.file_identity import DuplicateFile
 from rag.ingestion import ingest_document, ingestion_error_detail
 from rag.ocr import OCRFailed, OCRUnavailable
 from rag.models import Conversation, Message, QuestionDraft
@@ -450,6 +451,8 @@ def upload_document(
             "filename": document.filename,
             "chunk_count": len(document.chunks),
         }
+    except DuplicateFile as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except (OCRUnavailable, OCRFailed) as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except ValueError as error:

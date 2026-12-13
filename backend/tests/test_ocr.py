@@ -5,7 +5,7 @@ import sys
 import tempfile
 from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 from PIL import Image, ImageDraw
@@ -179,7 +179,7 @@ class PDFOCRTests(unittest.TestCase):
         for content, last_page in ((scanned_pdf(), 1), (mixed_pdf(), 4)):
             for is_url in (False, True):
                 with self.subTest(is_url=is_url, last_page=last_page):
-                    session = Mock()
+                    session = MagicMock()
                     session.scalar.return_value = None
                     document_id = uuid4()
 
@@ -232,7 +232,7 @@ class PDFOCRTests(unittest.TestCase):
         )
         for process_results, expected in cases:
             with self.subTest(error=expected.__name__):
-                session = Mock()
+                session = MagicMock()
                 with patch("rag.ocr.subprocess.run", side_effect=process_results), patch(
                     "rag.ingestion.embed_documents",
                 ) as embed, patch("rag.ingestion._build_chunk") as build_chunk, patch(
@@ -270,7 +270,7 @@ class PDFOCRTests(unittest.TestCase):
         for is_url in (False, True):
             for error in errors:
                 with self.subTest(is_url=is_url, error=type(error).__name__):
-                    session = Mock()
+                    session = MagicMock()
                     session.scalar.return_value = None
                     with patch("rag.router.SessionLocal", return_value=session), patch(
                         "rag.admin_router.SessionLocal", return_value=session,

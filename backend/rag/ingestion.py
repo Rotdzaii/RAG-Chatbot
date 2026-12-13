@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from rag.chunking import TextChunk, chunk_pdf_page, chunk_text_with_offsets
 from rag.embeddings import embed_documents
 from rag.extraction import PageSpan, extract_content
+from rag.file_identity import check_file
 from rag.index_provenance import current_chunking_profile, current_embedding_profile
 from rag.models import Chunk, Document, SourceFileVersion
 from rag.provider_errors import MODEL_CALL_ERRORS, ProviderCallError, provider_error_kind, provider_failure, provider_status_code
@@ -134,13 +135,19 @@ def ingest_document(
 
     category = normalize_metadata(category)
     audience = normalize_metadata(audience)
+    digest = sha256(content).hexdigest()
     if source_url is None:
         check_source_file_write()
+        # Finish the read before OCR and any external embedding calls.
+        if session.in_transaction():
+            check_file(session, filename, digest)
+        else:
+            with session.begin():
+                check_file(session, filename, digest)
     chunks, page_spans, embeddings = _prepare_chunks(
         content, mime_type, is_url=source_url is not None
     )
 
-    digest = sha256(content).hexdigest()
     file_version = (
         create_source_file_version(filename, mime_type, digest, len(content))
         if source_url is None else None
@@ -174,6 +181,7 @@ def ingest_document(
     stored = False
     try:
         if file_version is not None:
+            check_file(session, filename, digest, lock=True)
             store_source_file(file_version.id, mime_type, content, object_key=file_version.storage_object_key)
             stored = True
         session.add(document)

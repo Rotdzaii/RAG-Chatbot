@@ -140,6 +140,16 @@ export function sourceFile(file: File): File {
 export function adminError(error: unknown): string {
   if (error instanceof ApiNetworkError) return 'Không kết nối được máy chủ. Kiểm tra kết nối rồi thử lại.'
   if (error instanceof ApiRequestError) {
+    if (error.status === 409) {
+      const match = /^Duplicate file (name|content) \((active|paused)\): (.+)$/u.exec(error.message)
+      if (match) {
+        const [, kind, state, name] = match
+        const tab = state === 'paused' ? 'Tạm ngưng' : 'Đang sử dụng'
+        const hint = kind === 'name' ? 'Đổi tên tệp mới hoặc dùng “Thay file” để cập nhật tài liệu cũ.'
+          : state === 'paused' ? 'Chọn “Mở lại” để dùng tài liệu đã lưu.' : 'Hãy dùng tài liệu đã lưu.'
+        return (kind === 'content' ? 'Trùng nội dung' : 'Trùng tên') + ' với “' + name + '” trong mục ' + tab + '. ' + hint
+      }
+    }
     if (error.status === 503) {
       const ingestionMessages: Record<string, string> = {
         'Embedding rate limited': 'Dịch vụ tạo chỉ mục đang giới hạn tần suất. Hãy chờ rồi thử lại.',

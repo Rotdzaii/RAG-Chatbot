@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
+from rag.file_identity import check_file
 from rag.index_provenance import current_chunking_profile, current_embedding_profile
 from rag.ingestion import _build_chunk, _prepare_chunks, create_source_file_version, embed_chunk_texts
 from rag.models import Chunk, Document, SourceFileVersion
@@ -102,13 +103,15 @@ def replace_source(
             raise SourceNotFound()
         if document.source_type != "file":
             raise SourceTypeMismatch()
+        current = _is_current(document, digest=digest, mime_type=mime_type, profile=profile)
+        check_file(session, filename, digest, exclude=source_id, lock=current)
         initial_state = (
             document.content_hash,
             document.mime_type,
             document.embedding_profile,
             document.chunking_profile,
         )
-        if _is_current(document, digest=digest, mime_type=mime_type, profile=profile):
+        if current:
             count = _chunk_count(session, source_id)
             if count:
                 version_added = False
@@ -171,6 +174,7 @@ def replace_source(
         ) != initial_state:
             raise SourceChanged()
 
+        check_file(session, filename, digest, exclude=source_id, lock=True)
         stored_version = create_source_file_version(
             filename, mime_type, digest, len(content), document_id=source_id,
         )

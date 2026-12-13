@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, patch
 from rag.ocr import OCRFailed
 import test_ocr as ocr_tests
 
@@ -18,7 +18,7 @@ class OCRSourceFileVersionsTests(unittest.TestCase):
 
         for url in (None, "https://www.vlu.edu.vn/scan.pdf"):
             with self.subTest(url=url), tempfile.TemporaryDirectory() as directory:
-                session = Mock()
+                session = MagicMock()
                 with self.engine(), patch(
                     "rag.source_files.source_file_directory", return_value=Path(directory),
                 ), patch("rag.ingestion.embed_documents", return_value=[[0.1] * 768 for _ in range(3)]) as embed:
@@ -43,7 +43,7 @@ class OCRSourceFileVersionsTests(unittest.TestCase):
     def test_ocr_failure_never_embeds_or_writes_database(self):
         from rag.ingestion import ingest_document
 
-        session = Mock()
+        session = MagicMock()
         with patch("rag.ocr._run", side_effect=OCRFailed("failed")), patch(
             "rag.ingestion.embed_documents",
         ) as embed, patch("rag.ingestion.store_source_file") as store:

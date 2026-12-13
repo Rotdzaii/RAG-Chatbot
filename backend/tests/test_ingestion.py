@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, patch
 
 
 fake_config = ModuleType("config")
@@ -28,7 +28,7 @@ class IngestDocumentTests(unittest.TestCase):
         self.addCleanup(storage_patch.stop)
 
     def test_persists_document_with_ordered_chunks(self) -> None:
-        session = Mock()
+        session = MagicMock()
 
         with (
             patch(
@@ -72,7 +72,7 @@ class IngestDocumentTests(unittest.TestCase):
         session.rollback.assert_not_called()
 
     def test_preprocessing_failure_does_not_mutate_session(self) -> None:
-        session = Mock()
+        session = MagicMock()
 
         with patch(
             "rag.ingestion.extract_content", side_effect=ValueError("invalid")
@@ -85,7 +85,7 @@ class IngestDocumentTests(unittest.TestCase):
         session.rollback.assert_not_called()
 
     def test_rejects_embedding_count_mismatch_without_mutating_session(self) -> None:
-        session = Mock()
+        session = MagicMock()
 
         with (
             patch(
@@ -110,7 +110,7 @@ class IngestDocumentTests(unittest.TestCase):
         session.rollback.assert_not_called()
 
     def test_rolls_back_when_commit_fails(self) -> None:
-        session = Mock()
+        session = MagicMock()
         session.commit.side_effect = RuntimeError("database error")
 
         with (
@@ -133,7 +133,7 @@ class IngestDocumentTests(unittest.TestCase):
         self.assertEqual(list(Path(self.storage.name).iterdir()), [])
 
     def test_pdf_chunks_stop_at_page_boundaries(self) -> None:
-        session = Mock()
+        session = MagicMock()
         first_page = "A" * 600
         second_page = "B" * 600
         loader_pages = [
@@ -168,7 +168,7 @@ class IngestDocumentTests(unittest.TestCase):
         session.commit.assert_called_once_with()
 
     def test_pdf_extraction_error_never_embeds_or_mutates_session(self) -> None:
-        session = Mock()
+        session = MagicMock()
 
         with (
             patch(
@@ -188,7 +188,7 @@ class IngestDocumentTests(unittest.TestCase):
         session.rollback.assert_not_called()
 
     def test_txt_chunks_have_no_page_range(self) -> None:
-        session = Mock()
+        session = MagicMock()
 
         with patch(
             "rag.ingestion.embed_documents", return_value=[[0.1, 0.2]]
@@ -210,7 +210,7 @@ class IngestDocumentTests(unittest.TestCase):
         self.assertEqual(document.chunks[0].source_file_version_id, document.file_versions[0].id)
 
     def test_uploaded_filename_never_becomes_storage_path(self) -> None:
-        session = Mock()
+        session = MagicMock()
         with patch("rag.ingestion.embed_documents", return_value=[[0.1, 0.2]]):
             document = ingest_document(session, "../outside.txt", "text/plain", b"safe")
         self.assertEqual(
@@ -219,7 +219,7 @@ class IngestDocumentTests(unittest.TestCase):
         )
 
     def test_url_html_uses_extracted_text_and_records_source(self) -> None:
-        session = Mock()
+        session = MagicMock()
         raw_html = b"<nav>Navigation</nav><h1>Marketing at VLU</h1>"
         with patch("rag.ingestion.embed_documents", return_value=[[0.1, 0.2]]) as embed:
             document = ingest_document(
@@ -239,7 +239,7 @@ class IngestDocumentTests(unittest.TestCase):
         embed.assert_called_once_with(["Marketing at VLU"])
 
     def test_url_chunk_limit_prevents_embedding_and_database_work(self) -> None:
-        session = Mock()
+        session = MagicMock()
         content = b"a " * (MAX_URL_CHUNKS * 500)
         with patch("rag.ingestion.embed_documents") as embed:
             with self.assertRaisesRegex(ValueError, "exceeds 50 chunks"):
@@ -255,7 +255,7 @@ class IngestDocumentTests(unittest.TestCase):
         session.commit.assert_not_called()
 
     def test_rejects_blank_filename_without_mutating_session(self) -> None:
-        session = Mock()
+        session = MagicMock()
 
         with self.assertRaisesRegex(ValueError, "Filename must not be blank"):
             ingest_document(session, " \t", "text/plain", b"source")

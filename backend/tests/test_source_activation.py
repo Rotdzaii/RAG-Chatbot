@@ -93,14 +93,74 @@ class SourceActivationTests(unittest.TestCase):
     def as_user(self, user_id):
         app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(user_id)
 
-    def seed(self, kind="file"):
+    def seed(self, kind="file", *, filename="old.txt", content=b"old document"):
         with self.sessions() as session:
-            return ingest_document(session, "old.txt", "text/plain", b"old document", **(
+            return ingest_document(session, filename, "text/plain", content, **(
                 {"source_url": "https://www.vlu.edu.vn/isolated-activation"} if kind == "url" else {}
             )).id
 
     def status(self, source_id, active):
         return self.client.patch(f"/admin/knowledge-sources/{source_id}/status", json={"is_active": active})
+
+    def test_duplicate_names_and_bytes_are_rejected_before_embedding_in_both_tabs(self):
+        from unicodedata import normalize
+
+        name = "Đề cương K26.txt"
+        source_id = self.seed(filename=name)
+        self.embed.reset_mock()
+        for state in ("active", "paused"):
+            if state == "paused":
+                self.assertEqual(self.status(source_id, False).status_code, 200)
+            for new_name, data, conflict in (
+                (normalize("NFD", "ĐỀ   CƯƠNG k26.TXT"), b"changed document", "name"),
+                ("renamed.txt", b"old document", "content"),
+                (name, b"old document", "content"),
+            ):
+                with self.subTest(state=state, conflict=conflict, filename=new_name):
+                    result = self.client.post("/documents", files={"file": (new_name, data, "text/plain")})
+                    self.assertEqual(result.status_code, 409, result.text)
+                    self.assertEqual(result.json()["detail"], f"Duplicate file {conflict} ({state}): {name}")
+        self.embed.assert_not_called()
+        with self.sessions() as session:
+            self.assertEqual(session.scalars(select(Document.id)).all(), [source_id])
+            self.assertEqual(session.scalars(select(SourceFileVersion.document_id)).all(), [source_id])
+
+    def test_replace_excludes_self_but_rejects_other_paused_file(self):
+        other_id = self.seed()
+        self.assertEqual(self.status(other_id, False).status_code, 200)
+        target_id = self.seed(filename="new.txt", content=b"target")
+        url = f"/admin/knowledge-sources/{target_id}/file"
+        self.embed.reset_mock()
+        for name, data in (("OLD.txt", b"new version"), ("new.txt", b"old document")):
+            response = self.client.put(url, files={"file": (name, data, "text/plain")})
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertIn("(paused): old.txt", response.json()["detail"])
+        self.embed.assert_not_called()
+        for content in (b"target", b"revised"):
+            result = self.client.put(url, files={"file": ("new.txt", content, "text/plain")})
+            self.assertEqual(result.status_code, 200, result.text)
+        self.embed.assert_called_once()
+
+    def test_url_sources_do_not_reserve_upload_name_or_hash(self):
+        self.seed("url")
+        result = self.client.post("/documents", files={"file": ("old.txt", b"old document", "text/plain")})
+        self.assertEqual(result.status_code, 201, result.text)
+
+    def test_conflict_created_during_embedding_is_rechecked_before_storage(self):
+        def insert_competitor(texts):
+            with self.sessions() as session:
+                session.add(Document(filename="other.txt", mime_type="text/plain", source_type="file"))
+                session.commit()
+            return [[1.0] + [0.0]*767 for _ in texts]
+
+        self.embed.side_effect = insert_competitor
+        with patch("rag.ingestion.store_source_file") as store:
+            result = self.client.post("/documents", files={"file": ("other.txt", b"new text", "text/plain")})
+            self.assertEqual(result.status_code, 409, result.text)
+            store.assert_not_called()
+        with self.sessions() as session:
+            self.assertEqual(session.scalars(select(Document.filename)).all(), ["other.txt"])
+            self.assertEqual(session.scalars(select(Chunk.id)).all(), [])
 
     def test_migration_extends_file_versions_and_backfills_old_and_new_rows(self):
         backend = Path(__file__).resolve().parents[1]
@@ -215,7 +275,7 @@ class SourceActivationTests(unittest.TestCase):
 
     def test_active_filter_executes_before_top_k_and_downstream_reranking(self):
         disabled = self.seed()
-        enabled = self.seed()
+        enabled = self.seed(filename="other.txt", content=b"other document")
         self.status(disabled, False)
         with self.sessions() as session:
             # Disabled document is a closer match; filtering after LIMIT 1 would
