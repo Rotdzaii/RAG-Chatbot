@@ -690,6 +690,33 @@ class MultiDocumentTests(unittest.TestCase):
         with self.db.sessions() as session:
             self.assertEqual(session.scalar(select(QuestionTurn.outcome)), "answered")
 
+    def test_joint_final_repair_checks_only_missing_section_and_keeps_verified_evidence(self):
+        for name, topic in (("Luật", "Pháp luật"), ("Toán", "Thống kê")):
+            self.seed(f"Ngành: {name}\nKhóa: K34\nMục tiêu đào tạo và chuẩn đầu ra của ngành {name} "
+                      f"là ứng dụng {topic} vào thực tế.\nHọc phần\nTC\n{topic}\n3")
+        self.plan(["Luật K34", "Toán K34"])
+        question = ("Ngành Luật K34 và ngành Toán K34 phối hợp thế nào dựa trên mục tiêu đào tạo, "
+                    "chuẩn đầu ra và học phần? Trích nguyên văn, số trang và số dòng.")
+        bad = comparison_column(["Pháp luật [1].", "Không có căn cứ [2].", "Đề xuất phối hợp [1][2]."])
+        last = comparison_column([None, "Thống kê [2].", None])
+        for repair in (last, ValueError("invalid response")):
+            with patch("rag.program_synthesis.grounded_comparison_chain") as generate, patch(
+                "rag.program_synthesis.review_claims", side_effect=[[True, False, True]] * 2 + [[True]],
+            ) as review:
+                generate.return_value.invoke.side_effect = [bad, bad, repair]
+                result = self.ask(question)
+                prompt = generate.return_value.invoke.call_args.args[0]
+                self.assertIn("Repair only cells 2.", prompt["question"])
+                self.assertEqual(prompt["context"], generate.return_value.invoke.call_args_list[0].args[0]["context"])
+                self.assertIn("Pháp luật [1]", result["answer"])
+                self.assertIn("Đề xuất phối hợp [1][2]", result["answer"])
+                self.assertNotIn("Không có căn cứ", result["answer"])
+                if repair is last:
+                    self.assertIn("Thống kê [2]", result["answer"])
+                    self.assertEqual(review.call_args.args[0], ["Thống kê [2]."])
+                else:
+                    self.assertIn("Chỉ xác minh được", result["answer"])
+
     def test_joint_retry_targets_failed_cells_and_revalidates_full_answer(self):
         for name, topic in (("Luật", "Pháp luật"), ("Toán", "Thống kê")):
             self.seed(f"Ngành: {name}\nKhóa: K34\nHọc phần\nTC\n{topic}\n3")

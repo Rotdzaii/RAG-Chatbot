@@ -10,6 +10,7 @@ from rag.major_answers import (
 )
 from rag.major_catalog import major_display_name, major_key
 from rag.program_scope import ProgramScope
+from rag.provider_errors import ProviderCallError
 from rag.qa_diagnostics import observe_search
 from rag.question_drafts import live_draft
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions
@@ -209,32 +210,50 @@ def answer_joint(session, scope: ProgramScope, question, language, budget, filte
     generate = grounded_comparison_chain(
         diverse_answers=diverse_answers, answer_language=language, public=False, joint=True,
     )
-    # Both attempts use the same ordered groups and immutable evidence. Keep
-    # independently checked sections when only a different section needs repair.
+    # Never expand the search or change reference numbers during repair.
+    quote = bool(_SOURCE_QUOTE.search(question))
+    missing_facets = any(wanted - set().union(*(selected[n - 1].facets for n in refs)) for refs in groups)
     verified = {}
-    for _ in range(2):
-        cells = generate.invoke(prompt, config=config).cells
-        valid, feedback = _validated_sections(
-            cells, groups, texts, no_context_message(language), wanted, selected, config,
-        )
+    original_task = prompt["question"]
+    for attempt in range(3):
+        try:
+            cells = generate.invoke(prompt, config=config).cells
+            valid, feedback = _validated_sections(
+                cells, groups, texts, no_context_message(language), wanted, selected, config,
+            )
+        except (ProviderCallError, ValueError):
+            if not verified:
+                raise
+            break
         # A supported but incomplete section is a fallback, not a reason to
         # stop early or replace an already complete section on a later attempt.
         for i, section in valid.items():
             if i not in verified or verified[i][1].outcome != Outcome.ANSWERED:
                 verified[i] = section
-        if len(verified) == len(groups) + 1 and all(
-            resolution.outcome == Outcome.ANSWERED for _, resolution in verified.values()
-        ):
+        pending = [str(i + 1) for i in range(len(groups) + 1)
+                   if i not in verified or verified[i][1].outcome != Outcome.ANSWERED]
+        if not pending or attempt == 2:
             break
-        prompt = {**prompt, "question": prompt["question"] + (
-            f"\nEvidence check failed: {feedback}. Regenerate all cells. "
-            "Fill missing facets only where evidence exists. Use shorter claims, one specific example "
-            "per facet and no predictions. Keep each proposed application "
+        if attempt == 0:
+            instruction = f"Evidence check failed: {feedback}. Regenerate all cells."
+        else:
+            # One focused repair only for complex excerpt requests with the
+            # requested facets present. A missing document cannot be repaired.
+            if not (quote and len(wanted) > 1 and verified and not missing_facets):
+                break
+            instruction = (
+                f"Repair only cells {', '.join(pending)}. Keep the same order and cell count. "
+                "Use empty claims and insufficient_evidence as placeholders for all other cells. "
+                "Use close paraphrases of the referenced sentences and exact course titles. "
+                "For a proposal, suggest one task per program linked to one specific skill."
+            )
+        prompt = {**prompt, "question": original_task + (
+            f"\n{instruction} Fill missing facets only where evidence exists. Use shorter claims, "
+            "one specific example per facet and no predictions. Keep each proposed application "
             "distinct from the facts. Cite each requested facet, and every program in the last cell."
         )}
     en = language == "en"
     names.append("Proposed collaboration" if en else "Đề xuất phối hợp")
-    quote = bool(_SOURCE_QUOTE.search(question))
     if len(verified) != len(names) and not quote:
         return no_context_message(language), [], Resolution(Outcome.INSUFFICIENT, ("unverified_answer",))
     results = []
@@ -259,6 +278,6 @@ def answer_joint(session, scope: ProgramScope, question, language, budget, filte
         answer += ("\n\nVerified line numbers are unavailable. See citations for page locations." if language == "en"
                    else "\n\nSố dòng chưa được xác minh. Xem tên tài liệu và số trang trong trích dẫn nếu có.")
     resolutions = [r for _, r in results]
-    if any(wanted - set().union(*(p.facets for p in selected if p.group == i)) for i in range(len(groups))):
+    if missing_facets:
         resolutions.append(Resolution(Outcome.INSUFFICIENT, ("missing_evidence",)))
     return answer, sources, combine_resolutions(resolutions)

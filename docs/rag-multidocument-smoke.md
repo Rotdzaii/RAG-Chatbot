@@ -154,8 +154,10 @@ của văn bản được trích xuất.
   Hai cách hỏi về dự án liên ngành K26 phải cho đủ hai ngành, đề xuất phối hợp, tên tệp,
   trang và nguyên văn gắn đúng từng nguồn. Không suy ra số dòng từ văn bản đã trích xuất.
 - Mỗi nhận định có danh sách nguồn riêng. Các phần phải qua kiểm tra phạm vi và căn cứ.
-  Nếu sau hai lần thử vẫn thiếu phần đã xác minh, câu hỏi yêu cầu nguyên văn được trả lời
-  một phần và ghi rõ giới hạn. Cổng kiểm thử vẫn yêu cầu câu trả lời đầy đủ cho hai ca này.
+  Với câu hỏi tổng hợp nhiều tiêu chí có yêu cầu nguyên văn, nếu đã có phần hợp lệ và
+  có đủ nhóm dữ liệu nhưng sau hai lần thử vẫn thiếu phần đã xác minh, hệ thống thử thêm
+  một lần cho riêng phần còn thiếu. Nếu vẫn thiếu, trả lời một phần và ghi rõ giới hạn.
+  Cổng kiểm thử vẫn yêu cầu câu trả lời đầy đủ cho hai ca này.
 
 [Google Document AI](https://docs.cloud.google.com/document-ai/docs/layout-parse-chunk)
 mô tả cách giữ cấu trúc và tiêu đề khi chia tài liệu. Ở đây giới hạn trong văn bản
