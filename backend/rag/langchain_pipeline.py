@@ -31,7 +31,7 @@ from rag.source_metadata import RetrievalFilters
 
 
 MODEL = DEFAULT_LLM_MODEL
-NO_CONTEXT_MESSAGE = "Không có ngữ cảnh phù hợp để trả lời câu hỏi này."
+NO_CONTEXT_MESSAGE = "Mình chưa tìm thấy đủ thông tin trong tài liệu để trả lời câu hỏi này."
 CITATION_INSTRUCTION = """Answer only from the supplied context. Cite factual claims with the
 corresponding context-block number, such as [1]. Use those numbers as the source
 references. The application displays the verified file name and page range from
@@ -315,7 +315,7 @@ def grounded_answer_chain(
 ) -> Runnable[dict[str, Any], GroundedAnswer]:
     def validate(response: GroundedAnswer) -> GroundedAnswer:
         if response.outcome == "insufficient_evidence":
-            return response.model_copy(update={"answer": NO_CONTEXT_MESSAGE})
+            return response.model_copy(update={"answer": no_context_message(answer_language)})
         return response.model_copy(update={"answer": _require_answer(response.answer)})
 
     return (

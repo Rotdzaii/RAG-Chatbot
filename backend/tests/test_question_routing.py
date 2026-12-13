@@ -18,7 +18,7 @@ from sqlalchemy import select
 import test_source_activation as fixture
 from rag.external_answers import GENERAL_UNAVAILABLE, WEB_DISABLED, WEB_INSUFFICIENT, WEB_UNAVAILABLE, GeneralAnswer
 from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE
-from rag.langchain_pipeline import GroundedAnswer
+from rag.langchain_pipeline import GroundedAnswer, NO_CONTEXT_MESSAGE
 from rag.models import Chunk, Document, Message, QuestionTurn
 from rag.query_processing import process_query
 from rag.weather_evidence import _STATION_DIRECTORY, requires_current_observation
@@ -405,14 +405,14 @@ class QuestionRoutingTests(unittest.TestCase):
         question = "Quy định nghỉ học mới nhất của VLU?"
         self.choose(internal=question)
         result = self.ask(question)
-        self.assertIn("Không có ngữ cảnh", result["answer"])
+        self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
         self.assertEqual(result["sources"], [])
         self.sdk.assert_not_called()
 
         self.seed("Quy chế nghỉ học VLU.")
         self.db.model.return_value = GroundedModelStub(lambda _: "Một suy đoán không có trích dẫn.")
         result = self.ask(question)
-        self.assertIn("Không có ngữ cảnh", result["answer"])
+        self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
         self.assertNotIn("suy đoán", result["answer"])
 
     def test_internal_then_general_then_different_internal_major(self):
@@ -511,7 +511,7 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertIn("nêu riêng", self.ask("Thời tiết hôm nay?")["answer"])
         internal = "Lịch nghỉ VLU tuần này"
         self.choose(routes=[("web", internal)])
-        self.assertIn("Không có ngữ cảnh", self.ask(internal)["answer"])
+        self.assertEqual(self.ask(internal)["answer"], NO_CONTEXT_MESSAGE)
         self.sdk.assert_not_called()
 
     def test_general_provider_failure_and_planner_failure_do_not_change_route(self):
@@ -598,8 +598,8 @@ class QuestionRoutingTests(unittest.TestCase):
         )
         with patch("rag.qa.uses_openrouter_embeddings", return_value=True):
             result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
-        self.assertIn(question, result["answer"])
-        self.assertIn("không có đủ thông tin", result["answer"])
+        self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
+        self.assertNotIn(question, result["answer"])
         self.assertEqual(result["sources"], [])
         self.model_factory.assert_not_called()
 

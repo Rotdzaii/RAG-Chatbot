@@ -85,6 +85,11 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
   const open = (next: Dialog) => { mutation.clear(); setValidation(''); setFile(undefined); setDialog(next) }
   const source = dialog && 'source' in dialog ? dialog.source : undefined
   const items = page.data?.items ?? []
+  const emptyHint = filename.trim()
+    ? 'Thử từ khóa khác, xóa từ khóa hoặc thay đổi bộ lọc.'
+    : sourceType
+      ? 'Thử thay đổi hoặc xóa bộ lọc.'
+      : active && 'Bạn có thể thêm tài liệu mới hoặc mở lại tài liệu trong mục “Tạm ngưng”.'
   const selectedItems = items.filter(item => selected.has(item.id))
   const reindexCount = selectedItems.filter(item => item.openrouter_reindex_required).length
   const allSelected = items.length > 0 && selectedItems.length === items.length
@@ -259,7 +264,10 @@ export function SourceManager({ token, onFailure }: { token: string; onFailure: 
         </div>
       </div>
       {page.loading ? <p className="admin-empty" role="status">Đang tải tài liệu…</p> : page.error ? <div className="admin-empty"><p role="alert">{page.error}</p><button className="admin-button" onClick={reload}>Thử tải lại</button></div>
-        : !items.length ? <div className="admin-empty"><h3>Chưa có tài liệu trong danh sách này</h3>{(filename.trim() || sourceType || active) && <p>{filename.trim() ? 'Thử từ khóa khác, xóa từ khóa hoặc thay đổi bộ lọc.' : sourceType ? 'Thử thay đổi hoặc xóa bộ lọc.' : 'Chọn + Thêm tài liệu để tải PDF, TXT hoặc nhập URL VLU.'}</p>}</div>
+        : !items.length ? <div className="admin-empty">
+          <h3>Chưa có tài liệu trong danh sách này</h3>
+          {emptyHint && <p>{emptyHint}</p>}
+        </div>
           : <ul className="admin-source-list">{items.map(item => <li className="admin-source-row" key={item.id}
             data-selected={selected.has(item.id)} onClick={event => {
               if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target)

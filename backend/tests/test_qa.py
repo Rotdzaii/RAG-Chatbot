@@ -13,6 +13,7 @@ fake_config.settings = SimpleNamespace(
 )
 sys.modules.setdefault("config", fake_config)
 
+from rag.langchain_pipeline import NO_CONTEXT_MESSAGE  # noqa: E402
 from rag.qa import QuestionAnswer, answer_question  # noqa: E402
 from rag.query_processing import (  # noqa: E402
     HistoryMessage,
@@ -156,7 +157,7 @@ class AnswerQuestionTests(unittest.TestCase):
         session = Mock()
         pipeline = Mock()
         pipeline.invoke.return_value = {
-            "answer": "Không có ngữ cảnh phù hợp để trả lời câu hỏi này.",
+            "answer": NO_CONTEXT_MESSAGE,
             "documents": [],
         }
 
@@ -171,7 +172,7 @@ class AnswerQuestionTests(unittest.TestCase):
 
         self.assertEqual(result.sources, [])
         self.assertEqual(
-            result.answer, "Không có ngữ cảnh phù hợp để trả lời câu hỏi này."
+            result.answer, "Mình chưa tìm thấy đủ thông tin trong tài liệu để trả lời câu hỏi này."
         )
         build.assert_called_once_with(session, top_k=5)
         pipeline.invoke.assert_called_once_with({"question": "Câu hỏi"})
@@ -202,7 +203,7 @@ class AnswerQuestionTests(unittest.TestCase):
             HistoryMessage(role="assistant", content="Một câu trả lời cũ."),
         ]
         pipeline = Mock()
-        pipeline.invoke.return_value = {"answer": "Không có ngữ cảnh phù hợp.", "documents": []}
+        pipeline.invoke.return_value = {"answer": NO_CONTEXT_MESSAGE, "documents": []}
 
         with (
             patch(

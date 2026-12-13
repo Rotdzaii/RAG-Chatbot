@@ -369,6 +369,26 @@ function captureDiagnostics(page: Page) {
   return messages
 }
 
+test('empty source guidance is specific to the active, paused and filtered lists', async ({ page }) => {
+  await fixture(page, { empty: true })
+  await page.goto('/admin/sources')
+  const panel = page.getByRole('tabpanel')
+  const hint = panel.getByText('Bạn có thể thêm tài liệu mới hoặc mở lại tài liệu trong mục “Tạm ngưng”.', { exact: true })
+  await expect(hint).toBeVisible()
+  await expect(panel).not.toContainText('URL VLU')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(hint).toBeVisible()
+  await page.getByRole('tab', { name: 'Tạm ngưng', exact: true }).click()
+  await expect(panel.getByRole('heading', { name: 'Chưa có tài liệu trong danh sách này' })).toBeVisible()
+  await expect(hint).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Đang sử dụng', exact: true }).click()
+  await filterByType(page, 'file')
+  await expect(panel.getByText('Thử thay đổi hoặc xóa bộ lọc.')).toBeVisible()
+  await panel.getByRole('searchbox').fill('học phí')
+  await expect(panel.getByText('Thử từ khóa khác, xóa từ khóa hoặc thay đổi bộ lọc.')).toBeVisible()
+  await expect(hint).toHaveCount(0)
+})
+
 test('index and budget diagnostics use only DevTools and omit raw data', async ({ page }) => {
   await fixture(page)
   const messages = captureDiagnostics(page)

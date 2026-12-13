@@ -12,7 +12,7 @@ from sqlalchemy import delete, select
 
 import test_source_activation as fixture
 from rag.major_catalog import read_major_catalog, subject_name
-from rag.langchain_pipeline import GroundedAnswer
+from rag.langchain_pipeline import GroundedAnswer, NO_CONTEXT_MESSAGE
 from rag.models import Chunk, Document, Message, QuestionTurn, SourceFileVersion
 from rag.qa import answer_question
 from rag.qa_diagnostics import QuestionDiagnostics
@@ -625,7 +625,8 @@ class MultiDocumentTests(unittest.TestCase):
         for phrase in ("Pháp luật kinh tế [1]", "Thống kê ứng dụng [2]", "trang 1",
                        "Số dòng chưa được xác minh", "Chưa đủ căn cứ"):
             self.assertIn(phrase, result["answer"])
-        self.assertNotRegex(result["answer"], "Bịa đặt|Không có ngữ cảnh")
+        self.assertNotIn("Bịa đặt", result["answer"])
+        self.assertNotIn(NO_CONTEXT_MESSAGE, result["answer"])
         with self.db.sessions() as session:
             self.assertEqual(session.scalar(select(QuestionTurn.outcome)), "partial")
 
