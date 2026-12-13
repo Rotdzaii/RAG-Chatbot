@@ -66,7 +66,12 @@ class _HTMLTextParser(HTMLParser):
         )
 
 
-def _read_pdf_pages(path: Path) -> list[str]:
+# A short native heading or page number can mask a scan. Confirm actual
+# image coverage with PDFium before rendering any such page.
+_MAX_OVERLAY_CHARS = 240
+
+
+def _read_pdf_pages(path: Path, mixed: set[int]) -> list[str]:
     # Pass a file handle so PdfReader need not copy the entire PDF into BytesIO.
     # Close its decoded object cache before starting the optional OCR pass.
     with path.open("rb") as stream, PdfReader(stream) as reader:
@@ -74,6 +79,9 @@ def _read_pdf_pages(path: Path) -> list[str]:
         for page in reader.pages:
             layout = PageLayout()
             text = page.extract_text(visitor_text=layout.visit).strip()
+            if (0 < len(text) <= _MAX_OVERLAY_CHARS and "/Resources" in page
+                    and page["/Resources"].get("/XObject")):
+                mixed.add(len(pages))
             pages.append(text if page.rotation else layout.restore(text))
         return pages
 
@@ -86,10 +94,10 @@ def _extract_pdf_content(content: bytes) -> ExtractedContent:
             temporary.write(content)
 
         log_pdf_memory("parse")
-        page_texts = _read_pdf_pages(temporary_path)
-        if any(not text.strip() for text in page_texts):
-            log_pdf_memory("ocr")
-            page_texts = ocr_empty_pages(temporary_path, page_texts)
+        mixed: set[int] = set()
+        page_texts = _read_pdf_pages(temporary_path, mixed)
+        if mixed or any(not text.strip() for text in page_texts):
+            page_texts = ocr_empty_pages(temporary_path, page_texts, mixed)
         log_pdf_memory("parsed")
         raw_text = "\n\n".join(page_texts)
         text_start = len(raw_text) - len(raw_text.lstrip())

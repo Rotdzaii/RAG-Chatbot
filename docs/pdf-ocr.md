@@ -1,15 +1,41 @@
 # PDF OCR fallback
 
-`PyPDFLoader` vẫn đọc text theo trang. Chỉ trang có text rỗng/whitespace được
-PDFium render (mục tiêu 300 DPI, tối đa khoảng 20 triệu pixel/trang), rồi gửi
-PNG qua stdin cho Tesseract và nhận UTF-8 qua stdout với ngôn ngữ `vie+eng`.
-Trang có text được giữ nguyên; không OCR cả tài liệu. Trang render trắng hoàn
-toàn được bỏ qua. Trang có nội dung nhưng OCR không đọc được chữ làm nhập liệu
-thất bại, tránh lưu tài liệu thiếu trang mà không báo lỗi.
+pypdf đọc chữ có sẵn trước. PDFium kiểm tra các trang không có chữ và
+những trang có tối đa 240 ký tự kèm tài nguyên XObject. Với trang đã có chữ,
+chỉ chạy nhận dạng nếu một ảnh chiếm ít nhất 25% diện tích trang. Hai ngưỡng
+này giúp bỏ qua logo nhỏ và trang văn bản dài, nhưng có thể bỏ sót sơ đồ nhỏ,
+ảnh ghép hoặc ảnh nằm bên cạnh nhiều chữ.
 
-Không phát hiện phần ảnh scan trên một trang đã có text (kể cả chỉ một header).
-Không tự xoay/deskew, không bảo đảm giữ bố cục bảng hoặc đọc chữ viết tay.
-Ảnh mờ, nền nhiễu và độ phân giải thấp có thể cần làm sạch từ phía nguồn.
+Nếu chỉ có một ảnh lớn trên trang không xoay, không có lớp đồ họa khác,
+PDFium cắt theo phạm vi ảnh và giữ lề 4 điểm. Các bố cục phức tạp được kết
+xuất toàn trang. Ảnh xám có độ phân giải mục tiêu 300 DPI, giới hạn xấp xỉ
+9 triệu điểm ảnh mỗi trang. Tesseract đọc từng trang với `vie+eng` qua stdin.
+Hệ thống giữ chữ gốc, thêm các dòng OCR mới vào cùng trang và bỏ dòng trùng
+sau khi chuẩn hóa hoa thường và khoảng trắng. Sơ đồ nhiều cột có thể bị sai
+thứ tự hoặc sai ký tự. Kiểm tra trực tiếp PDF khi cần mã học phần chính xác.
+
+## Triển khai trên Render
+
+1. Triển khai backend bằng `backend/Dockerfile` và frontend cùng phiên bản.
+   Image cài Tesseract với `vie` và `eng`. Nếu chạy môi trường khác, kiểm tra
+   `tesseract --list-langs` và đường dẫn `RAG_TESSERACT_CMD`.
+2. Trong **Environment** của backend, nếu đã đặt giá trị cũ, đổi thành
+   `RAG_OCR_TIMEOUT_SECONDS=180` và `OMP_THREAD_LIMIT=1`. Nếu chưa đặt, mã
+   và Dockerfile đã có giá trị mặc định. Lưu và deploy. Mức 180 giây áp
+   dụng cho mỗi lần nhận dạng trang, kiểm tra ngôn ngữ tối đa 15 giây.
+   [Tesseract FAQ](https://tesseract-ocr.github.io/tessdoc/FAQ.html) mô tả
+   cách giới hạn số luồng trên máy ít CPU.
+3. Tải thử một tài liệu có cả trang scan và trang có tiêu đề kèm sơ đồ.
+   Trong Logs, tìm `stage=ocr_done`, kiểm tra `page`, `elapsed`, `added_chars`,
+   sau đó tìm `stage=uploaded` và HTTP 201. Nếu thấy `stage=ocr_failed`,
+   kiểm tra `reason` và số trang. Không gửi lại liên tiếp khi chưa rõ lỗi.
+4. Trong Metrics → Application Metrics, xem CPU và Memory trong khoảng tải tệp.
+   Log RAM của tiến trình Python không bao gồm toàn bộ RAM của Tesseract.
+   Đối chiếu mức dùng của container với giới hạn gói dịch vụ.
+
+Giới hạn chọn 10 tệp, 50 MiB mỗi lượt và 10 MiB mỗi tệp vẫn giữ nguyên.
+Mỗi tab gửi một tệp một lần. Giới hạn tổng dung lượng giúp kiểm soát khối
+lượng công việc mỗi lượt, không bảo đảm mức RAM đỉnh, số trang hay chi phí.
 
 ## Cài đặt
 
@@ -41,7 +67,8 @@ Kiểm tra bằng `tesseract --version` và `tesseract --list-langs` (phải có
 
 ```dotenv
 RAG_TESSERACT_CMD=C:/Program Files/Tesseract-OCR/tesseract.exe
-RAG_OCR_TIMEOUT_SECONDS=60
+RAG_OCR_TIMEOUT_SECONDS=180
+OMP_THREAD_LIMIT=1
 ```
 
 Có thể đặt biến môi trường Tesseract `TESSDATA_PREFIX` tới thư mục traineddata
@@ -60,7 +87,7 @@ URL/MIME/kích thước hiện có vẫn áp dụng. Thay file cũng dùng cùng
 
 Thiếu renderer/Pillow/executable hoặc `vie`/`eng`: HTTP 503 với thông báo OCR.
 Engine lỗi, timeout hoặc render lỗi: HTTP 503; không trả raw stderr hay đường
-dẫn nội bộ. Trang không trắng nhưng OCR trả rỗng: HTTP 400 khi upload, 422 khi
+dẫn nội bộ. Trang không trắng không có chữ gốc và OCR trả rỗng: HTTP 400 khi upload, 422 khi
 nhập URL/cập nhật. PDF trắng hoàn toàn: lỗi `No text could be extracted`.
 Không embedding/ghi DB nếu trích xuất thất bại; cập nhật giữ chunk cũ.
 
@@ -70,10 +97,10 @@ OCR dùng các model Document/Chunk hiện có, không cần migration mới và
 bảng/chunk/vector riêng. Không tạo TXT trung gian. PNG giữ trong RAM; PDF tạm
 của loader vẫn được xóa trong `finally`.
 
-Extraction profile được tăng trong `CHUNKING_PROFILE` (hiện dùng chung mã cho
-extraction/chunking). Nguồn cũ không tự re-index. Khi admin thay file,
-profile cũ sẽ buộc dựng lại chunk, kể cả bytes không đổi; nên chạy cập nhật có
-chủ đích. Hash vẫn tính trên bytes gốc, không chống trùng theo text OCR.
+Phiên bản trích xuất PDF là `v5`. Tài liệu cũ vẫn được giữ nguyên. Khi cần
+đọc lại phần ảnh bị bỏ sót, dùng Thay file với PDF gốc. Phiên bản cũ sẽ
+được xử lý lại dù nội dung tệp không đổi, có thể phát sinh phí embedding.
+Không cần chạy migration.
 
 ## Kiểm thử
 

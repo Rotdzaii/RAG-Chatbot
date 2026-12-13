@@ -1,4 +1,5 @@
 from io import BytesIO
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,7 +10,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 from PIL import Image, ImageDraw
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter, Transformation
 import pypdfium2  # Load native platform bindings before mocking subprocess.run.
 
 from rag.extraction import extract_content
@@ -37,6 +38,22 @@ def mixed_pdf() -> bytes:
     with PdfWriter() as writer, BytesIO() as buffer:
         for page in (native.pages[0], scan.pages[0], blank.pages[0], native.pages[1]):
             writer.add_page(page)
+        writer.write(buffer)
+        return buffer.getvalue()
+
+
+def heading_and_scan(*, small=False, rotate=False) -> bytes:
+    # Synthetic heading plus diagram and a separate image-only page.
+    heading = PdfReader(BytesIO(create_two_page_pdf("Course map", "End")))
+    scan = PdfReader(BytesIO(scanned_pdf()))
+    with PdfWriter() as writer, BytesIO() as buffer:
+        page = writer.add_page(heading.pages[0])
+        transform = Transformation().scale(0.5 if small else 2.35).translate(30, 260)
+        page.merge_transformed_page(scan.pages[0], transform)
+        if rotate:
+            page.rotate(90)
+        writer.add_page(scan.pages[0])
+        writer.add_page(heading.pages[1])
         writer.write(buffer)
         return buffer.getvalue()
 
@@ -82,7 +99,7 @@ class PDFOCRTests(unittest.TestCase):
         for call in run.call_args_list[1:]:
             self.assertEqual(call.args[0][1:6], ["stdin", "stdout", "-l", "vie+eng", "--dpi"])
             self.assertTrue(call.kwargs["input"].startswith(b"\x89PNG"))
-            self.assertEqual(call.kwargs["timeout"], 60)
+            self.assertEqual(call.kwargs["timeout"], 180)
 
     def test_grayscale_bitmap_is_released_before_recognition_and_respects_pixel_budget(self):
         closed = []
@@ -118,6 +135,55 @@ class PDFOCRTests(unittest.TestCase):
             [result.text[s.start_offset:s.end_offset] for s in result.page_spans],
             ["Native first", "Trang scan tiếng Việt", "Native last"],
         )
+
+    def test_large_image_under_heading_is_read_once_with_page_local_spans(self):
+        with patch("rag.ocr.subprocess.run", side_effect=[
+            process_result("vie\neng"), process_result("COURSE   MAP\nDesign 1"), process_result("Design 2"),
+        ]) as engine:
+            result = extract_content(heading_and_scan(), "application/pdf")
+        self.assertEqual(engine.call_count, 3)
+        self.assertEqual([result.text[s.start_offset:s.end_offset] for s in result.page_spans],
+                         ["Course map\nDesign 1", "Design 2", "End"])
+        with Image.open(BytesIO(engine.call_args_list[1].kwargs["input"])) as crop:
+            self.assertLess(crop.height, 1200)
+            self.assertGreater(crop.width, 2000)
+
+    def test_logo_does_not_trigger_extra_ocr(self):
+        with self.engine("Second page") as engine:
+            result = extract_content(heading_and_scan(small=True), "application/pdf")
+        self.assertEqual(result.text, "Course map\n\nSecond page\n\nEnd")
+        self.assertEqual(engine.call_count, 2)
+
+    def test_rotated_mixed_page_preserves_full_bounds_and_native_text(self):
+        with patch("rag.ocr.subprocess.run", side_effect=[
+            process_result("vie\neng"), process_result(""), process_result("Second page"),
+        ]) as engine:
+            result = extract_content(heading_and_scan(rotate=True), "application/pdf")
+        self.assertEqual(result.text, "Course map\n\nSecond page\n\nEnd")
+        with Image.open(BytesIO(engine.call_args_list[1].kwargs["input"])) as page:
+            self.assertGreater(page.height, 2000)
+            self.assertGreater(page.width, page.height)
+
+    def test_ocr_thread_limit_is_process_local_and_respects_environment(self):
+        for override in (None, "2"):
+            with self.subTest(override=override), patch.dict(os.environ), self.engine() as run:
+                os.environ.pop("OMP_THREAD_LIMIT", None)
+                if override:
+                    os.environ["OMP_THREAD_LIMIT"] = override
+                extract_content(scanned_pdf(), "application/pdf")
+                self.assertEqual(run.call_args.kwargs["env"]["OMP_THREAD_LIMIT"], override or "1")
+                self.assertEqual(os.environ.get("OMP_THREAD_LIMIT"), override)
+
+    def test_mixed_page_timeout_reports_page_only_and_does_not_skip_to_next_page(self):
+        with patch("rag.ocr.subprocess.run", side_effect=[
+            process_result("vie\neng"), subprocess.TimeoutExpired("private path", 180),
+        ]) as run, self.assertLogs("uvicorn.error", level="WARNING") as logs:
+            with self.assertRaisesRegex(OCRFailed, "timed out"):
+                extract_content(heading_and_scan(), "application/pdf")
+        self.assertIn("stage=ocr_failed page=1", logs.output[0])
+        self.assertNotIn("private path", logs.output[0])
+        self.assertNotIn("Course map", logs.output[0])
+        self.assertEqual(run.call_count, 2)
 
     def test_blank_pdf_skips_engine_and_is_rejected(self):
         with patch("rag.ocr.subprocess.run") as run:

@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     )
     rag_source_file_dir: Path = Path(__file__).resolve().parent.parent / "data" / "source_files"
     rag_tesseract_cmd: str = "tesseract"
-    rag_ocr_timeout_seconds: float = Field(default=60, gt=0)
+    rag_ocr_timeout_seconds: float = Field(default=180, gt=0)
 
     model_config = SettingsConfigDict(env_file=".env", hide_input_in_errors=True)
 

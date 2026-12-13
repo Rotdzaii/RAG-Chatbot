@@ -2,11 +2,18 @@
 
 from contextlib import closing
 from io import BytesIO
+import logging
 import math
+import os
 from pathlib import Path
 import subprocess
 from threading import Lock
+from time import monotonic
 
+from rag.pdf_memory import log_pdf_memory
+
+
+logger = logging.getLogger("uvicorn.error")
 
 # PDFium is not thread-safe; FastAPI runs sync uploads in worker threads.
 _PDFIUM_LOCK = Lock()
@@ -28,6 +35,7 @@ def _run(command: list[str], timeout: float, content: bytes | None = None) -> by
     try:
         result = subprocess.run(
             command, input=content, capture_output=True, timeout=timeout,
+            env={"OMP_THREAD_LIMIT": "1", **os.environ},
             check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except FileNotFoundError as error:
@@ -45,13 +53,51 @@ def _run(command: list[str], timeout: float, content: bytes | None = None) -> by
 _MAX_PIXELS = 9_000_000
 
 
-def _render_page(pdf, index: int) -> tuple[bytes, int] | None:
+# Exclude logos on otherwise native pages. Compute in PDF points, never
+# decode image objects just to decide whether the page needs recognition.
+_MIN_IMAGE_SHARE = 0.25
+
+
+def _image_crop(page, mixed: bool) -> tuple[float, float, float, float] | None:
+    """Use a crop only for a single large, unrotated image. None skips OCR."""
+    from pypdfium2 import raw
+
+    full = (0., 0., 0., 0.)
+    left, bottom, right, top = page.get_bbox()
+    area = (right - left) * (top - bottom)
+    crop = None
+    images = 0
+    other_graphics = False
+    for obj in page.get_objects():
+        if obj.type != raw.FPDF_PAGEOBJ_IMAGE:
+            if obj.type != raw.FPDF_PAGEOBJ_TEXT:
+                other_graphics = True
+            continue
+        images += 1
+        x0, y0, x1, y1 = obj.get_bounds()
+        width = max(0., min(x1, right) - max(x0, left))
+        height = max(0., min(y1, top) - max(y0, bottom))
+        if width * height >= area * _MIN_IMAGE_SHARE:
+            # Keep a small white margin for Tesseract.
+            crop = tuple(max(0., gap - 4) for gap in
+                         (x0 - left, y0 - bottom, right - x1, top - y1))
+    if mixed and crop is None:
+        return None
+    if images != 1 or other_graphics or page.get_rotation():
+        return full
+    return crop or full
+
+
+def _render_page(pdf, index: int, mixed: bool = False) -> tuple[bytes, int] | None:
     # Drop the page, bitmap and Pillow view before launching Tesseract or
     # rendering another page. A grayscale bitmap uses one byte per pixel.
     with closing(pdf[index]) as page:
+        crop = _image_crop(page, mixed)
+        if crop is None:
+            return None
         width, height = page.get_size()
         scale = min(300 / 72, math.sqrt(_MAX_PIXELS / (width * height)))
-        with closing(page.render(scale=scale, grayscale=True)) as bitmap:
+        with closing(page.render(scale=scale, crop=crop, grayscale=True)) as bitmap:
             with bitmap.to_pil() as image:
                 if image.getextrema() == (255, 255):
                     return None
@@ -60,11 +106,21 @@ def _render_page(pdf, index: int) -> tuple[bytes, int] | None:
                     return buffer.getvalue(), max(1, round(scale * 72))
 
 
-def ocr_empty_pages(path: Path, page_texts: list[str]) -> list[str]:
-    """Retain native text and page order; OCR only nonblank textless pages.
+def _merge_native(native: str, recognized: str) -> str:
+    """Keep native headings verbatim and do not repeat them in OCR results."""
+    if not native:
+        return recognized
+    known = {" ".join(line.casefold().split()) for line in native.splitlines()}
+    extra = [line for line in recognized.splitlines()
+             if line.strip() and " ".join(line.casefold().split()) not in known]
+    return "\n".join([native, *extra])
 
-    A genuinely white page is skipped. A nonwhite page with no recognized text
-    rejects the document rather than silently dropping a potentially scanned page.
+
+def ocr_empty_pages(path: Path, page_texts: list[str], mixed: set[int]) -> list[str]:
+    """Retain native text and page order; inspect sparse mixed pages too.
+
+    Preserve native text when a mixed page has no additional recognized words.
+    A nonwhite page without any native or recognized text rejects the document.
     """
     try:
         import pypdfium2 as pdfium
@@ -79,30 +135,47 @@ def ocr_empty_pages(path: Path, page_texts: list[str]) -> list[str]:
             if len(pdf) != len(page_texts):
                 raise OCRFailed("PDF OCR page count mismatch")
             for index, text in enumerate(page_texts):
-                if text.strip():
+                if text.strip() and index not in mixed:
                     continue
-                rendered = _render_page(pdf, index)
+                rendered = _render_page(pdf, index, index in mixed)
                 if rendered is None:
                     continue
                 if not ready:
                     from config import settings
 
+                    log_pdf_memory("ocr")
+
                     command = getattr(settings, "rag_tesseract_cmd", "tesseract")
-                    timeout = getattr(settings, "rag_ocr_timeout_seconds", 60)
+                    timeout = getattr(settings, "rag_ocr_timeout_seconds", 180)
                     if timeout <= 0:
                         raise OCRUnavailable("PDF OCR timeout must be positive")
-                    languages = _run([command, "--list-langs"], timeout).decode("utf-8").splitlines()
-                    if not {"vie", "eng"}.issubset({line.strip() for line in languages}):
-                        raise OCRUnavailable("PDF OCR requires both vie and eng Tesseract language data")
+                    try:
+                        languages = _run([command, "--list-langs"], min(timeout, 15)).decode("utf-8").splitlines()
+                        if not {"vie", "eng"}.issubset({line.strip() for line in languages}):
+                            raise OCRUnavailable("PDF OCR requires both vie and eng Tesseract language data")
+                    except (OCRFailed, OCRUnavailable) as error:
+                        logger.warning("[RAG] pdf stage=ocr_failed page=%d step=languages reason=%s",
+                                       index + 1, error)
+                        raise
                     ready = True
-                output = _run(
-                    [command, "stdin", "stdout", "-l", "vie+eng", "--dpi", str(rendered[1])],
-                    timeout, rendered[0],
-                )
-                del rendered
-                result[index] = output.decode("utf-8").strip()
+                start = monotonic()
+                try:
+                    output = _run(
+                        [command, "stdin", "stdout", "-l", "vie+eng", "--dpi", str(rendered[1])],
+                        timeout, rendered[0],
+                    )
+                except (OCRFailed, OCRUnavailable) as error:
+                    logger.warning("[RAG] pdf stage=ocr_failed page=%d elapsed=%.2fs reason=%s",
+                                   index + 1, monotonic() - start, error)
+                    raise
+                finally:
+                    del rendered
+                result[index] = _merge_native(text, output.decode("utf-8").strip())
                 if not result[index]:
+                    logger.warning("[RAG] pdf stage=ocr_failed page=%d reason=no_text", index + 1)
                     raise OCRNoText(f"No text recognized by OCR on PDF page {index + 1}")
+                logger.info("[RAG] pdf stage=ocr_done page=%d elapsed=%.2fs mixed=%s added_chars=%d",
+                            index + 1, monotonic() - start, index in mixed, len(result[index]) - len(text))
     except (OCRUnavailable, OCRFailed, OCRNoText):
         raise
     except Exception as error:

@@ -150,7 +150,20 @@ export function adminError(error: unknown): string {
         return (kind === 'content' ? 'Trùng nội dung' : 'Trùng tên') + ' với “' + name + '” trong mục ' + tab + '. ' + hint
       }
     }
+    if (error.status === 400 || error.status === 422) {
+      const page = /^No text recognized by OCR on PDF page (\d+)$/.exec(error.message)
+      if (page) return `Không đọc được chữ trong ảnh ở trang ${page[1]}. Hãy dùng bản PDF rõ hơn hoặc có lớp văn bản.`
+    }
     if (error.status === 503) {
+      if (error.message.startsWith('PDF OCR requires')) {
+        return 'Chưa đủ công cụ nhận dạng chữ. Hãy kiểm tra Tesseract và gói tiếng Việt, tiếng Anh trên máy chủ.'
+      }
+      if (error.message === 'PDF OCR timed out') {
+        return 'Đã hết thời gian nhận dạng chữ trong PDF. Tệp chưa được lập chỉ mục. Hãy thử bản PDF có lớp văn bản.'
+      }
+      if (error.message.startsWith('PDF OCR ')) {
+        return 'Không thể nhận dạng chữ trong PDF. Hãy kiểm tra tệp và nhật ký OCR trên máy chủ.'
+      }
       const ingestionMessages: Record<string, string> = {
         'Embedding rate limited': 'Dịch vụ tạo chỉ mục đang giới hạn tần suất. Hãy chờ rồi thử lại.',
         'Embedding credentials': 'Không xác thực được khóa API của dịch vụ embedding.',

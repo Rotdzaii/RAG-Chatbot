@@ -1,6 +1,6 @@
-Backend giữ `PyPDFLoader`/pypdf để lấy text có sẵn; chỉ trang không có text mới
-được render và OCR bằng Tesseract `vie+eng`. Hỗ trợ PDF scan và PDF hỗn hợp,
-giữ số trang và dùng chung một bộ chunk/vector. Xem [cài đặt OCR](docs/pdf-ocr.md).
+Backend dùng pypdf để lấy chữ có sẵn và Tesseract `vie+eng` để đọc trang
+scan hoặc ảnh lớn trên trang ít chữ. Nội dung được lập chỉ mục theo trang.
+Xem [cài đặt và kiểm tra OCR trên Render](docs/pdf-ocr.md).
 
 ## Chạy VLU với OpenRouter
 

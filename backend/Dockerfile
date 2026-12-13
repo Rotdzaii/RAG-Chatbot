@@ -24,6 +24,7 @@ WORKDIR /app
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    OMP_THREAD_LIMIT=1 \
     RAG_TESSERACT_CMD=/usr/bin/tesseract
 
 COPY --from=dependencies /app/.venv /app/.venv

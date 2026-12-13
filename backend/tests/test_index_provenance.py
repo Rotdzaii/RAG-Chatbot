@@ -21,6 +21,7 @@ class IndexProvenanceTests(unittest.TestCase):
         if "align_to_words" in parameters:
             self.assertFalse(parameters["align_to_words"].default)
         self.assertEqual(CHUNKING_PROFILE, "fixed-character-window:1000:150:v2:pdf-ocr-vie-eng")
+        self.assertIn(":v5:", current_chunking_profile("application/pdf"))
 
     def test_embedding_model_change_changes_current_profile(self) -> None:
         with patch("rag.index_provenance.uses_ollama_embeddings", return_value=False):
