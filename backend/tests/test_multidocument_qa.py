@@ -301,6 +301,97 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertIn("3 credits [1]", result["answer"])
         self.assertNotIn("tín chỉ", result["answer"])
 
+    def test_pairs_courses_with_their_own_program_and_cohort_in_either_order(self):
+        table = "\nTên học phần | Mã HP | Số tín chỉ | Học kỳ\n"
+        first = self.seed("Ngành: Tài chính\nKhóa: K31" + table +
+                          "Kế toán | KT1234 | 3 | 5\nLuật lao động | LD4321 | 9 | 9")
+        second = self.seed("Ngành: Luật\nKhóa: K32" + table +
+                           "Luật lao động | LD1234 | 4 | 7\nKế toán | KT2345 | 2 | 6")
+        for question in (
+            "Học phần Kế toán của ngành Tài chính K31 và học phần Luật lao động của ngành Luật K32",
+            "Ngành Tài chính K31 học môn Kế toán và ngành Luật K32 học môn Luật lao động",
+            "Học phần KT1234 của ngành Tài chính K31 và LD1234 của ngành Luật K32",
+            "Kế toán và Luật lao động lần lượt của ngành Tài chính K31 và ngành Luật K32",
+        ):
+            with self.subTest(question=question):
+                self.plan(["Luật K32"])  # one subject dropped by the planner
+                result = self.ask(question + " có mấy tín chỉ và học kỳ nào?")
+                a, b = result["answer"].split("**Luật K32**")
+                self.assertIn("Kế toán", a)
+                self.assertIn("3 tín chỉ [1], học kỳ 5 [1]", a)
+                self.assertNotIn("Luật lao động", a)
+                self.assertIn("Luật lao động", b)
+                self.assertIn("4 tín chỉ [2], học kỳ 7 [2]", b)
+                self.assertNotIn("Kế toán", b)
+                self.assertEqual([x["document_id"] for x in result["sources"]], [str(first), str(second)])
+        self.db.model.assert_not_called()
+
+    def test_separate_credit_and_term_requests_keep_their_own_attributes(self):
+        header = "\nTên học phần | Số tín chỉ | Học kỳ\n"
+        self.seed("Ngành: Luật\nKhóa: K31" + header + "Kế toán | 3 | 5")
+        self.seed("Ngành: Tài chính\nKhóa: K32" + header + "Đầu tư | 4 | 7")
+        self.plan(["Tài chính", "Luật"])
+        result = self.ask("Môn Kế toán của ngành Luật K31 có mấy tín chỉ, còn học phần Đầu tư "
+                          "của ngành Tài chính K32 được dạy vào học kỳ nào?")
+        a, b = result["answer"].split("**Tài chính K32**")
+        self.assertIn("3 tín chỉ [1]", a)
+        self.assertNotIn("học kỳ", a)
+        self.assertIn("học kỳ 7 [2]", b)
+        self.assertNotIn("tín chỉ", b)
+
+    def test_course_code_is_preserved_for_homonyms_and_never_falls_back_to_wrong_code(self):
+        self.seed("Ngành: Luật\nKhóa: K31\nTên học phần | Mã HP | Số tín chỉ | Học kỳ\n"
+                  "Kế toán | KT1234 | 3 | 5\nKế toán | KT5678 | 4 | 7\nKiểm toán | AUD901 | 6 | 2")
+        self.plan(["Luật"])
+        def ask(subject):
+            return self.ask(f"Học phần {subject} của ngành Luật K31 có mấy tín chỉ và học kỳ nào?")
+
+        for name in ("KT1234", "Kế toán (kt1234)", "KT1234 Kế toán"):
+            result = ask(name)
+            self.assertIn("Kế toán (KT1234) — 3 tín chỉ [1], học kỳ 5 [1]", result["answer"])
+        result = ask("KT1234 và KT5678")
+        self.assertIn("KT1234) — 3 tín chỉ [1], học kỳ 5 [1]", result["answer"])
+        self.assertIn("KT5678) — 4 tín chỉ [1], học kỳ 7 [1]", result["answer"])
+        ambiguous = ask("Kế toán")
+        self.assertIn("KT1234, KT5678", ambiguous["answer"])
+        self.assertFalse(ambiguous["sources"])
+        for wrong in ("Kế toán (AUD901)", "Kế toán (KT9999)"):
+            result = ask(wrong)
+            self.assertIn("chưa xác minh", result["answer"])
+            self.assertFalse(result["sources"])
+        self.db.model.assert_not_called()
+
+    def test_unknown_paired_course_does_not_borrow_shared_title(self):
+        self.seed("Ngành: Luật\nKhóa: K31\nHọc phần\nTC\nKế toán\n3")
+        self.seed("Ngành: Tài chính\nKhóa: K32\nHọc phần\nTC\nKế toán\n7")
+        self.plan(["Tài chính", "Luật"])
+        result = self.ask("Học phần Kế toán của ngành Luật K31 và môn Hình học của ngành Tài chính K32 "
+                          "có mấy tín chỉ?")
+        self.assertIn("3 tín chỉ [1]", result["answer"])
+        self.assertNotIn("7 tín chỉ", result["answer"])
+        self.assertIn("hình học — tín chỉ chưa xác minh", result["answer"])
+        self.assertEqual(len(result["sources"]), 1)
+
+    def test_joint_analysis_rejects_misquoted_credit_despite_valid_source_number(self):
+        self.seed("Ngành: Luật\nKhóa: K31\nHọc phần\nTC\nKế toán\n3\nHình học\n9")
+        self.seed("Ngành: Toán\nKhóa: K31\nHọc phần\nTC\nThống kê\n4")
+        self.plan(["Luật", "Toán"])
+        q = "Dựa vào học phần của ngành Luật K31 và ngành Toán K31, hãy đề xuất cách phối hợp trong dự án."
+        def response(credits):
+            return comparison_column([f"Môn Kế toán có {credits} tín chỉ [1].",
+                                      "Môn Thống kê có 4 tín chỉ [2].", "Kết hợp hai môn [1][2]."])
+
+        for second in (3, 9):
+            with patch("rag.program_synthesis.grounded_comparison_chain") as model:
+                model.return_value.invoke.side_effect = [response(9), response(second)]
+                result = self.ask(q)
+                self.assertNotIn("9 tín chỉ", result["answer"])
+                self.assertEqual(model.return_value.invoke.call_count, 2)
+                if second == 3:
+                    self.assertIn("3 tín chỉ [1]", result["answer"])
+                else:
+                    self.assertEqual(result["sources"], [])
+
     def test_unknown_course_conflicts_changed_version_and_budget_remain_explicit(self):
         self.seed_curriculum_pages("Ngành: Luật\nKhóa: K32\nHọc phần\nTC\nKế toán\n3",
                                    "Học kỳ 6:\n1 | KT1234 | Kế toán | 3")

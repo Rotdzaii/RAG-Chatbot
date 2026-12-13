@@ -103,6 +103,19 @@ def grade(case, result, answer_language, sources_by_id, detect_language):
     }
 
 
+def grade_claim_probes(case, result):
+    """Test the reviewer on deliberately altered claims using the actual retrieved evidence."""
+    from rag.claim_checks import claims_supported
+    from rag.langchain_pipeline import review_claims
+
+    sources = {i: result.sources[i - 1].content for i in result.cited_source_indices}
+    probes = case["claim_probes"]
+    claims = [item["claim"] for item in probes]
+    reviewed = review_claims(claims, sources, None)
+    return [f"claim_probe:{i}" for i, item in enumerate(probes)
+            if (claims_supported(item["claim"], sources) and reviewed[i]) != item["expect"]]
+
+
 def evaluate(rubric, report):
     sys.path.insert(0, str(ROOT / "backend"))
     from sqlalchemy import select, text
@@ -155,6 +168,9 @@ def evaluate(rubric, report):
                 with session.begin_nested():
                     result = answer_question(session, case["question"], diagnostics=diagnostics)
                 graded = grade(case, result, diagnostics.plan.get("answer_language"), source_by_id, detect_language)
+                if case.get("claim_probes") and not graded["failure_reasons"]:
+                    graded["failure_reasons"].extend(grade_claim_probes(case, result))
+                    graded["claim_probes"] = len(case["claim_probes"])
             except Exception as exc:
                 graded = {"id": case["id"], "failure_reasons": [type(exc).__name__]}
             report["cases"].append(graded)

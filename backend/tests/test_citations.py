@@ -1,4 +1,12 @@
+import json
+import sys
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+
+sys.modules.setdefault("config", SimpleNamespace(settings=SimpleNamespace(
+    database_url="postgresql+psycopg://offline:offline@localhost/offline"
+)))
 
 from rag.citations import citation_safe_draft, cited_source_indices, monetary_claims_supported, strip_unverified_citation_locations
 
@@ -38,6 +46,53 @@ class CitationTests(unittest.TestCase):
         self.assertTrue(monetary_claims_supported("Học phí 12,5 triệu đồng [1].", sources))
         self.assertFalse(monetary_claims_supported("Học phí 12,5 triệu đồng [2]. 4 triệu đồng [1].", sources))
         self.assertFalse(monetary_claims_supported("Học phí 9 triệu đồng [1].", sources))
+
+    def test_each_academic_fact_requires_its_own_evidence_and_unit(self):
+        from rag.claim_checks import claims_supported
+        evidence = {
+            1: "Học phần | Mã HP | Tín chỉ | Học kỳ\nKế toán | KT1234 | 3 | 5\nĐầu tư | DT1234 | 9 | 7",
+            2: "Mã ngành 7340101\nThời gian đào tạo 3,5 năm.",
+            3: "Thời gian đào tạo 4 năm. Môn Kế toán có 9 tín chỉ.",
+        }
+        for answer in (
+            "Môn Kế toán có 3 tín chỉ, học kỳ 5 [1].",
+            "KT1234 has 3 credits in semester 5 [1].",
+            "Thời gian đào tạo 3.5 năm [2]. Mã ngành là 7340101 [2].",
+            "Môn Kế toán có 9 tín chỉ [3].",
+        ):
+            self.assertTrue(claims_supported(answer, evidence), answer)
+        for answer in (
+            "Môn Kế toán có 9 tín chỉ [1].", "KT1234 has 5 credits [1].",
+            "Môn Kế toán học kỳ 3 [1].", "Học phần DT1234 có 3 tín chỉ [1].",
+            "Thời gian đào tạo là 4 năm [2]. Đào tạo chuyên sâu [3].",
+            "Mã ngành 7340102 [2].", "Mã học phần KT9999 [1].",
+            "Mã ngành 7340101 [2]. Môn Kế toán có 3 tín chỉ.",
+            "Môn Kế toán có 3 tín chỉ [2]. Môn Đầu tư có 9 tín chỉ [1].",
+            "“Sinh viên bắt buộc đi làm trước khi tốt nghiệp” [3].",
+        ):
+            self.assertFalse(claims_supported(answer, evidence), answer)
+
+    def test_reviewer_requires_complete_verdicts_and_only_sends_cited_passages(self):
+        from rag.langchain_pipeline import EvidenceReview, review_claims
+
+        answers = ["Có học phần đầu tư [2].", "Có học phần tài chính [2]. Bảo đảm có việc làm."]
+        config = SimpleNamespace(settings=SimpleNamespace(rag_chat_provider="openrouter"))
+        with patch.dict(sys.modules, {"config": config}), patch("rag.langchain_pipeline._get_chat_model"), \
+                patch("rag.langchain_pipeline.structured_output") as structured:
+            sources = {1: "Do not include this.", 2: "Học phần đầu tư và tài chính."}
+            structured.return_value.invoke.return_value = EvidenceReview(verdicts=[
+                {"id": 1, "supported": True}, {"id": 2, "supported": True}, {"id": 3, "supported": False}
+            ])
+            self.assertEqual(review_claims(answers, sources, None), [True, False])
+            self.assertFalse(structured.call_args.kwargs["public"])
+            prompt = structured.return_value.invoke.call_args.args[0]
+            payload = json.loads(prompt.to_messages()[-1].content)
+            self.assertEqual(payload["sources"], {"2": sources[2]})
+            self.assertEqual(payload["claims"][2]["evidence"], [])
+            for ids in ((), (1, 2), (1, 2, 2), (2, 1, 3)):
+                structured.return_value.invoke.return_value = EvidenceReview(
+                    verdicts=[{"id": i, "supported": True} for i in ids])
+                self.assertEqual(review_claims(answers, sources, None), [False, False])
 
     def test_rejects_missing_and_zero_source_references(self) -> None:
         for answer, count in (("Câu trả lời [0]", 3), ("Câu trả lời [4]", 3),

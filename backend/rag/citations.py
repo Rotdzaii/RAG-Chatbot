@@ -80,19 +80,25 @@ def _vnd_amounts(text: str) -> set[Decimal | str]:
     return amounts
 
 
+def citation_clauses(answer: str):
+    """Yield each group of adjacent references with the text leading up to it."""
+    start = 0
+    for group in _ADJACENT_CITATIONS.finditer(answer):
+        refs = tuple(int(i) for m in _CITATION_GROUP.finditer(group[0]) for i in _SEPARATOR.split(m[1]))
+        yield answer[start:group.start()].strip(), refs
+        start = group.end()
+    if tail := answer[start:].strip():
+        yield tail, ()
+
+
 def monetary_claims_supported(answer: str, sources: Mapping[int, str]) -> bool:
     """Require each stated VND amount to occur in a source cited for that clause."""
     if not _VND_AMOUNT.search(answer):
         return True
-    start = 0
-    for references in _ADJACENT_CITATIONS.finditer(answer):
-        amounts = _vnd_amounts(answer[start:references.start()])
+    for clause, refs in citation_clauses(answer):
+        amounts = _vnd_amounts(clause)
         if amounts:
-            evidence = set()
-            for ref in _CITATION_GROUP.finditer(references[0]):
-                for index in _SEPARATOR.split(ref[1]):
-                    evidence.update(_vnd_amounts(sources.get(int(index), "")))
+            evidence = set().union(*(_vnd_amounts(sources.get(ref, "")) for ref in refs))
             if not amounts.issubset(evidence):
                 return False
-        start = references.end()
-    return not _vnd_amounts(answer[start:])
+    return True

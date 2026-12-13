@@ -17,7 +17,19 @@ def comparison_column(cells):
 
 class GroundedModelStub(RunnableLambda):
     def with_structured_output(self, schema, *, method):
-        from rag.langchain_pipeline import GroundedAnswer
+        from rag.langchain_pipeline import GroundedAnswer, EvidenceReview
+
+        if schema is EvidenceReview and method == "json_schema":
+            import json
+
+            def review(prompt):
+                payload = json.loads(prompt.to_messages()[-1].content)
+                return EvidenceReview(verdicts=[
+                    {"id": item["id"], "supported": any(
+                        item["claim"].casefold() in payload["sources"][str(n)].casefold() for n in item["evidence"]
+                    )} for item in payload["claims"]
+                ])
+            return RunnableLambda(review)
 
         if schema is not GroundedAnswer or method != "json_schema":
             raise AssertionError("Unexpected test model schema")

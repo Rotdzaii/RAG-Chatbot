@@ -468,7 +468,9 @@ def _answer_internal(
                                       else "Bạn muốn tra khóa nào cho từng ngành?")
             if diagnostics is not None:
                 diagnostics.plan["major_queries"] = [part.model_dump() for part in scope.parts]
-            direct = answer_courses(scope, question, language, top_k)
+            direct = answer_courses(scope, catalog, question, language, top_k)
+            if direct and direct[2].outcome == Outcome.CLARIFY:
+                return _clarification(query_result, direct[0])
             if joint and direct is None:
                 direct = answer_joint(session, scope, question, language, top_k, filters, config,
                                       diverse_answers, diagnostics)

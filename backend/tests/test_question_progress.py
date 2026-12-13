@@ -337,7 +337,7 @@ class QuestionProgressTests(unittest.TestCase):
                     self.assertEqual(frame["response"]["answer"],
                                      "Cậu chưa gửi tin nhắn nào trước đó trong cuộc trò chuyện này.")
 
-    def test_stop_closes_upstream_socket_and_retains_public_partial_for_rag_and_web(self):
+    def test_stop_closes_socket_and_retains_only_public_text_for_rag_and_web(self):
         from config import settings
         from langchain_openai import ChatOpenAI
         from pydantic import SecretStr
@@ -345,6 +345,7 @@ class QuestionProgressTests(unittest.TestCase):
         for route in ("rag", "web"):
             with self.subTest(route=route):
                 closed = Event()
+                sent = Event()
                 requests = []
                 class Provider(BaseHTTPRequestHandler):
                     def log_message(self, *args):
@@ -365,6 +366,7 @@ class QuestionProgressTests(unittest.TestCase):
                         for frame in events:
                             self.wfile.write(f"data: {json.dumps(frame)}\n\n".encode())
                         self.wfile.flush()
+                        sent.set()
                         self.connection.settimeout(5)
                         if not self.connection.recv(1):
                             closed.set()
@@ -382,12 +384,21 @@ class QuestionProgressTests(unittest.TestCase):
                     async def run():
                         response = await stream_question(ProgressQuestionRequest(**payload), AuthenticatedUser(self.user))
                         frames = []
+
+                        async def stop_after_delta():
+                            self.assertTrue(await asyncio.to_thread(sent.wait, 4))
+                            stopped = await asyncio.to_thread(self.client.post, f"/questions/{payload['request_id']}/stop")
+                            self.assertEqual(stopped.status_code, 200, stopped.text)
+
+                        task = asyncio.create_task(stop_after_delta()) if route == "rag" else None
                         async for frame in response.body_iterator:
                             frames.append(frame)
                             data = json.loads(frame.split("data: ", 1)[1])
-                            if frame.startswith("event: partial") and data["answer"] == "Draft":
-                                stopped = await asyncio.to_thread(self.client.post, f"/questions/{payload['request_id']}/stop")
-                                self.assertEqual(stopped.status_code, 200, stopped.text)
+                            if route == "web" and frame.startswith("event: partial") and data["answer"] == "Draft":
+                                await stop_after_delta()
+                        if task:
+                            await task
+                            self.assertNotIn("Draft", "".join(frames))
                         self.assertNotIn("private-thinking", "".join(frames))
                         return json.loads(frames[-1].split("data: ", 1)[1])["response"]
 
@@ -401,7 +412,8 @@ class QuestionProgressTests(unittest.TestCase):
                         thread.join(timeout=2)
                 self.assertTrue(closed.wait(1), "the upstream TCP connection remained open")
                 self.assertTrue(requests[0]["stream"])
-                self.assertEqual((result["status"], result["answer"], result["sources"]), ("stopped", "Draft", []))
+                self.assertEqual((result["status"], result["answer"], result["sources"]),
+                                 ("stopped", "" if route == "rag" else "Draft", []))
                 if route == "rag":
                     self.assertEqual(result["retrieved_sources"][0]["chunk_id"], str(self.chunk.chunk_id))
                 else:

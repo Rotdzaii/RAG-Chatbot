@@ -2,7 +2,8 @@
 from dataclasses import dataclass, field
 import re
 
-from rag.major_catalog import major_display_name, major_key
+from rag.course_requests import CourseRequest, course_requests, course_key, is_course_code
+from rag.major_catalog import MajorCatalog, major_display_name, major_key
 from rag.program_evidence import ProgramRecord
 from rag.program_scope import ProgramScope
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions
@@ -16,20 +17,18 @@ _OTHER = re.compile(
     r"prerequisites?|description|content|requirements?|tuition|total|objectives?)\b", re.I,
 )
 _TERM_HEADING = re.compile(r"^(?:học k[ỳì]|semester)\s*(\d{1,2})\s*[:：]?$", re.I)
-_ROW = re.compile(r"^(?:(?:[A-Z]?\d+[.]?\d*)[ |]+)?([A-Z]{2,10}\d{3,10})[ |]+([^|]+)")
+_ROW = re.compile(r"^(?:(?:[A-Z]?\d+[.]?\d*)[ |]+)?([A-Z]{2,10}\d{3,10})[ |]+([^|]+)", re.I)
 _LIST = re.compile(r"\b(?:học phần|chuyên đề|course|subject)\b", re.I)
 _COLUMN = re.compile(r"(?:(?:số )?(?:TC|tín chỉ)|credits?)", re.I)
 _TABLE_CREDITS = re.compile(r"\b(?:số tín chỉ|số tc|credits?)\b", re.I)
 _NUMBER = re.compile(r"[1-9]\d?")
-_JOIN = re.compile(r"(?:\s*(?:,|;|&)\s*|\s+(?:và|với|and)\s+)(?:học phần |môn học |môn )?", re.I)
+_PLAN_ROW = re.compile(
+    r"^\d{1,3}\s+([1-9]\d?)\s+(\d{2}[a-z]{2,8}\d{3,8})\s+(.+?)\s+([1-9]\d?)\s+\d+\s+(?:BB|TC)\b", re.I,
+)
 
 
 def wants_course_facts(text: str) -> bool:
     return bool(_CREDITS.search(text) or _TERM.search(text))
-
-
-def _key(value: str) -> str:
-    return major_key(value).replace("khoá", "khóa").strip(" .:;“”\"")
 
 
 @dataclass
@@ -37,26 +36,32 @@ class Course:
     title: str
     credits: dict[int, RetrievedChunk] = field(default_factory=dict)
     terms: dict[int, RetrievedChunk] = field(default_factory=dict)
-    codes: set[str] = field(default_factory=set)
+    code: str | None = None
+    labelled_terms: dict[int, RetrievedChunk] = field(default_factory=dict)
 
 
-def course_table(record: ProgramRecord) -> dict[str, Course]:
+def course_table(record: ProgramRecord) -> list[Course]:
+    return read_course_rows(record.passages or [])
+
+
+def read_course_rows(passages) -> list[Course]:
     """Support vertical two-column lists, delimited course rows and semester blocks."""
-    result: dict[str, Course] = {}
+    result: dict[tuple[str, str | None], Course] = {}
 
     def add(title, value, source, *, term=False, code=None):
         title = " ".join(title.strip(" .:;").split())
         if not (3 <= len(title) <= 110 and title[0].isalpha()) or re.search(r"[\[\]|]", title):
             return
-        item = result.setdefault(_key(title), Course(title))
-        if code:
-            item.codes.add(code.casefold())
+        code = code.casefold() if code and is_course_code(code) else None
+        item = result.setdefault((course_key(title), code), Course(title, code=code))
         if value:
             (item.terms if term else item.credits)[int(value)] = source
+            if term and _TERM.search(source.content):
+                item.labelled_terms[int(value)] = source
 
     previous = None
     mode = None
-    for source in record.passages or ():
+    for source in passages:
         if not source.page_start or previous != source.page_start:
             mode = None
         previous = source.page_start
@@ -66,9 +71,14 @@ def course_table(record: ProgramRecord) -> dict[str, Course]:
         credit_header = False
         for i, line in enumerate(lines):
             following = lines[i + 1] if i + 1 < len(lines) else ""
+            if row := _PLAN_ROW.match(line):
+                term, code, title, credits = row.groups()
+                add(title, term, source, term=True, code=code)
+                add(title, credits, source, code=code)
+                continue
             cells = [c.strip() for c in line.strip("|").split("|")]
             if len(cells) >= 2:
-                labels = [_key(c) for c in cells]
+                labels = [course_key(c) for c in cells]
                 headers = {name: labels.index(label) for name, pattern in (
                     ("name", r"(?:tên )?(?:học phần|môn học|mh|hp)|course(?: name)?|subject"),
                     ("term", r"học k[ỳì]|hk|semester"),
@@ -125,87 +135,83 @@ def course_table(record: ProgramRecord) -> dict[str, Course]:
                         add(title, tail if _NUMBER.fullmatch(tail) else split[1], source, code=code)
             elif credit_header and (match := re.fullmatch(r"(?:[IVX]+\.\d+\.?\s*\|?\s*)([^|]+)\|\s*(\d{1,2})", line)):
                 add(match[1], match[2], source)
-    return result
+    # An unlabelled row can complement a coded row only if its name identifies
+    # exactly one code inside this file version. Keep homonyms separate.
+    by_name: dict[str, list[Course]] = {}
+    for (name, code), course in result.items():
+        if code:
+            by_name.setdefault(name, []).append(course)
+    for name, candidates in by_name.items():
+        if len(candidates) == 1 and (plain := result.pop((name, None), None)):
+            for attr in ("credits", "terms", "labelled_terms"):
+                target = getattr(candidates[0], attr)
+                for value, source in getattr(plain, attr).items():
+                    target.setdefault(value, source)
+    return list(result.values())
 
 
-def _requested(text: str, tables: list[dict[str, Course]]) -> list[str]:
-    """Match longest titles first. Preserve conjunctions inside known course names."""
-    text = _key(text)
-    # Bound candidate matching by question length, not the number of indexed courses.
-    titles = {key: key for table in tables for key in table if key in text}
-    for table in tables:
-        for key, item in table.items():
-            for code in item.codes:
-                if code in text:
-                    titles.setdefault(code, key)
-    if not titles:
-        return []
-    pattern = "|".join(re.escape(name) for name in sorted(titles, key=len, reverse=True))
-    matches = list(re.finditer(rf"(?<!\w)(?:{pattern})(?!\w)", text))
-    if not matches:
-        return []
-    span = re.search(
-        r"(?:học phần|môn học|môn|courses?) (.+?) (?=(?:thuộc|của|ở|trong) (?:hai )?ngành|có (?:bao nhiêu|mấy)|được (?:bố trí|dạy|xếp))",
-        text,
-    )
-    if span:
-        # Keep an explicitly requested but absent course instead of silently
-        # dropping it. Shield matched titles before splitting the list.
-        protected = []
-
-        def marker(match):
-            protected.append(titles[match[0]])
-            return f"\x00{len(protected) - 1}\x00"
-
-        parts = _JOIN.split(re.sub(rf"(?<!\w)(?:{pattern})(?!\w)", marker, span[1].replace("\x00", " ")))
-        if protected:
-            requested = []
-            for name in parts:
-                if match := re.fullmatch(r"\x00(\d+)\x00", name.strip(" .“”\"")):
-                    requested.append(protected[int(match[1])])
-                elif re.fullmatch(r"[\w ()/-]{2,100}", name):
-                    requested.append(name)
-                else:
-                    return []
-            return list(dict.fromkeys(requested))
-    if any(re.match(r"\s+\d+\b", text[m.end():]) for m in matches):
-        return []  # A numbered variant is not the unnumbered course.
-    return list(dict.fromkeys(titles[m[0]] for m in matches))
+def _matches(rows: list[Course], request: CourseRequest) -> list[Course]:
+    return [c for c in rows if (not request.code or c.code == request.code)
+            and (not request.title or course_key(c.title) == request.title)]
 
 
-def answer_courses(scope: ProgramScope, question: str, language: str | None, budget: int):
+def answer_courses(scope: ProgramScope, catalog: MajorCatalog, question: str, language: str | None, budget: int):
     if language not in (None, "vi", "en") or not wants_course_facts(question):
         return None
-    tables = {name: [course_table(record) for record in records] for name, records in scope.records.items()}
-    all_tables = [table for group in tables.values() for table in group]
-    titles = _requested(question, all_tables)
-    if not titles or len(titles) > 12:
-        return None
-    # A title may itself contain a task verb. Remove recognized titles before
-    # checking whether a table-only response would ignore a second intent.
-    remaining = _key(question)
-    for key in sorted(titles, key=len, reverse=True):
-        if any(key in table for table in all_tables):
-            remaining = re.sub(rf"(?<!\w){re.escape(key)}(?!\w)", " ", remaining)
-    if _OTHER.search(remaining):
+    groups = [[course for record in scope.records[major_key(part.major)] for course in course_table(record)]
+              for part in scope.parts]
+    all_courses = [course for group in groups for course in group]
+    titles = {course_key(c.title): c.title for c in all_courses}
+    codes = {c.code for c in all_courses if c.code}
+    requests = course_requests(question, catalog, scope.parts, titles, codes)
+    if requests is None:
         return None
     en = language == "en"
+    if not requests:
+        text = ("Which course belongs to each program?" if en
+                else "Bạn muốn tra học phần nào của từng ngành? Hãy ghi mã học phần cạnh tên ngành.")
+        return text, [], Resolution(Outcome.CLARIFY, ("missing_input",))
+    remaining = course_key(question)
+    for title in sorted(titles, key=len, reverse=True):
+        if title in remaining:
+            remaining = re.sub(rf"(?<!\w){re.escape(title)}(?!\w)", " ", remaining)
+    if _OTHER.search(remaining):
+        return None
     missing = "not verified" if en else "chưa xác minh"
-    fields = []
-    if _CREDITS.search(question):
-        fields.append(("credits", "credits" if en else "tín chỉ"))
-    if _TERM.search(question):
-        fields.append(("terms", "semester" if en else "học kỳ"))
+    # Respect separate attributes when each clause is a complete lookup.
+    clauses = [clause.strip() for clause in re.split(
+        r"[;?]|\s*,?\s+(?:còn|whereas|while)\s+|\s+(?:và|and)\s+(?=học phần|môn |course )",
+        course_key(question), flags=re.I,
+    ) if clause.strip()]
+    if not all(wants_course_facts(clause) for clause in clauses):
+        clauses = []
     sources, numbers, sections, outcomes = [], {}, [], []
     for pos, part in enumerate(scope.parts):
-        # Reserve a citation for each remaining program that has a matching row.
-        reserve = sum(any(key in table for table in tables[major_key(p.major)] for key in titles)
-                      for p in scope.parts[pos + 1:])
-        group = tables[major_key(part.major)]
+        reserve = sum(any(_matches(group, req) for req in reqs)
+                      for group, reqs in zip(groups[pos + 1:], requests[pos + 1:]))
         lines = []
-        for key in titles:
-            entries = [table[key] for table in group if key in table]
-            title = next((table[key].title for table in all_tables if key in table), key)
+        for req in requests[pos]:
+            entries = _matches(groups[pos], req)
+            matched = [c for c in clauses if re.search(rf"(?<!\w){re.escape(req.code or req.title)}(?!\w)", c)]
+            target = matched[0] if len(matched) == 1 else question
+            fields = []
+            if _CREDITS.search(target):
+                fields.append(("credits", "credits" if en else "tín chỉ"))
+            if _TERM.search(target):
+                fields.append(("terms", "semester" if en else "học kỳ"))
+            name = major_display_name(part.major, language)
+            variants = sorted({c.code.upper() for c in entries if c.code})
+            if len(variants) > 1 or len({course_key(c.title) for c in entries}) > 1:
+                options = ", ".join(variants if len(variants) > 1 else sorted({c.title for c in entries}))
+                subject = titles.get(req.title, req.code or "")
+                text = (f"{name} — {subject}. Which course do you mean ({options})?" if en else
+                        f"{name} — {subject}. Bạn muốn tra học phần nào ({options})?")
+                return text, [], Resolution(Outcome.CLARIFY, ("missing_input",))
+            title = entries[0].title if entries else titles.get(req.title, req.title)
+            if title and en:
+                title = f"“{title}”"
+            if req.code:
+                title = f"{title} ({req.code.upper()})" if title else req.code.upper()
             # Never join a credit value in one file to a term in another.
             best = max(entries, key=lambda e: sum(bool(getattr(e, f)) for f, _ in fields), default=None)
             facts = []
@@ -213,6 +219,10 @@ def answer_courses(scope: ProgramScope, question: str, language: str | None, bud
                 values = {v for entry in entries for v in getattr(entry, attr)}
                 data = getattr(best, attr) if best and len(values) == 1 else {}
                 source = next(iter(data.values()), None)
+                # A single lookup can cite the occurrence with the table label.
+                # Lists can share the overlapping passage containing multiple rows.
+                if attr == "terms" and data and len(requests[pos]) == 1:
+                    source = best.labelled_terms.get(next(iter(data)), source)
                 if not source or (source.chunk_id not in numbers and len(sources) >= budget - reserve):
                     facts.append(f"{label} {missing}")
                     reason = "context_budget" if source else "missing_evidence"
@@ -225,8 +235,6 @@ def answer_courses(scope: ProgramScope, question: str, language: str | None, bud
                 fact = f"{value} {label}" if attr == "credits" else f"{label} {value}"
                 facts.append(f"{fact} [{numbers[source.chunk_id]}]")
                 outcomes.append(Resolution(Outcome.ANSWERED))
-            if en:
-                title = f"“{title}”"
             lines.append(f"- {title} — " + ", ".join(facts) + ".")
         sections.append(f"**{major_display_name(part.major, language)}**\n\n" + "\n".join(lines))
     return "\n\n".join(sections), sources, combine_resolutions(outcomes)
