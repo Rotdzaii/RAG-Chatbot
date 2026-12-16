@@ -75,6 +75,8 @@ def _answer_fragment(raw):
         return ""
     if not isinstance(obj, dict):
         return ""
+    if obj.get("outcome") in ("insufficient_evidence", "unavailable"):
+        return ""
     if isinstance(obj.get("answer"), str):
         return obj["answer"]
     return "\n\n".join(cell["answer"] for cell in obj.get("cells", [])

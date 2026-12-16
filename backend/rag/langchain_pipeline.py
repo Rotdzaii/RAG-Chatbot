@@ -79,10 +79,9 @@ CITATION_RETRY_PROMPT = ChatPromptTemplate.from_messages(
 
 
 def no_context_message(language: str | None) -> str:
-    return {
-        "en": "The available documents do not contain enough information to answer this question.",
-        "ja": "利用できる資料だけでは、この質問に答えるための情報が不足しています。",
-    }.get(language, NO_CONTEXT_MESSAGE)
+    if language == "en":
+        return "The available documents do not contain enough information to answer this question."
+    return NO_CONTEXT_MESSAGE
 
 
 def _get_chat_model(diverse_answers: bool = False) -> BaseChatModel:

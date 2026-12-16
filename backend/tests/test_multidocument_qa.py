@@ -12,7 +12,7 @@ from sqlalchemy import delete, select
 
 import test_source_activation as fixture
 from rag.major_catalog import read_major_catalog, subject_name
-from rag.langchain_pipeline import GroundedAnswer, NO_CONTEXT_MESSAGE
+from rag.langchain_pipeline import GroundedAnswer, NO_CONTEXT_MESSAGE, no_context_message
 from rag.models import Chunk, Document, Message, QuestionTurn, SourceFileVersion
 from rag.qa import answer_question
 from rag.qa_diagnostics import QuestionDiagnostics
@@ -128,7 +128,7 @@ class MultiDocumentTests(unittest.TestCase):
         third = self.ask("Nguồn?", conversation_id=first["conversation_id"])
         self.assertEqual(third["sources"], [])
         self.assertNotRegex(third["answer"], "nghiệp|different revision")
-        self.assertIn("không thể trích dẫn", third["answer"])
+        self.assertEqual(third["answer"], NO_CONTEXT_MESSAGE)
 
     def test_recall_rejects_filter_mismatch_and_other_owner(self):
         first = self.thesis_pair()
@@ -147,7 +147,7 @@ class MultiDocumentTests(unittest.TestCase):
             result = self.ask(question, **params)
             self.assertFalse(result["sources"])
             self.assertNotIn("nghiệp", result["answer"])
-            self.assertIn("kiểm tra", result["answer"])
+            self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
         self.assertFalse(self.ask("Ở trang nào?")["sources"])
 
     def test_stopped_and_web_only_answers_cannot_supply_document_sources(self):
@@ -162,6 +162,7 @@ class MultiDocumentTests(unittest.TestCase):
                 else:
                     recent.stop_details = {"status": "stopped"}
             result = self.ask("Show me the sources", **params)
+            self.assertEqual(result["answer"], no_context_message("en"))
             self.assertFalse(result["sources"])
             self.assertNotIn("nghiệp", result["answer"])
 
@@ -369,7 +370,7 @@ class MultiDocumentTests(unittest.TestCase):
                     trace = QuestionDiagnostics()
                     with patch("rag.retrieval.embed_query", return_value=[1.] + [0.] * 767):
                         missing = answer_question(session, question, filters=filters, diagnostics=trace)
-                    self.assertEqual(missing.answer.count("Chưa đủ thông tin"), 3)
+                    self.assertEqual(missing.answer, NO_CONTEXT_MESSAGE)
                     self.assertEqual(missing.sources, [])
                     self.assertEqual(trace.searches[0].candidates[4]["decision"], "criterion_not_supported")
                     self.db.model.assert_not_called()
@@ -517,7 +518,7 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertFalse(ambiguous["sources"])
         for wrong in ("Kế toán (AUD901)", "Kế toán (KT9999)"):
             result = ask(wrong)
-            self.assertIn("chưa xác minh", result["answer"])
+            self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
             self.assertFalse(result["sources"])
         self.db.model.assert_not_called()
 
@@ -1028,6 +1029,7 @@ class MultiDocumentTests(unittest.TestCase):
         result = self.ask("Mã ngành Quản trị kinh doanh K26 là gì?")
         self.assertEqual(result["sources"], [])
         self.assertNotRegex(result["answer"], "7340101|7999999")
+        self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
 
     def test_english_major_codes_keep_the_requested_order_after_a_clarification_plan(self):
         ids = self.seed_compiled_programs()
@@ -1346,7 +1348,7 @@ class MultiDocumentTests(unittest.TestCase):
 
         self.db.model.return_value = GroundedModelStub(unsupported)
         result = self.ask("Học phí ngành Kiến trúc?")
-        self.assertIn("Chưa đủ thông tin", result["answer"])
+        self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
         self.assertNotIn("15 triệu", result["answer"])
         self.assertEqual(result["sources"], [])
 
@@ -1355,7 +1357,7 @@ class MultiDocumentTests(unittest.TestCase):
         self.plan(["Kiến trúc"])
         self.db.model.return_value = GroundedModelStub(lambda _: "Học phí là 987 triệu đồng [1].")
         result = self.ask("Học phí ngành Kiến trúc?")
-        self.assertIn("Chưa đủ thông tin", result["answer"])
+        self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
         self.assertNotIn("987", result["answer"])
         self.assertEqual(result["sources"], [])
         self.plan([])
