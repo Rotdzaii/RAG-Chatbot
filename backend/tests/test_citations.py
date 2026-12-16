@@ -72,6 +72,50 @@ class CitationTests(unittest.TestCase):
         ):
             self.assertFalse(claims_supported(answer, evidence), answer)
 
+    def test_wrapped_pdf_prose_supports_only_the_stated_course_fact(self):
+        from rag.claim_checks import claims_supported
+
+        sentence = "Học phần WEB-RAG-01 thuộc chương trình Kỹ thuật phần mềm và được bố trí ở học kỳ 5."
+        answer = "Học phần WEB-RAG-01 được bố trí ở học kỳ 5 [1]."
+        # Shift the wrap point without changing the meaning or the citation.
+        words = sentence.split()
+        for i in range(1, len(words)):
+            wrapped = " ".join(words[:i]) + "\r\n  " + " ".join(words[i:])
+            with self.subTest(split=i):
+                self.assertTrue(claims_supported(answer, {1: wrapped}))
+                self.assertFalse(claims_supported(answer.replace("5", "6"), {1: wrapped}))
+        page = sentence.replace("phần mềm", "phần\nmềm")
+        self.assertTrue(claims_supported(sentence[:-1] + " [1].", {1: page}))
+        self.assertTrue(claims_supported("WEB-RAG-01 học kỳ 5 [1].", {1: page}))
+        self.assertTrue(claims_supported("Môn Kế toán có 3 tín chỉ [1].", {1: "Môn Kế toán có 3 tín\nchỉ."}))
+        self.assertTrue(claims_supported("Course NET-214 is in semester 4 [1].",
+                                         {1: "Course NET-214 is offered\nin semester 4."}))
+
+    def test_wrapped_evidence_cannot_cross_subjects_rows_or_citations(self):
+        from rag.claim_checks import claims_supported
+
+        claim = "Học phần WEB-RAG-01 được bố trí ở học kỳ 5 [1]."
+        start = "Học phần WEB-RAG-01 thuộc chương trình Kỹ thuật phần"
+        end = "mềm và được bố trí ở học kỳ 5."
+        valid = start + "\n" + end
+        for source in (
+            start + ".\n" + end, start + "\n\n" + end, start + "\f" + end,
+            start + "\n- " + end, start + "\n| " + end, start + "\nGhi chú: " + end,
+            start + "\nHọc phần WEB-RAG-02 được bố trí ở học kỳ 5.",
+            start + "\nmôn khác được bố trí ở học kỳ 5.",
+            "Học phần WEB-RAG-01\nHọc kỳ 5\nHọc phần WEB-RAG-02",
+            "Học phần WEB-RAG-01 không được bố trí\nở học kỳ 5.",
+            "Học phần WEB-RAG-01 được bố trí ở học kỳ 3.\n" + valid.replace("-01", "-02"),
+            "Học phần WEB-RAG-01 | 3\nHọc phần WEB-RAG-02 | học kỳ 5",
+        ):
+            with self.subTest(source=source):
+                self.assertFalse(claims_supported(claim, {1: source}))
+        self.assertFalse(claims_supported(claim.replace("[1]", "[1, 2]"), {1: start, 2: end}))
+        for wrong in ("WEB-RAG-02 học kỳ 5 [1].", "RAG-01 học kỳ 5 [1].", "WEB-RAG-01 có 5 tín chỉ [1].",
+                      "WEB-RAG-01 học kỳ 5 [2].", "WEB-RAG-01 học kỳ 5.", "WEB-RAG-01 học kỳ 5 [1, 9]."):
+            with self.subTest(wrong=wrong):
+                self.assertFalse(claims_supported(wrong, {1: valid, 2: "WEB-RAG-01 thực hành ở Lab B204."}))
+
     def test_reviewer_requires_complete_verdicts_and_only_sends_cited_passages(self):
         from rag.langchain_pipeline import EvidenceReview, review_claims
 

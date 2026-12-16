@@ -6,6 +6,7 @@ import unicodedata
 from rag.citations import citation_clauses, monetary_claims_supported
 from rag.course_requests import COURSE_ID, course_key
 from rag.course_tables import read_course_rows
+from rag.retrieval import HYPHENATED_COURSE_ID
 
 _PROGRAM_ID = re.compile(r"(?<!\w)\d{7}(?!\w)")
 _LABELS = {
@@ -35,10 +36,47 @@ def _contains(text, term):
     return re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text) is not None
 
 
+def _course_ids(text):
+    return set(COURSE_ID.findall(text)) | set(HYPHENATED_COURSE_ID.findall(text))
+
+
+# Only restore a wrap inside an explicit affirmative course statement. A bare
+# semester heading, a second course or a table row must not supply the number.
+_COURSE_PREDICATE = re.compile(
+    r"(?:thuộc (?:chương trình|ngành) (?P<program>[^\W\d_]+(?: [^\W\d_]+){0,11}) và )?"
+    r"(?:(?:được (?:bố trí|xếp|dạy|giảng dạy)|học)(?: ở| vào| trong)? học k[ỳì] (?:thứ )?\d{1,2}"
+    r"|is (?:offered |scheduled |taught )?in semester \d{1,2}"
+    r"|(?:có|has|carries) \d{1,2} (?:tín chỉ|tc|credits?))[.!?]?"
+)
+
+
+def _wrapped_course_facts(source, subject, labels):
+    """Check a bounded prose sentence within one excerpt, leaving table parsing untouched."""
+    prefix = re.compile(rf"(?:học phần |môn (?:học )?|course )?{re.escape(subject)} ")
+    lines = source.replace("\r\n", "\n").split("\n")
+    for i, line in enumerate(lines):
+        candidate = line.strip(" ")
+        for continuation in lines[i + 1:i + 3]:
+            tail = continuation.strip(" ")
+            if not candidate or not tail or len(candidate) + len(tail) > 300:
+                break
+            candidate += " " + tail
+            start = prefix.match(candidate)
+            if not start:
+                continue
+            match = _COURSE_PREDICATE.fullmatch(candidate, start.end())
+            if not match or re.search(r"\b(?:môn|học phần|course|không|chưa)\b", match["program"] or ""):
+                continue
+            if all(_contains(course_key(candidate), label) for label in labels):
+                yield from _facts(match[0])
+
+
 def _supported_numbers(clause, excerpts):
     """A term is not a credit count, and a different course's value is not evidence."""
-    identifiers = set(COURSE_ID.findall(clause))
-    for code in identifiers | set(_PROGRAM_ID.findall(clause)):
+    identifiers = _course_ids(clause)
+    if not identifiers.issubset(set().union(*(_course_ids(source) for source in excerpts))):
+        return False
+    for code in set(_PROGRAM_ID.findall(clause)):
         if not any(_contains(source, code) for source in excerpts):
             return False
     requested = _facts(clause)
@@ -54,12 +92,12 @@ def _supported_numbers(clause, excerpts):
         for field in ("credits", "terms"):
             evidence.update((field, str(value)) for value in getattr(row, field))
     for source in excerpts:
-        for sentence in re.split(r"(?<=[.!?;])\s+|\n", source):
+        for sentence in re.split(r"(?<=[.!?;])\s+|[\r\n\f]", source):
             facts = _facts(sentence)
             if not facts:
                 continue
             evidence.update(fact for fact in facts if fact[0] == "years")
-            if identifiers and not any(_contains(sentence, code) for code in identifiers):
+            if identifiers and identifiers.isdisjoint(_course_ids(sentence)):
                 continue
             if labels and not any(_contains(course_key(sentence), label) for label in labels):
                 continue
@@ -67,6 +105,11 @@ def _supported_numbers(clause, excerpts):
                 evidence.update(facts)
         if not (named or labels or identifiers):
             evidence.update(_facts(source))
+    subjects = identifiers or set(labels)
+    if not named and len(subjects) == 1 and not requested <= evidence:
+        subject, = subjects
+        for source in excerpts:
+            evidence.update(_wrapped_course_facts(source, subject, labels))
     return requested <= evidence
 
 
