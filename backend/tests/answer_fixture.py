@@ -4,6 +4,25 @@ from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 
 
+def index_test_uploads(session, _context, _instances):
+    """Give synthetic file fixtures the version link normally created on upload."""
+    from hashlib import sha256
+    from rag.models import Document, SourceFileVersion
+
+    for document in list(session.new):
+        if (not isinstance(document, Document) or document.source_type == "url" or document.source_url
+                or document.content_hash or document.file_versions or not document.chunks):
+            continue
+        content = "\n".join(chunk.content for chunk in document.chunks).encode()
+        document.content_hash = sha256(content).hexdigest()
+        version = SourceFileVersion(
+            content_hash=document.content_hash, byte_size=len(content), mime_type=document.mime_type,
+        )
+        document.file_versions.append(version)
+        for chunk in document.chunks:
+            chunk.source_file_version = version
+
+
 def comparison_column(cells):
     from rag.langchain_pipeline import ComparisonColumn, GroundedAnswer
 

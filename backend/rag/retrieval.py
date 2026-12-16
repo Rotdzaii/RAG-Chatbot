@@ -2,14 +2,14 @@ from dataclasses import dataclass
 import re
 from uuid import UUID
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import String, and_, case, cast, column, func, or_, select, table
 from sqlalchemy.orm import Session, aliased
 
 from rag.embeddings import embed_query, uses_ollama_embeddings, uses_openrouter_embeddings
 from rag.index_provenance import (
     BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE, current_embedding_profile,
 )
-from rag.models import Chunk, Document
+from rag.models import Chunk, Document, SourceFileVersion
 from rag.ollama_models import DEFAULT_OLLAMA_MAX_COSINE_DISTANCE
 from rag.qa_diagnostics import current_search
 from rag.question_drafts import cancellable_search
@@ -91,7 +91,42 @@ def retrieve_candidates(
 
 
 def active_document_scope(filters: RetrievalFilters | None):
-    predicates = [Document.is_active.is_(True)]
+    """Scope all QA reads to chunks of the current uploaded file, before ranking."""
+    from config import settings
+
+    version = SourceFileVersion
+    # A partial index can hide conflicting evidence. Exclude the entire file
+    # when any of its chunks points to a different (or missing) version.
+    sibling = aliased(Chunk)
+    mixed_versions = select(sibling.id).where(
+        sibling.document_id == Document.id,
+        sibling.source_file_version_id.is_distinct_from(version.id),
+    ).correlate(Document, version).exists()
+    stored = select(version.id).where(
+        ~mixed_versions,
+        version.document_id == Document.id,
+        version.content_hash == Document.content_hash,
+        version.mime_type == Document.mime_type,
+    ).correlate(Document)
+    if getattr(settings, "rag_source_file_storage", "local") == "supabase":
+        # Render uses the same Supabase project for PostgreSQL and Storage.
+        # Read only object metadata. Older uploads used the bare UUID filename.
+        objects = table("objects", column("bucket_id"), column("name"), schema="storage")
+        suffix = case((version.mime_type == "application/pdf", ".pdf"), else_=".txt")
+        legacy_key = func.replace(cast(version.id, String), "-", "") + suffix
+        # A named object must belong to this exact version, never another upload.
+        stored = stored.where(or_(
+            version.storage_object_key.is_(None),
+            version.storage_object_key.endswith("--" + legacy_key),
+        ))
+        stored = stored.join(objects, and_(
+            objects.c.bucket_id == settings.rag_source_file_bucket,
+            objects.c.name == func.coalesce(version.storage_object_key, legacy_key),
+        ))
+    predicates = [
+        Document.is_active.is_(True), Document.source_type == "file", Document.source_url.is_(None),
+        Document.mime_type.in_(("application/pdf", "text/plain")), stored.exists(),
+    ]
     if filters:
         predicates.extend(getattr(Document, key) == value
                           for key, value in filters.model_dump(exclude_none=True).items())
@@ -157,6 +192,7 @@ def _rank_with_identifiers(
         adjacent = aliased(Chunk)
         matches.insert(1, select(adjacent.id).where(
             adjacent.document_id == Chunk.document_id, adjacent.page_start == Chunk.page_start,
+            adjacent.source_file_version_id == Chunk.source_file_version_id,
             adjacent.chunk_index == Chunk.chunk_index + 1,
             func.lower(adjacent.content).regexp_match(related_heading),
         ).exists())

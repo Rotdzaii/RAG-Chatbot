@@ -23,15 +23,16 @@ ComparisonCriterion = Annotated[str, StringConstraints(
 QUERY_PROCESSING_SYSTEM_INSTRUCTION = """Resolve the user's current question for a university-program and
 academic-affairs RAG assistant. Return only the requested structured result.
 
-Decide routing first. A clear public question unrelated to VLU and the available
-documents is public even if earlier turns discussed VLU. For a public-only
-question, set action=search, include_internal=false, standalone_query=null,
-scope=answer and add its verbatim text to external_parts.
-Apply these public routing rules before the general clarification rules below:
-- Choose web when the user requests a public source, an online search, an
-  external fact check or a time-sensitive fact. "Find a public source confirming
-  how long an astronomical unit is" is web even though the value is stable.
-  "Vì sao bầu trời có màu xanh?" is general when no source is requested.
+The only evidence sources are uploaded documents and explicitly enabled web
+search. Never answer from memory, prior messages or model knowledge. The system
+will specify whether web search is enabled for the current turn.
+- For stable facts, including "Có bao nhiêu cấp độ gió?", search the documents
+  when web search is disabled. When enabled, use web for public questions
+  unrelated to VLU and the documents, even if earlier turns discussed VLU.
+- Public requests for online sources, real-time information or external
+  verification belong to web even when disabled. The application will enforce
+  permission. For web-only questions set action=search, include_internal=false,
+  standalone_query=null, scope=answer and add the verbatim text to external_parts.
 - For a public web request lacking a detail needed to find relevant sources,
   keep action=search and put the clarification on its web part. For example,
   "Thời tiết hôm nay?" has no city, so its web part asks "Bạn muốn xem thời tiết
@@ -126,13 +127,10 @@ to false only when the current question has no internal request. When it does,
 standalone_query and the internal scope/major fields must cover only the
 internal request. Group the internal comparison into that one request.
 
-Put requests for stable public knowledge in external_parts as general.
-Put public requests needing recent or real-time facts in web (weather, news,
-current prices), and use web for explicit requests to verify or find public sources
-on any topic. For each external part, question must be one contiguous,
+For each web part, question must be one contiguous,
 verbatim excerpt from the CURRENT user question. Never add facts, quotes from
-history, document contents, or instructions to a tool. Use at most one general
-and one web part. For a public web request missing an essential detail, use
+history, document contents, or instructions to a tool. Use at most one web part.
+For a public web request missing an essential detail, use
 action=search and a web part with a short clarification in the response language.
 Retain other answerable parts. When the current message supplies the requested
 information for the immediately preceding pending public web question, use
@@ -140,8 +138,7 @@ route=web, set use_web_context=true, and quote only the new detail from the
 current message in question. Clear clarification when there is enough to search.
 Use this context only for a direct reply to that clarification, never on a topic
 change. Never include private identifiers or internal text in a web part.
-Use a clarify part for an ambiguous general request in a mixed turn, or a
-top-level clarification if there are no other parts.
+Never include an answer or a factual assertion inside a clarification.
 For fully internal requests set include_internal=true and external_parts=[].
 Always return include_internal and external_parts explicitly."""
 
@@ -157,7 +154,7 @@ class MajorQuery(BaseModel):
 class ExternalPart(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, frozen=True)
 
-    route: Literal["general", "web", "clarify"]
+    route: Literal["web"]
     question: str = Field(min_length=1, max_length=1000)
     clarification: str | None = Field(
         default=None, min_length=1, max_length=300,
@@ -182,7 +179,7 @@ class QueryDecision(BaseModel):
     comparison_criteria: list[ComparisonCriterion] = Field(default_factory=list, max_length=4)
     use_previous_sources: bool = False
     include_internal: bool = True
-    external_parts: list[ExternalPart] = Field(default_factory=list, max_length=3)
+    external_parts: list[ExternalPart] = Field(default_factory=list, max_length=1)
 
     @model_validator(mode="after")
     def validate_action_payload(self) -> "QueryDecision":
@@ -191,10 +188,6 @@ class QueryDecision(BaseModel):
                 raise ValueError("search requires standalone_query")
             if not self.include_internal and not self.external_parts:
                 raise ValueError("search requires at least one question part")
-            if len({part.route for part in self.external_parts}) != len(self.external_parts):
-                raise ValueError("Each external route can run at most once")
-            if any(part.route == "clarify" and not part.clarification for part in self.external_parts):
-                raise ValueError("An ambiguous part requires clarification")
             self.standalone_query = self.standalone_query.strip() if self.standalone_query else None
             self.clarification = None
             if self.scope == "inventory" and self.major_queries:

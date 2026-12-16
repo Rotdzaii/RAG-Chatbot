@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 import test_source_activation as activation_fixture
 from test_extraction import create_two_page_pdf
 from rag.ingestion import ingest_document
+from rag.langchain_pipeline import NO_CONTEXT_MESSAGE
 from rag.models import Chunk, Document, Message
 from rag.qa import answer_question
 from rag.retrieval import retrieve_candidates, retrieve_chunks
@@ -90,7 +91,7 @@ class MetadataRetrievalTests(unittest.TestCase):
             self.assertEqual(statements, [statements[0]]*3)
             self.assertEqual(results, [results[0]]*3)
 
-    def test_http_uploads_persist_metadata_and_are_available_to_scoped_questions(self):
+    def test_metadata_persists_for_all_sources_but_only_file_uploads_answer_questions(self):
         for kind in ("pdf", "txt", "url"):
             with self.subTest(kind=kind):
                 self.fixture.as_user(self.fixture.admin)
@@ -111,7 +112,11 @@ class MetadataRetrievalTests(unittest.TestCase):
                 self.fixture.as_user(self.chat_user)
                 answer = self.client.post("/questions", json={"question": "Question", "filters": metadata})
                 self.assertEqual(answer.status_code, 200, answer.text)
-                self.assertEqual({source["document_id"] for source in answer.json()["sources"]}, {source_id})
+                if kind == "url":
+                    self.assertEqual(answer.json()["answer"], NO_CONTEXT_MESSAGE)
+                    self.assertEqual(answer.json()["sources"], [])
+                else:
+                    self.assertEqual({source["document_id"] for source in answer.json()["sources"]}, {source_id})
 
     def test_http_scope_is_explicit_through_qa_history_and_no_filter_response_is_unchanged(self):
         self.fixture.as_user(self.chat_user)

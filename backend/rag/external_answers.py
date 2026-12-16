@@ -2,28 +2,24 @@
 
 from ipaddress import ip_address
 import re
-from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel
 
-from rag.answer_language import AnswerLanguageError, detect_language, wrong_language
-from rag.citations import cited_source_indices
-from rag.chat_models import chat_model, generation_temperature
-from rag.ollama_models import DEFAULT_LLM_MODEL
+from rag.answer_language import detect_language, wrong_language
+from rag.chat_models import generation_temperature
 from rag.openrouter_models import OPENROUTER_API_BASE
-from rag.openrouter_streaming import cancellable, provider_events, structured_output
+from rag.openrouter_streaming import cancellable, provider_events
 from rag.question_drafts import live_draft
 from rag.progress import notify
-from rag.provider_errors import MODEL_CALL_ERRORS, log_provider_failure
+from rag.provider_errors import log_provider_failure
 from rag.weather_evidence import (
     conflicting_forecast, official_current_observation, requires_current_observation, verified_current_observation,
 )
 from rag.question_outcomes import Outcome, Resolution, mark_executed
 
 
-GENERAL_UNAVAILABLE = "Hiện chưa thể trả lời phần kiến thức chung. Bạn có thể thử lại sau."
 WEB_UNAVAILABLE = "Hiện chưa thể xác minh thông tin cập nhật từ web. Bạn có thể thử lại sau."
 _WEB_INSTRUCTION = (
     "Use the web search tool to answer this public question in the user's language. "
@@ -38,12 +34,6 @@ _WEB_INSTRUCTION = (
     "say the value could not be verified and omit the disputed temperature. "
     "Do not infer hourly conditions from a daily summary or extrapolate missing hours. "
     "If the sources cannot support an answer, output exactly NO_EVIDENCE."
-)
-_GENERAL_INSTRUCTION = (
-    "Answer in the question's language using general knowledge. Do not claim to know "
-    "VLU policy or internal documents. Do not give current information or add source references. "
-    "Report whether all, some, or none of the requested items were answered. Use clarification "
-    "when more user input is needed."
 )
 
 
@@ -63,54 +53,6 @@ class GroundedResult(BaseModel):
 class WebAnswer(BaseModel):
     text: str
     sources: list[WebSource]
-
-
-class GeneralAnswer(BaseModel):
-    outcome: Literal["answered", "partial", "clarification", "unavailable"]
-    answer: str
-
-
-def general_answer(
-    question: str, *, diverse_answers: bool = False, answer_language: str | None = None,
-) -> tuple[str, Resolution]:
-    from config import settings
-
-    notify("generation")
-    try:
-        model = chat_model(
-            getattr(settings, "rag_generation_model", DEFAULT_LLM_MODEL),
-            temperature=generation_temperature(diverse_answers),
-        )
-        instruction = _GENERAL_INSTRUCTION
-        if answer_language is not None:
-            instruction += f" Write the entire response in {answer_language}."
-        structured = structured_output(
-            model, GeneralAnswer, public=True,
-            answer_filter=lambda text: text if answer_language is None or detect_language(text) == answer_language else "",
-        )
-        mark_executed("general")
-        result = structured.invoke([("system", instruction), ("human", question)])
-        if result.outcome != "unavailable" and wrong_language(result.answer, answer_language):
-            correction = f"{instruction} Correct the response language and use only {answer_language} for the prose."
-            result = structured.invoke([("system", correction), ("human", question)])
-            if result.outcome != "unavailable" and wrong_language(result.answer, answer_language):
-                raise AnswerLanguageError()
-        if result.outcome == "unavailable":
-            return GENERAL_UNAVAILABLE, Resolution(Outcome.UNAVAILABLE, ("general_unavailable",))
-        answer = result.answer.strip()
-        if not answer:
-            raise ValueError("Empty general answer")
-        cited_source_indices(answer, 0)
-        reason = {"partial": ("unanswered_items",), "clarification": ("missing_input",)}
-        return answer, Resolution(Outcome(result.outcome), reason.get(result.outcome, ()))
-    except (*MODEL_CALL_ERRORS, RuntimeError) as error:
-        log_provider_failure("general", error)
-        return GENERAL_UNAVAILABLE, Resolution(Outcome.ERROR, ("provider_error",))
-    except AnswerLanguageError:
-        raise
-    except ValueError as error:
-        log_provider_failure("general", error)
-        return GENERAL_UNAVAILABLE, Resolution(Outcome.ERROR, ("invalid_generation",))
 
 
 def _public_source(annotation: dict) -> WebSource | None:

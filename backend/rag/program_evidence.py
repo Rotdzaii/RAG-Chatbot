@@ -111,8 +111,10 @@ class ProgramRecord:
 
 def read_program_records(
     session: Session, filters: RetrievalFilters | None = None, *, headers: set[UUID] | None = None,
-    collect: bool = False, opening_only: bool = False,
+    collect: bool = False, opening_only: bool = False, audit_index: bool = False,
 ) -> list[ProgramRecord]:
+    # Admin diagnostics must see incomplete uploads and URL indexes too.
+    scope = [Document.is_active.is_(True)] if audit_index else active_document_scope(filters)
     join = Chunk.document_id == Document.id
     if opening_only:
         join = and_(join, Chunk.chunk_index == 0)
@@ -122,7 +124,7 @@ def read_program_records(
                Chunk.source_file_version_id, Chunk.content, Chunk.page_start, Chunk.page_end,
                Chunk.embedding.is_not(None).label("has_vector"))
         .outerjoin(Chunk, join)
-        .where(*active_document_scope(filters))
+        .where(*scope)
         .order_by(Document.id, Chunk.chunk_index)
         .execution_options(yield_per=128)
     )

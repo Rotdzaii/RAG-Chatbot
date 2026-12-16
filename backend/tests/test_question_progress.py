@@ -18,7 +18,7 @@ fake_config.settings = SimpleNamespace(database_url="postgresql+psycopg://u:p@lo
 sys.modules.setdefault("config", fake_config)
 
 from fastapi.testclient import TestClient
-from answer_fixture import GroundedModelStub
+from answer_fixture import GroundedModelStub, index_test_uploads
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
@@ -26,6 +26,7 @@ from sqlalchemy.orm import sessionmaker
 from auth import AuthenticatedUser, get_authenticated_user
 from database import Base
 from main import app
+from rag.langchain_pipeline import NO_CONTEXT_MESSAGE
 from rag.models import Chunk, Document, Message
 from rag.progress_router import ProgressQuestionRequest, stream_question
 from rag.query_contract import ExternalPart, QueryProcessingResult
@@ -53,6 +54,7 @@ class QuestionProgressTests(unittest.TestCase):
             connection.execute("PRAGMA foreign_keys=ON")
         Base.metadata.create_all(self.engine)
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
+        event.listen(self.sessions, "before_flush", index_test_uploads)
         self.user = uuid4()
         previous = app.dependency_overrides.copy()
         self.addCleanup(lambda: (app.dependency_overrides.clear(), app.dependency_overrides.update(previous)))
@@ -301,41 +303,41 @@ class QuestionProgressTests(unittest.TestCase):
             history = self.client.get(f"/conversations/{stopped['conversation_id']}/messages").json()
         self.assertEqual((history[-2]["role"], history[-2]["content"]), ("user", "xin chào?"))
         self.assertEqual(history[-1]["status"], "stopped")
-        with patch("rag.qa.process_query", side_effect=AssertionError("Recall uses saved messages")):
+        with patch("rag.qa.process_query", side_effect=AssertionError("Chat history is not evidence")):
             recall = self.stream(self.payload(
                 question="Tớ vừa chat cái gì?", conversation_id=stopped["conversation_id"],
             ))
         self.assertEqual(recall[-1][0], "result")
-        self.assertEqual(recall[-1][1]["response"]["answer"], "Cậu vừa gửi “xin chào?”.")
+        self.assertEqual(recall[-1][1]["response"]["answer"], NO_CONTEXT_MESSAGE)
         following = self.stream(self.payload(conversation_id=stopped["conversation_id"]))
         self.assertEqual(following[-1][0], "result")
         completed = self.client.post(f"/questions/{following[-1][1]['request_id']}/stop").json()
         self.assertEqual(completed, following[-1][1]["response"])
         self.assertEqual(self.count(), 6)
 
-    def test_recall_quotes_latest_user_message_in_its_own_conversation(self):
+    def test_chat_messages_cannot_be_used_as_evidence(self):
         previous = "Xin chào?\n" + "Nội dung có  hai khoảng trắng. " * 210 + "Hết!"
         self.answers = iter(["Validated answer [1]."] * 3)
         first = self.stream(self.payload(question="Tin nhắn cũ"))[-1][1]["response"]
         conversation_id = first["conversation_id"]
         self.stream(self.payload(question=previous, conversation_id=conversation_id))
         self.stream(self.payload(question="Tin nhắn mới hơn ở cuộc trò chuyện khác"))
-        with patch("rag.qa.process_query", side_effect=AssertionError("Recall uses saved messages")):
+        with patch("rag.qa.process_query", side_effect=AssertionError("Chat history is not evidence")):
             result = self.client.post("/questions", json=self.payload(
                 question="Tin nhắn trước câu này tớ gửi là gì?", conversation_id=conversation_id,
             ))
         self.assertEqual(result.status_code, 200, result.text)
-        self.assertEqual(result.json()["answer"], f"Cậu vừa gửi “{previous}”.")
+        self.assertEqual(result.json()["answer"], NO_CONTEXT_MESSAGE)
         self.assertEqual(result.json()["sources"], [])
 
-    def test_recall_as_first_message_reports_no_previous_message(self):
-        with patch("rag.qa.process_query", side_effect=AssertionError("Recall uses saved messages")):
+    def test_recall_as_first_message_returns_the_document_refusal(self):
+        with patch("rag.qa.process_query", side_effect=AssertionError("Chat history is not evidence")):
             for question in ("Tớ vừa chat cái gì?", "Tin nhắn trước câu này tớ gửi là gì?"):
                 with self.subTest(question=question):
                     event, frame = self.stream(self.payload(question=question))[-1]
                     self.assertEqual(event, "result", frame)
                     self.assertEqual(frame["response"]["answer"],
-                                     "Cậu chưa gửi tin nhắn nào trước đó trong cuộc trò chuyện này.")
+                                     NO_CONTEXT_MESSAGE)
 
     def test_stop_closes_socket_and_retains_only_public_text_for_rag_and_web(self):
         from config import settings

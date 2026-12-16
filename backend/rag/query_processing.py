@@ -56,7 +56,7 @@ QUERY_PROCESSING_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
             "system",
-            QUERY_PROCESSING_SYSTEM_INSTRUCTION,
+            QUERY_PROCESSING_SYSTEM_INSTRUCTION + "\nWeb search enabled for this turn: {web_enabled}.",
         ),
         (
             "human",
@@ -118,6 +118,7 @@ def _format_history(history: Sequence[HistoryMessage]) -> str:
 def process_query(
     question: str,
     history: Sequence[HistoryMessage] = (),
+    *, web_search_enabled: bool = False,
 ) -> QueryProcessingResult:
     from config import settings
 
@@ -132,7 +133,7 @@ def process_query(
     try:
         structured_model = structured_output(_get_query_model(), QueryDecision)
         prompt = QUERY_PROCESSING_PROMPT.invoke(
-            {"history": _format_history(history), "question": question}
+            {"history": _format_history(history), "question": question, "web_enabled": web_search_enabled}
         )
         config = {"callbacks": [LangChainTraceHandler("query")]} if getattr(settings, "rag_trace_enabled", False) else None
         raw_decision = structured_model.invoke(prompt, **({"config": config} if config else {}))

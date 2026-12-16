@@ -19,7 +19,7 @@ from alembic.migration import MigrationContext  # noqa: E402
 from alembic.operations import Operations  # noqa: E402
 from alembic.script import ScriptDirectory  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from answer_fixture import GroundedModelStub  # noqa: E402
+from answer_fixture import GroundedModelStub, index_test_uploads  # noqa: E402
 from sqlalchemy import create_engine, event, select  # noqa: E402
 from sqlalchemy.exc import SQLAlchemyError  # noqa: E402
 from sqlalchemy.ext.compiler import compiles  # noqa: E402
@@ -29,7 +29,9 @@ from auth import AuthenticatedUser, get_authenticated_user  # noqa: E402
 from config import settings  # noqa: E402
 from database import Base  # noqa: E402
 from main import app  # noqa: E402
-from rag.ingestion import ingest_document  # noqa: E402
+from rag.ingestion import ingest_document
+from rag.langchain_pipeline import NO_CONTEXT_MESSAGE
+from rag.major_catalog import read_major_catalog  # noqa: E402
 from rag.models import Chunk, Document, Message, SourceFileVersion  # noqa: E402
 from rag.query_contract import QueryProcessingResult  # noqa: E402
 from rag.retrieval import retrieve_candidates, retrieve_chunks  # noqa: E402
@@ -71,6 +73,7 @@ class SourceActivationTests(unittest.TestCase):
 
         Base.metadata.create_all(self.engine)
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
+        event.listen(self.sessions, "before_flush", index_test_uploads)
         self.admin = uuid4()
         previous = app.dependency_overrides.copy()
         self.addCleanup(lambda: (app.dependency_overrides.clear(), app.dependency_overrides.update(previous)))
@@ -272,6 +275,70 @@ class SourceActivationTests(unittest.TestCase):
         self.assertEqual((page["total"], page["items"]), (1, []))
         self.assertFalse(self.client.get(f"/admin/knowledge-sources/{disabled}").json()["is_active"])
         self.assertEqual(self.client.get("/admin/knowledge-sources?is_active=invalid").status_code, 422)
+
+    def test_only_current_uploads_can_supply_evidence_or_displace_a_valid_file(self):
+        url = self.seed("url", content=b"web article")
+        valid = self.seed(filename="valid.txt", content=b"valid upload")
+        orphan = self.seed(filename="orphan.txt", content=b"missing version")
+        stale = self.seed(filename="stale.txt", content=b"old file")
+        other = self.seed(filename="other.txt", content=b"wrong document")
+        with self.sessions.begin() as session:
+            session.get(Document, orphan).chunks[0].source_file_version_id = None
+            session.get(Document, stale).content_hash = "a" * 64
+            session.get(Document, other).chunks[0].source_file_version_id = session.get(Document, valid).file_versions[0].id
+            session.get(Document, other).content_hash = session.get(Document, valid).content_hash
+            session.get(Document, valid).chunks[0].embedding = [.9, .1] + [0.] * 766
+        with self.sessions() as session:
+            for retrieve in (retrieve_chunks, retrieve_candidates):
+                for limit in (1, 20):
+                    rows = retrieve(session, "Question", top_k=limit)
+                    self.assertEqual([row.document_id for row in rows], [valid])
+            self.assertTrue(session.get(Document, url).is_active)
+        self.status(valid, False)
+        self.as_user(uuid4())
+        response = self.client.post("/questions", json={"question": "Có bao nhiêu cấp độ gió?"})
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual((result["answer"], result["sources"]), (NO_CONTEXT_MESSAGE, []))
+        self.model.assert_not_called()
+
+    def test_supabase_bucket_membership_applies_to_ranking_inventory_history_and_source_followups(self):
+        from rag.conversations import load_owned_history
+
+        uploaded = self.seed(content="Ngành: Kiến trúc".encode())
+        self.seed("url", content="Ngành: Luật".encode())
+        with self.sessions.begin() as session:
+            version = session.get(Document, uploaded).file_versions[0]
+            key, legacy = version.storage_object_key, version.id.hex + ".txt"
+            session.connection().exec_driver_sql("ATTACH DATABASE ':memory:' AS storage")
+            session.connection().exec_driver_sql("CREATE TABLE storage.objects (bucket_id TEXT, name TEXT)")
+            session.connection().exec_driver_sql("INSERT INTO storage.objects VALUES ('other', ?)", (key,))
+        with patch.multiple(settings, create=True, rag_source_file_storage="supabase", rag_source_file_bucket="files"):
+            with self.sessions.begin() as session:
+                self.assertEqual(retrieve_chunks(session, "Question"), [])
+                self.assertFalse(read_major_catalog(session, None).majors)
+                session.connection().exec_driver_sql("INSERT INTO storage.objects VALUES ('files', ?)", (key,))
+                self.assertEqual(list(read_major_catalog(session, None).majors), ["kiến trúc"])
+                self.assertEqual([r.document_id for r in retrieve_chunks(session, "Question")], [uploaded])
+                session.get(Document, uploaded).file_versions[0].storage_object_key = None
+                session.flush()
+                self.assertEqual(retrieve_chunks(session, "Question"), [])
+                session.connection().exec_driver_sql("INSERT INTO storage.objects VALUES ('files', ?)", (legacy,))
+                self.assertEqual([r.document_id for r in retrieve_chunks(session, "Question")], [uploaded])
+            user = uuid4()
+            self.as_user(user)
+            response = self.client.post("/questions", json={"question": "Hỏi ngành nào?"})
+            self.assertEqual(response.status_code, 200, response.text)
+            first = response.json()
+            self.assertEqual(first["sources"][0]["document_id"], str(uploaded))
+            with self.sessions.begin() as session:
+                session.connection().exec_driver_sql("DELETE FROM storage.objects WHERE bucket_id='files'")
+                history, _ = load_owned_history(session, UUID(first["conversation_id"]), user)
+                self.assertEqual([m.role for m in history], ["user"])
+            follow = self.client.post("/questions", json={
+                "question": "Nguồn nào?", "conversation_id": first["conversation_id"],
+            }).json()
+            self.assertEqual((follow["answer"], follow["sources"]), (NO_CONTEXT_MESSAGE, []))
 
     def test_active_filter_executes_before_top_k_and_downstream_reranking(self):
         disabled = self.seed()

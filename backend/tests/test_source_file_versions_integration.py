@@ -180,6 +180,11 @@ class SourceFileVersionsIntegrationTests(unittest.TestCase):
         updated = create_two_page_pdf("Replacement page", "New last")
         with patch("rag.ingestion.make_supabase_object_key", return_value=None):
             document_id = self.upload(original, "application/pdf", "source.pdf")
+        # History now checks the Storage catalog as well as the indexed version.
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("ATTACH DATABASE ':memory:' AS storage")
+            connection.exec_driver_sql("CREATE TABLE storage.objects (bucket_id TEXT, name TEXT)")
+            connection.exec_driver_sql("INSERT INTO storage.objects VALUES ('rag-source-files', ?)", (next(iter(objects)),))
         answer = self.ask()
         old_version = answer["sources"][0]["source_file_version_id"]
         original_key = f"{UUID(old_version).hex}.pdf"
