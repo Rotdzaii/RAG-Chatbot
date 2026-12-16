@@ -19,7 +19,6 @@ from rag.conversations import (
     create_title_from_question,
     get_owned_conversation,
     load_owned_history,
-    recall_previous_user_message,
     update_owned_conversation,
 )
 from rag.external_answers import GroundedResult, WebAnswer, WebSource, legacy_web_answer
@@ -27,10 +26,10 @@ from rag.file_identity import DuplicateFile
 from rag.ingestion import ingest_document, ingestion_error_detail
 from rag.ocr import OCRFailed, OCRUnavailable
 from rag.models import Conversation, Message, QuestionDraft
-from rag.qa import QuestionAnswer, answer_question
+from rag.qa import answer_question
 from rag.provider_errors import ProviderCallError, question_error_detail
 from rag.query_processing import QueryProcessingError
-from rag.question_outcomes import Outcome, QuestionExecution, Resolution, current_execution
+from rag.question_outcomes import Outcome, QuestionExecution, current_execution
 from rag.question_tracking import (
     PriorResponseDeleted, RequestFingerprintConflict, begin_turn, complete_turn, finish_rolled_back_turn, stop_turn,
 )
@@ -195,25 +194,18 @@ def _answer_question_request(
         if progress and progress.partial is not None:
             progress.draft = LiveDraft(session, authenticated_user.id, progress.request_id,
                                        request.model_dump(mode="json"), progress.partial)
-        recalled = recall_previous_user_message(
-            session, request.question, request.conversation_id, authenticated_user.id,
+        history, previous = (load_owned_history(session, conversation.id, authenticated_user.id)
+                             if conversation is not None else ([], None))
+        result = answer_question(
+            session,
+            request.question,
+            top_k=request.top_k,
+            **({"history": history} if conversation is not None else {}),
+            **({"previous": previous} if previous is not None else {}),
+            **({"filters": request.filters} if request.filters is not None else {}),
+            **({"diverse_answers": True} if diverse_answers else {}),
+            **({"web_search_enabled": True} if web_search_enabled else {}),
         )
-        if recalled is not None:
-            notify("query")
-            result = QuestionAnswer(recalled, [], cited_source_indices=(), resolution=Resolution(Outcome.ANSWERED))
-        else:
-            history, previous = (load_owned_history(session, conversation.id, authenticated_user.id)
-                                 if conversation is not None else ([], None))
-            result = answer_question(
-                session,
-                request.question,
-                top_k=request.top_k,
-                **({"history": history} if conversation is not None else {}),
-                **({"previous": previous} if previous is not None else {}),
-                **({"filters": request.filters} if request.filters is not None else {}),
-                **({"diverse_answers": True} if diverse_answers else {}),
-                **({"web_search_enabled": True} if web_search_enabled else {}),
-            )
         notify("validation")
         sources = [
             QuestionSource(

@@ -10,9 +10,7 @@ from sqlalchemy.orm import Session
 from rag.answer_language import AnswerLanguageError, explicit_answer_language, language_error_message
 from rag.citations import cited_source_indices, strip_unverified_citation_locations
 from rag.embeddings import uses_ollama_embeddings, uses_openrouter_embeddings
-from rag.external_answers import (
-    WEB_UNAVAILABLE, GroundedResult, WebAnswer, general_answer, web_answer,
-)
+from rag.external_answers import WEB_UNAVAILABLE, GroundedResult, WebAnswer, web_answer
 from rag.langchain_pipeline import build_rag_pipeline, no_context_message
 from rag.course_tables import answer_courses, wants_course_facts
 from rag.major_answers import answer_by_major, answer_cohort_codes
@@ -32,6 +30,11 @@ from rag.question_drafts import live_draft
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions, current_execution, mark_executed
 from rag.source_metadata import RetrievalFilters
 
+_PREVIOUS_USER_MESSAGE_QUESTION = re.compile(
+    r"(?:(?:tớ|mình|tôi|em) (?:vừa|mới) (?:chat|nhắn|gửi) (?:cái gì|gì)"
+    r"|tin nhắn trước (?:câu này|đó) (?:tớ|mình|tôi|em) gửi là gì"
+    r"|(?P<en>what (?:did i (?:just |last )?(?:send|say|ask|write)|was my (?:last|previous) message)))"
+)
 _INTERNAL_REFERENCE = re.compile(
     r"\b(?:vlu|(?:đại học )?văn lang|van lang university|trường (?:mình|ta|em|tôi)|"
     r"(?:kho|tài liệu) (?:nội bộ|đã tải lên|của tôi)|(?:tài liệu|ngành) (?:này|đó|ấy|trên)|"
@@ -98,6 +101,39 @@ def _clarification(
         resolution=Resolution(Outcome.CLARIFY, ("missing_input",)),
         pending_web_question=pending_web_question,
     )
+
+
+def _document_clarification(
+    plan: QueryProcessingResult, question: str, history: Sequence[HistoryMessage],
+) -> str | None:
+    """A planner may identify missing input, but cannot publish an uncited answer."""
+    if plan.external_parts or not plan.include_internal:
+        return None
+    internal = (plan.major_queries or _INTERNAL_REFERENCE.search(question)
+                or _course_codes(question) or _PROGRAM_CONTEXT.search(question) or _COURSE_CONTEXT.search(question))
+    if not internal:
+        return None
+    text = plan.clarification or ""
+    if not text.endswith("?"):
+        return None
+    if history and (_COURSE_FOLLOWUP.search(question) or _LAB_EQUIPMENT_FOLLOWUP.search(question)):
+        prior = next((m.content for m in reversed(history) if m.role == "user"), "")
+        codes = _course_codes(prior)
+        if len(codes) > 1:
+            return f"Bạn đang hỏi về học phần nào ({', '.join(codes)})?"
+    # Use fixed questions for a missing document selector. Never echo arbitrary
+    # model prose (including public claims phrased as a question) into the chat.
+    english = plan.answer_language == "en"
+    for pattern, vi, en in (
+        (r"\b(?:khóa|khoá|cohort)\b", "Bạn muốn tra khóa nào?", "Which cohort do you mean?"),
+        (r"\b(?:năm|year)\b", "Bạn muốn xét năm nào?", "Which year do you mean?"),
+        (r"\b(?:môn|học phần|course)\b", "Bạn muốn hỏi học phần nào?", "Which course do you mean?"),
+        (r"\b(?:ngành|major|program)\b", "Bạn đang hỏi về ngành nào?", "Which major do you mean?"),
+        (r"\b(?:tài liệu|document)\b", "Bạn đang hỏi về tài liệu nào?", "Which document do you mean?"),
+    ):
+        if re.search(pattern, text, re.I):
+            return en if english else vi
+    return None
 
 
 def _resolve_major_followup(
@@ -225,7 +261,18 @@ def answer_question(
     diverse_answers: bool = False,
     web_search_enabled: bool = False,
 ) -> QuestionAnswer:
+    from config import settings
+
     notify("query")
+    # Apply both switches before planning, including requests for more details.
+    web_search_enabled = web_search_enabled and getattr(settings, "rag_web_search_enabled", False)
+    # Chat history resolves references; it is never evidence for an answer.
+    if recall := _PREVIOUS_USER_MESSAGE_QUESTION.fullmatch(" ".join(question.casefold().split()).rstrip(" ?!.")):
+        notify("validation")
+        return QuestionAnswer(
+            no_context_message("en" if recall["en"] else "vi"), [], cited_source_indices=(),
+            resolution=Resolution(Outcome.INSUFFICIENT, ("missing_evidence",)),
+        )
     # A fully specified code lookup is deterministic even during a provider outage.
     catalog = None
     started = perf_counter()
@@ -245,7 +292,9 @@ def answer_question(
             elapsed_ms=(perf_counter() - started) * 1000, answer_language=language,
         )
     else:
-        query_result = _recover_mixed_question(process_query(question, history), question)
+        plan = (process_query(question, history, web_search_enabled=True) if web_search_enabled
+                else process_query(question, history))
+        query_result = _recover_mixed_question(plan, question)
         if query_result.use_previous_sources:
             language = source_language(question, planned=True, default=query_result.answer_language)
             reuse = bool((history or previous) and language and not query_result.external_parts
@@ -274,9 +323,8 @@ def answer_question(
     if execution is not None and query_result.action == "search":
         if query_result.include_internal:
             execution.planned.add("internal")
-        for part in query_result.external_parts:
-            if part.route in ("web", "general"):
-                execution.planned.add(part.route)
+        if query_result.external_parts:
+            execution.planned.add("web")
     if diagnostics is not None:
         diagnostics.plan = {
             "top_k": top_k, "filters": filters.model_dump(exclude_none=True) if filters else {},
@@ -309,18 +357,16 @@ def answer_question(
         elif query_result.action == "clarify":
             if query_result.clarification is None:
                 raise ValueError("Clarification result is missing clarification text")
-            # The planner can ask for a location directly instead of returning a web part.
-            if (not web_search_enabled and not query_result.major_queries
-                    and not _INTERNAL_REFERENCE.search(question) and not _course_codes(question)
-                    and (_PUBLIC_WEATHER.search(question)
-                         or any(p.route == "web" for p in query_result.external_parts))):
+            clarification = (query_result.clarification if web_search_enabled
+                             else _document_clarification(query_result, question, history))
+            if clarification is None:
                 result = QuestionAnswer(
                     no_context_message(query_result.answer_language), [], history_used=query_result.history_used,
                     query_processing_elapsed_ms=query_result.elapsed_ms, cited_source_indices=(),
                     resolution=Resolution(Outcome.UNAVAILABLE, ("search_disabled",)),
                 )
             else:
-                result = _clarification(query_result, query_result.clarification)
+                result = _clarification(query_result, clarification)
         elif query_result.external_parts:
             result = _answer_routed(
                 session, question, query_result, top_k, history, filters, diagnostics, diverse_answers,
@@ -372,64 +418,43 @@ def _answer_routed(
     for part in plan.external_parts:
         check_connected()
         # Check permission before matching the excerpt or requesting a location.
-        if not web_search_enabled and (
-            part.route == "web" or (part.route == "clarify" and _PUBLIC_WEATHER.search(part.question))
-        ):
+        if not web_search_enabled or part.route != "web":
             outcomes.append(Resolution(Outcome.UNAVAILABLE, ("search_disabled",)))
             continue
         if draft := live_draft():
             draft.keep_sections(sections)
         match = re.search(re.escape(part.question), question, re.I)
         excerpt = match.group() if match else None
-        if excerpt is not None and _INTERNAL_REFERENCE.search(excerpt):
-            excerpt = None
-        if excerpt is None or part.route == "clarify":
-            answer = (part.clarification if excerpt is not None else None) or _EXTERNAL_CLARIFICATION
+        search_question = excerpt
+        if excerpt and part.use_web_context:
+            last = history[-1] if history else None
+            pending = last.pending_web_question if last and last.role == "assistant" else None
+            search_question = f"{pending}\nChi tiết người dùng vừa xác nhận: {excerpt}" if pending else None
+        if search_question is not None and (
+            _INTERNAL_REFERENCE.search(search_question) or _course_codes(search_question) or len(search_question) > 2000
+        ):
+            search_question = None
+        if part.clarification or search_question is None:
+            answer = part.clarification if search_question is not None else _EXTERNAL_CLARIFICATION
             try:
                 cited_source_indices(answer, 0)
             except ValueError:
                 answer = _EXTERNAL_CLARIFICATION
-            if len(plan.external_parts) == 1 and internal is None:
-                return _clarification(plan, answer)
+            if internal is None:
+                return _clarification(plan, answer, pending_web_question=search_question)
+            pending_web_question = search_question
             label = "Cần làm rõ"
             resolution = Resolution(Outcome.CLARIFY, ("missing_input",))
-        elif part.route == "general":
-            label = "Kiến thức chung"
-            answer, resolution = general_answer(
-                excerpt, diverse_answers=diverse_answers, answer_language=plan.answer_language,
-            )
         else:
-            label = WEB_ANSWER_LABEL
-            search_question = excerpt
-            if part.use_web_context:
-                last = history[-1] if history else None
-                pending = last.pending_web_question if last and last.role == "assistant" else None
-                search_question = f"{pending}\nChi tiết người dùng vừa xác nhận: {excerpt}" if pending else None
-            if search_question is not None and (
-                _INTERNAL_REFERENCE.search(search_question) or _course_codes(search_question) or len(search_question) > 2000
-            ):
-                search_question = None
-            if part.clarification or search_question is None:
-                answer = part.clarification if search_question is not None else _EXTERNAL_CLARIFICATION
-                try:
-                    cited_source_indices(answer, 0)
-                except ValueError:
-                    answer = _EXTERNAL_CLARIFICATION
-                if len(plan.external_parts) == 1 and internal is None:
-                    return _clarification(plan, answer, pending_web_question=search_question)
-                pending_web_question = search_question
-                label = "Cần làm rõ"
-                resolution = Resolution(Outcome.CLARIFY, ("missing_input",))
-            else:
-                public_answer, resolution = web_answer(
-                    search_question, diverse_answers=diverse_answers, answer_language=plan.answer_language,
-                )
-                if public_answer is not None:
-                    if draft:
-                        draft.update(answer="\n\n".join(sections), web_answer=public_answer.model_dump())
-                    outcomes.append(resolution)
-                    continue
-                answer = WEB_UNAVAILABLE
+            public_answer, resolution = web_answer(
+                search_question, diverse_answers=diverse_answers, answer_language=plan.answer_language,
+            )
+            if public_answer is not None:
+                if draft:
+                    draft.update(answer="\n\n".join(sections), web_answer=public_answer.model_dump())
+                outcomes.append(resolution)
+                continue
+            label, answer = WEB_ANSWER_LABEL, WEB_UNAVAILABLE
         if not _no_information(resolution):
             sections.append(f"**{label}**\n\n{answer}")
         outcomes.append(resolution)
@@ -569,7 +594,7 @@ def _answer_internal(
         answer = no_context_message(query_result.answer_language)
     answer = strip_unverified_citation_locations(answer)
     citations = cited_source_indices(answer, len(sources))
-    if not citations and query_result.scope == "answer" and not parts:
+    if not citations:
         answer = no_context_message(query_result.answer_language)
         if resolution and resolution.outcome in (Outcome.ANSWERED, Outcome.PARTIAL):
             # The generation claimed coverage but failed the evidence contract.

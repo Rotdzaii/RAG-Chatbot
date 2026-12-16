@@ -13,7 +13,7 @@ from rag.provider_errors import provider_failure
 
 
 def index_health(session: Session) -> dict:
-    records = read_program_records(session)
+    records = read_program_records(session, audit_index=True)
     profile = current_embedding_profile()
     hashes = Counter(r.digest for r in records if r.digest)
     codes = defaultdict(set)

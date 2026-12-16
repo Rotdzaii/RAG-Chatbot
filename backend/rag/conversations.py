@@ -1,6 +1,5 @@
 from contextlib import suppress
 from datetime import datetime
-import re
 from typing import Literal
 from uuid import UUID
 
@@ -8,7 +7,8 @@ from pydantic import ValidationError
 from sqlalchemy import case, delete, select, update
 from sqlalchemy.orm import Session
 
-from rag.models import Chunk, Conversation, Document, Message
+from rag.models import Chunk, Conversation, Message
+from rag.retrieval import active_document_scope
 from rag.query_contract import (
     HISTORY_MAX_CHARACTERS,
     HISTORY_MAX_MESSAGES,
@@ -24,10 +24,6 @@ ReadAction = Literal["unread", "read", "opened", "visible_reply"]
 
 AUTO_TITLE_MAX_LENGTH = 80
 GROUNDING_EXPIRED = "Kết quả tra cứu web đã hết hạn khi xem lại cuộc trò chuyện."
-_PREVIOUS_USER_MESSAGE_QUESTION = re.compile(
-    r"(?:(?:tớ|mình|tôi|em) (?:vừa|mới) (?:chat|nhắn|gửi) (?:cái gì|gì)"
-    r"|tin nhắn trước (?:câu này|đó) (?:tớ|mình|tôi|em) gửi là gì)"
-)
 
 
 def create_title_from_question(question: str) -> str:
@@ -77,24 +73,17 @@ def list_owned_messages(
     return list(session.scalars(statement))
 
 
-def recall_previous_user_message(
-    session: Session, question: str, conversation_id: UUID | None, user_id: UUID,
-) -> str | None:
-    normalized = " ".join(question.casefold().split()).rstrip(" ?!.")
-    if not _PREVIOUS_USER_MESSAGE_QUESTION.fullmatch(normalized):
-        return None
-    if conversation_id is not None:
-        # Read the original user text, which can exceed the model history budget.
-        previous = session.scalar(
-            select(Message.content)
-            .join(Conversation, Conversation.id == Message.conversation_id)
-            .where(Message.conversation_id == conversation_id, Conversation.user_id == user_id, Message.role == "user")
-            .order_by(Message.created_at.desc(), Message.id.desc())
-            .limit(1)
-        )
-        if previous is not None:
-            return f"Cậu vừa gửi “{previous}”."
-    return "Cậu chưa gửi tin nhắn nào trước đó trong cuộc trò chuyện này."
+def _document_history_text(message: Message) -> str:
+    # Old public answers remain visible in the transcript, never in new plans.
+    content = message.content
+    if content.startswith(("Cậu vừa gửi “", "Cậu chưa gửi tin nhắn nào trước đó")):
+        return ""
+    prefix, marker, _ = content.partition(f"**{WEB_ANSWER_LABEL}**\n\n")
+    if not marker and any(isinstance(item, dict) and item.get("kind") == "web"
+                          for item in getattr(message, "citations", None) or ()):
+        return ""
+    content = prefix.partition("**Kiến thức chung**\n\n")[0].rstrip()
+    return content.removesuffix(GROUNDING_EXPIRED).rstrip()
 
 
 def _cited_chunk_ids(message: Message) -> set[UUID]:
@@ -118,7 +107,8 @@ def _previous_answer(message: Message) -> PreviousAnswer | None:
             sources.append(SourcePointer.model_validate(item))
     if not sources or len({s.citation for s in sources}) != len(sources):
         return None
-    return PreviousAnswer(message.content, tuple(sources))
+    content = _document_history_text(message)
+    return PreviousAnswer(content, tuple(sources)) if content else None
 
 
 def load_owned_history(
@@ -148,16 +138,7 @@ def load_owned_history(
         # Incomplete model text stays visible in history but cannot ground a follow-up.
         if getattr(message, "stop_details", None):
             continue
-        content = message.content
-        if message.role == "assistant":
-            # Combined legacy web text remains visible to the owner but is not
-            # included in the internal evidence used for a follow-up.
-            if any(isinstance(source, dict) and source.get("kind") == "web"
-                   for source in getattr(message, "citations", None) or ()):
-                prefix, marker, _ = content.partition(f"**{WEB_ANSWER_LABEL}**\n\n")
-                content = prefix.rstrip() if marker else ""
-            elif content.endswith(GROUNDING_EXPIRED):
-                content = content.removesuffix(GROUNDING_EXPIRED).rstrip()
+        content = _document_history_text(message) if message.role == "assistant" else message.content
         if content.strip():
             chunk_ids = _cited_chunk_ids(message) if message.role == "assistant" else set()
             history_with_sources.append((HistoryMessage(
@@ -171,7 +152,7 @@ def load_owned_history(
     active_ids = set()
     if cited_ids:
         active_chunks = select(Chunk.id).join(Chunk.document).where(
-            Chunk.id.in_(cited_ids), Document.is_active.is_(True)
+            Chunk.id.in_(cited_ids), *active_document_scope(None)
         )
         active_ids = set(session.scalars(active_chunks))
     messages = [message for message, chunk_ids in history_with_sources if chunk_ids <= active_ids]

@@ -34,7 +34,7 @@ def combine_resolutions(parts: list[Resolution]) -> Resolution:
     raise ValueError("Question has no operational outcome")
 
 
-Route = Literal["internal", "general", "web"]
+Route = Literal["internal", "web"]
 
 
 @dataclass

@@ -44,6 +44,11 @@ class MultiDocumentTests(unittest.TestCase):
                               chunk_index=i, page_start=i + 1, page_end=i + 1,
                               embedding=[1.0, tilt] + [0.0] * 766) for i in range(chunks)],
             )
+            if not chunks:
+                document.content_hash = "a" * 64
+                document.file_versions.append(SourceFileVersion(
+                    content_hash=document.content_hash, byte_size=123, mime_type=document.mime_type,
+                ))
             session.add(document)
             session.commit()
             return document.id
@@ -400,7 +405,7 @@ class MultiDocumentTests(unittest.TestCase):
 
     def seed_curriculum_pages(self, header, body, *, changed=False):
         with self.db.sessions.begin() as session:
-            doc = Document(id=uuid4(), filename="tài liệu.pdf", mime_type="application/pdf")
+            doc = Document(id=uuid4(), filename="tài liệu.pdf", mime_type="application/pdf", content_hash="a"*64)
             version = SourceFileVersion(content_hash="a"*64, mime_type=doc.mime_type, byte_size=123)
             doc.file_versions.append(version)
             for i, (text, page) in enumerate(((header, 1), (body, 39))):
@@ -1318,6 +1323,7 @@ class MultiDocumentTests(unittest.TestCase):
         unknown = self.seed("Quy định về học phần")
         with self.db.sessions() as session:
             session.add(Chunk(document_id=unknown, chunk_index=1, content="Ngành: Du lịch",
+                              source_file_version_id=session.get(Document, unknown).file_versions[0].id,
                               embedding=[1.0] + [0.0] * 767))
             session.commit()
         result = self.ask("VLU có bao nhiêu ngành?")
@@ -1644,7 +1650,8 @@ class MultiDocumentTests(unittest.TestCase):
 
     def test_named_curriculum_course_recovers_scope_and_reserves_both_exact_records(self):
         name = "Thiết kế công nghiệp"
-        question = "Học phần Tin học ứng dụng 2 thuộc ngành Thiết kế công nghiệp có bao nhiêu tín chỉ và học kỳ nào?"
+        question = ("Học phần Tin học ứng dụng 2 thuộc ngành Thiết kế công nghiệp có bao nhiêu tín chỉ "
+                    "và học kỳ nào? Trích cả phần mô tả.")
         self.structured.invoke.return_value = {"action": "search", "standalone_query": question}
         with self.db.sessions() as session:
             rows = [
