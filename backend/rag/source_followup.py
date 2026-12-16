@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from rag.answer_language import explicit_answer_language
 from rag.citations import citation_clauses
+from rag.langchain_pipeline import no_context_message
 from rag.models import Chunk, Document
 from rag.query_contract import PreviousAnswer, SourcePointer
 from rag.question_drafts import cancellable_search
@@ -155,9 +156,7 @@ def answer_sources(session: Session, question: str, previous: PreviousAnswer | N
     available = {p.citation: p for p in previous.sources} if previous else {}
     requested = _numbers(_normalize(question)) or list(available)
     if not available or not any(n in available for n in requested):
-        text = ("I couldn't find that citation in the previous reply. Which document or claim do you mean?"
-                if en else "Tớ không thấy nguồn này ở câu trả lời ngay trước. Cậu muốn kiểm tra tài liệu hoặc thông tin nào?")
-        return text, [], Resolution(Outcome.CLARIFY, ("missing_input",))
+        return no_context_message(language), [], Resolution(Outcome.INSUFFICIENT, ("missing_evidence",))
     if len(requested) > top_k:
         text = ("Which source numbers should I show first?" if en
                 else "Cậu muốn xem những nguồn số mấy trước?")
@@ -184,9 +183,11 @@ def answer_sources(session: Session, question: str, previous: PreviousAnswer | N
             if chunk.page_end and chunk.page_end != chunk.page_start:
                 location += f"–{chunk.page_end}"
         sections.append(f"**{label}** · `{filename}` · {location}\n\n> “{excerpt}” [{len(sources)}]")
-    if sources and _LINES.search(question):
+    if not sources:
+        return no_context_message(language), [], Resolution(Outcome.INSUFFICIENT, ("missing_evidence",))
+    if _LINES.search(question):
         sections.append("Line numbers could not be verified." if en else "Số dòng chưa được xác minh.")
     resolution = Resolution(Outcome.ANSWERED)
     if len(sources) != len(requested):
-        resolution = Resolution(Outcome.PARTIAL if sources else Outcome.INSUFFICIENT, ("missing_evidence",))
+        resolution = Resolution(Outcome.PARTIAL, ("missing_evidence",))
     return "\n\n".join(sections), sources, resolution

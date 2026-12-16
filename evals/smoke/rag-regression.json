@@ -208,7 +208,7 @@
       "criteria": [
         {
           "id": "no-guess",
-          "answer": "(?:chưa|không).{0,45}(?:thông tin|tìm thấy|xác định|ngữ cảnh|bằng chứng|dữ liệu)"
+          "answer": "^Mình chưa tìm thấy đủ thông tin trong tài liệu để trả lời câu hỏi này[.]$"
         }
       ],
       "forbid": "học k[ỳì]\\s*(?:thứ\\s*)?(?:[0-9]+|i{1,3}\\b|iv\\b|v\\b)",
@@ -411,7 +411,7 @@
       "criteria": [
         {
           "id": "no-guess",
-          "answer": "chưa đủ thông tin"
+          "answer": "^Mình chưa tìm thấy đủ thông tin trong tài liệu để trả lời câu hỏi này[.]$"
         }
       ]
     },
@@ -955,13 +955,13 @@
       "after": "previous-select-en",
       "reuse": [],
       "outcomes": [
-        "clarification"
+        "insufficient_evidence"
       ],
       "uncited": true,
       "criteria": [
         {
-          "id": "clarify",
-          "answer": "không thấy nguồn"
+          "id": "no-guess",
+          "answer": "^Mình chưa tìm thấy đủ thông tin trong tài liệu để trả lời câu hỏi này[.]$"
         }
       ],
       "forbid": "Khóa luận|\\.pdf|\\[\\d+\\]"

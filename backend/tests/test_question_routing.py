@@ -16,10 +16,11 @@ from answer_fixture import GroundedModelStub
 from sqlalchemy import select
 
 import test_source_activation as fixture
-from rag.external_answers import GENERAL_UNAVAILABLE, WEB_DISABLED, WEB_INSUFFICIENT, WEB_UNAVAILABLE, GeneralAnswer
+from rag.external_answers import GENERAL_UNAVAILABLE, WEB_UNAVAILABLE, GeneralAnswer
 from rag.index_provenance import BASELINE_EMBEDDING_PROFILE, OLLAMA_EMBEDDING_PROFILE, OPENROUTER_EMBEDDING_PROFILE
-from rag.langchain_pipeline import GroundedAnswer, NO_CONTEXT_MESSAGE
+from rag.langchain_pipeline import GroundedAnswer, NO_CONTEXT_MESSAGE, no_context_message
 from rag.models import Chunk, Document, Message, QuestionTurn
+from rag.openrouter_streaming import _answer_fragment
 from rag.query_processing import process_query
 from rag.weather_evidence import _STATION_DIRECTORY, requires_current_observation
 
@@ -104,6 +105,9 @@ class QuestionRoutingTests(unittest.TestCase):
                 result["incomplete_details"] = {"reason": "max_output_tokens"}
             if calls[-1].get("stream"):
                 events = []
+                if answer == "NO_EVIDENCE":
+                    events.extend({"type": "response.output_text.delta", "delta": delta}
+                                  for delta in ("NO_", "EVIDENCE"))
                 index = int(action_sources)
                 if action_sources:
                     tool = {"type": "web_search_call", "action": {"sources": [{"url": "https://tool.example.test"}]}}
@@ -137,15 +141,80 @@ class QuestionRoutingTests(unittest.TestCase):
         ))
         return calls
 
+    def test_weather_without_web_uses_only_the_document_refusal_across_turns(self):
+        calls = self.web_transport()
+        first = "Thời tiết hôm nay thế nào"
+        # The planner may add punctuation, so its excerpt is not verbatim.
+        self.choose(routes=[("web", first + "?")])
+        self.plan.return_value["external_parts"][0]["clarification"] = "Bạn muốn xem thời tiết ở đâu?"
+        result = self.ask(first)
+        self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
+        self.assertEqual(result["sources"], [])
+        conversation = result["conversation_id"]
+        second = "Thời tiết ở đồng tháp thời điểm nóng nhất là bao nhiêu độ"
+        self.choose(routes=[("web", second)])
+        request_id = uuid4()
+        payload = {"question": second, "conversation_id": conversation, "request_id": str(request_id)}
+        frames = self.stream(payload)
+        response = frames[-1]["response"]
+        self.assertEqual(response["answer"], NO_CONTEXT_MESSAGE)
+        self.assertEqual(response["sources"], [])
+        self.assertNotIn("web_answer", response)
+        self.assertNotIn("web_search", [f.get("stage") for f in frames])
+        self.assertEqual(self.stream(payload)[-1]["response"], response)
+        history = self.db.client.get(f"/conversations/{conversation}/messages").json()
+        self.assertEqual([m["content"] for m in history if m["role"] == "assistant"], [NO_CONTEXT_MESSAGE] * 2)
+        with self.db.sessions() as session:
+            turn = session.get(QuestionTurn, (self.user, request_id))
+            self.assertEqual(turn.reasons, ["search_disabled"])
+            self.assertNotIn("web", turn.executed_routes)
+            self.assertIsNone(session.get(Message, turn.assistant_message_id).pending_web_question)
+        self.assertFalse(calls)
+        self.sdk.assert_not_called()
+
+    def test_missing_information_uses_current_turn_language(self):
+        self.web_transport()
+        conversation = {}
+        for question, expected in (
+            ("Thời tiết hôm nay thế nào", NO_CONTEXT_MESSAGE),
+            ("What is the weather in Hanoi today?", no_context_message("en")),
+            ("Thời tiết ở Đồng Tháp hôm nay thế nào?", NO_CONTEXT_MESSAGE),
+        ):
+            self.choose(routes=[("web", question)])
+            result = self.ask(question, **conversation)
+            self.assertEqual(result["answer"], expected)
+            conversation = {"conversation_id": result["conversation_id"]}
+        self.assertEqual(no_context_message("ja"), NO_CONTEXT_MESSAGE)
+
+    def test_empty_inventory_and_no_general_answer_have_no_extra_heading(self):
+        self.assertEqual(self.ask("VLU có bao nhiêu ngành?")["answer"], NO_CONTEXT_MESSAGE)
+        question = "Nguồn gốc của thuật ngữ này là gì?"
+        self.choose(routes=[("general", question)])
+        self.sdk.return_value = GeneralAnswer(outcome="unavailable", answer="")
+        self.assertEqual(self.ask(question)["answer"], NO_CONTEXT_MESSAGE)
+
+    def test_no_answer_from_documents_and_web_returns_one_refusal(self):
+        calls = self.web_transport(answer="NO_EVIDENCE")
+        internal = "Quy định nghỉ học VLU"
+        self.choose(internal=internal, routes=[("web", PUBLIC)])
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                result = self.ask(f"{internal} và {PUBLIC}", web_search_enabled=enabled)
+                self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
+                self.assertEqual(result["sources"], [])
+                self.assertNotIn("web_answer", result)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["input"][-1]["content"], PUBLIC)
+
     def test_web_permission_is_owned_persisted_and_independent_of_temperature(self):
         calls = self.web_transport()
         question = "Tìm nguồn công khai giải thích cảm biến nhiệt độ hoạt động thế nào?"
         self.choose(routes=[("web", question)])
         first = self.ask(question)
         conversation = first["conversation_id"]
-        self.assertIn(WEB_DISABLED, first["answer"])
+        self.assertEqual(NO_CONTEXT_MESSAGE, first["answer"])
         self.assertEqual(calls, [])
-        self.assertIn(WEB_DISABLED, self.ask(
+        self.assertEqual(NO_CONTEXT_MESSAGE, self.ask(
             question, conversation_id=conversation, web_search_enabled=True,
         )["answer"])
         self.assertEqual(calls, [])
@@ -167,10 +236,10 @@ class QuestionRoutingTests(unittest.TestCase):
         history = self.db.client.get(f"{path}/messages").json()
         self.assertEqual(history[-1]["web_answer"], result["web_answer"])
         switched = self.ask(question, diverse_answers=True)
-        self.assertIn(WEB_DISABLED, switched["answer"])
+        self.assertEqual(NO_CONTEXT_MESSAGE, switched["answer"])
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.db.client.patch(path, json={"web_search_enabled": False}).status_code, 200)
-        self.assertIn(WEB_DISABLED, self.ask(question, conversation_id=conversation)["answer"])
+        self.assertEqual(NO_CONTEXT_MESSAGE, self.ask(question, conversation_id=conversation)["answer"])
         self.assertEqual(len(calls), 1)
 
     def test_web_clarification_uses_only_saved_public_question_and_new_detail(self):
@@ -199,14 +268,14 @@ class QuestionRoutingTests(unittest.TestCase):
         question = f"{internal} và {PUBLIC}"
         disabled = self.ask(question)
         self.assertIn("Xin phép trước buổi học [1]", disabled["answer"])
-        self.assertIn(WEB_DISABLED, disabled["answer"])
+        self.assertNotIn("Thông tin cập nhật từ web", disabled["answer"])
         self.assertNotIn(WEB_UNAVAILABLE, disabled["answer"])
         self.assertFalse(calls)
 
         result = self.ask(question, web_search_enabled=True)
         self.assertIn("Xin phép trước buổi học [1]", result["answer"])
         self.assertIn(WEB_UNAVAILABLE, result["answer"])
-        self.assertNotIn(WEB_DISABLED, result["answer"])
+        self.assertNotIn("Mở rộng tìm kiếm", result["answer"])
         self.assertEqual(disabled["sources"], result["sources"])
         self.assertNotIn("private detail", result["answer"])
         self.assertEqual(calls[0]["input"][-1]["content"], PUBLIC)
@@ -232,7 +301,7 @@ class QuestionRoutingTests(unittest.TestCase):
                 self.stream({"question": weather, "web_search_enabled": True, "request_id": str(uuid4())})[-1]["response"],
             ]
         for response in current_responses:
-            self.assertIn(WEB_INSUFFICIENT, response["answer"])
+            self.assertEqual(NO_CONTEXT_MESSAGE, response["answer"])
             self.assertNotIn("web_answer", response)
             self.assertNotIn("25°C", response["answer"])
         self.assertEqual(len(calls), 2)
@@ -269,7 +338,7 @@ class QuestionRoutingTests(unittest.TestCase):
         self.choose(routes=[("web", only_invalid)])
         with patch("rag.weather_evidence._read_bulletin") as read:
             self.web_transport(answer="Hà Nội 20°C.", cite=False)
-            self.assertIn(WEB_INSUFFICIENT, self.ask(only_invalid, web_search_enabled=True)["answer"])
+            self.assertEqual(NO_CONTEXT_MESSAGE, self.ask(only_invalid, web_search_enabled=True)["answer"])
             read.assert_not_called()
 
         self.choose(routes=[("web", weather)])
@@ -290,10 +359,10 @@ class QuestionRoutingTests(unittest.TestCase):
                 self.assertEqual([call.args[0] for call in read.call_args_list], [_STATION_DIRECTORY, station] * 2)
             stale = bulletin.replace(now.strftime("%Hh%M %d/%m/%Y").encode(), b"04h 10/12/2020")
             with patch("rag.weather_evidence._read_bulletin", return_value=stale):
-                self.assertIn(WEB_INSUFFICIENT, self.ask(weather, web_search_enabled=True)["answer"])
+                self.assertEqual(NO_CONTEXT_MESSAGE, self.ask(weather, web_search_enabled=True)["answer"])
             wrong_station = bulletin.replace("Hoàn Kiếm (Tp Hà Nội)".encode(), "Hải Châu (Tp Đà Nẵng)".encode())
             with patch("rag.weather_evidence._read_bulletin", return_value=wrong_station):
-                self.assertIn(WEB_INSUFFICIENT, self.ask(weather, web_search_enabled=True)["answer"])
+                self.assertEqual(NO_CONTEXT_MESSAGE, self.ask(weather, web_search_enabled=True)["answer"])
             self.assertEqual(len(calls), 4)
 
         forecast = "Theo Trung tâm Dự báo Khí tượng Thủy văn Quốc gia, dự báo thời tiết Hà Nội ngày mai thế nào?"
@@ -314,7 +383,7 @@ class QuestionRoutingTests(unittest.TestCase):
 
         off = self.ask(question)
         self.assertIn("Học kỳ 4 [1]", off["answer"])
-        self.assertIn(WEB_DISABLED, off["answer"])
+        self.assertNotIn("Thông tin cập nhật từ web", off["answer"])
         self.assertEqual(len(off["sources"]), 1)
         self.assertFalse(calls)
         # Exercise the web provider error without an independent live station lookup.
@@ -348,7 +417,7 @@ class QuestionRoutingTests(unittest.TestCase):
         self.web_transport(cite=False)
         self.choose(routes=[("web", PUBLIC)])
         result = self.ask(PUBLIC, web_search_enabled=True)
-        self.assertIn(WEB_INSUFFICIENT, result["answer"])
+        self.assertEqual(NO_CONTEXT_MESSAGE, result["answer"])
         self.assertNotIn("web_answer", result)
 
     def test_stream_keeps_answer_citations_missing_from_completed_payload(self):
@@ -368,12 +437,19 @@ class QuestionRoutingTests(unittest.TestCase):
         self.web_transport(cite=False, action_sources=True)
         self.choose(routes=[("web", PUBLIC)])
         frames = self.stream({"request_id": str(uuid4()), "question": PUBLIC, "web_search_enabled": True})
-        self.assertIn(WEB_INSUFFICIENT, frames[-1]["response"]["answer"])
+        self.assertEqual(NO_CONTEXT_MESSAGE, frames[-1]["response"]["answer"])
         self.assertNotIn("web_answer", frames[-1]["response"])
         self.assertTrue(any(
             frame.get("retrieved_web_sources", [{}])[0].get("url") == "https://tool.example.test"
             for frame in frames if frame.get("retrieved_web_sources")
         ))
+
+    def test_stream_does_not_expose_model_refusals(self):
+        for outcome in ("insufficient_evidence", "unavailable"):
+            raw = json.dumps({"outcome": outcome, "answer": "An alternative refusal."})
+            self.assertEqual(_answer_fragment(raw[:-2]), "")
+            self.assertEqual(_answer_fragment(raw), "")
+        self.assertEqual(_answer_fragment('{"outcome":"answered","answer":"OK"}'), "OK")
 
     def test_web_insufficiency_records_specific_reasons(self):
         cases = [
@@ -388,7 +464,8 @@ class QuestionRoutingTests(unittest.TestCase):
                 self.choose(routes=[("web", PUBLIC)])
                 request_id = uuid4()
                 frames = self.stream({"request_id": str(request_id), "question": PUBLIC, "web_search_enabled": True})
-                self.assertIn(WEB_INSUFFICIENT, frames[-1]["response"]["answer"])
+                self.assertEqual(NO_CONTEXT_MESSAGE, frames[-1]["response"]["answer"])
+                self.assertFalse(any("NO_" in frame.get("answer", "") for frame in frames))
                 with self.db.sessions() as session:
                     self.assertEqual(session.scalar(select(QuestionTurn).where(
                         QuestionTurn.request_id == request_id)).reasons, [reason])
@@ -398,7 +475,7 @@ class QuestionRoutingTests(unittest.TestCase):
         self.choose(routes=[("web", PUBLIC)])
         with patch("config.settings.rag_web_search_enabled", False):
             result = self.ask(PUBLIC, web_search_enabled=True)
-        self.assertIn(WEB_UNAVAILABLE, result["answer"])
+        self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
         self.assertEqual(calls, [])
 
     def test_internal_missing_stays_internal_even_with_freshness_request(self):
@@ -501,14 +578,21 @@ class QuestionRoutingTests(unittest.TestCase):
         self.sdk.reset_mock()
         ambiguous = self.ask(f"{internal} và {weather}")
         self.assertIn("Hãy xin phép trước [1]", ambiguous["answer"])
-        self.assertIn("Bạn muốn xem thời tiết ở đâu?", ambiguous["answer"])
+        self.assertNotIn("Bạn muốn xem thời tiết ở đâu?", ambiguous["answer"])
+        enabled = self.ask(f"{internal} và {weather}", web_search_enabled=True)
+        self.assertIn("Bạn muốn xem thời tiết ở đâu?", enabled["answer"])
         self.sdk.assert_not_called()
 
     def test_clarification_and_excerpts_that_fail_the_public_scope_check(self):
         self.plan.return_value = {"action": "clarify", "clarification": "Bạn muốn xem thời tiết ở đâu?"}
-        self.assertEqual(self.ask("Thời tiết hôm nay?")["answer"], "Bạn muốn xem thời tiết ở đâu?")
+        self.assertEqual(self.ask("Thời tiết hôm nay?")["answer"], NO_CONTEXT_MESSAGE)
+        self.assertEqual(self.ask("Thời tiết hôm nay?", web_search_enabled=True)["answer"],
+                         "Bạn muốn xem thời tiết ở đâu?")
         self.choose(routes=[("web", "thời tiết ở địa điểm model lấy từ lịch sử")])
-        self.assertIn("nêu riêng", self.ask("Thời tiết hôm nay?")["answer"])
+        self.assertEqual(self.ask("Thời tiết hôm nay?")["answer"], NO_CONTEXT_MESSAGE)
+        self.assertIn("nêu riêng", self.ask("Thời tiết hôm nay?", web_search_enabled=True)["answer"])
+        self.plan.return_value = {"action": "clarify", "clarification": "Bạn muốn hỏi học phần nào?"}
+        self.assertEqual(self.ask("Môn dự báo thời tiết của VLU?")["answer"], "Bạn muốn hỏi học phần nào?")
         internal = "Lịch nghỉ VLU tuần này"
         self.choose(routes=[("web", internal)])
         self.assertEqual(self.ask(internal)["answer"], NO_CONTEXT_MESSAGE)
@@ -541,7 +625,7 @@ class QuestionRoutingTests(unittest.TestCase):
                          ["query", "retrieval", "generation", "validation"])
         response = frames[-1]["response"]
         self.assertIn("Cần xin phép trước buổi học [1]", response["answer"])
-        self.assertIn(WEB_DISABLED, response["answer"])
+        self.assertNotIn("Thông tin cập nhật từ web", response["answer"])
         self.assertNotIn("grounding", response)
         self.assertEqual(len(response["sources"]), 1)
         self.model_factory.assert_not_called()

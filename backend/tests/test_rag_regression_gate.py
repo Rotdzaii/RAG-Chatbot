@@ -96,12 +96,16 @@ class RegressionGateTests(unittest.TestCase):
             self.assertIn("changed_previous_evidence", result["failure_reasons"])
 
     def test_genuinely_missing_course_cannot_pass_if_model_guesses(self):
-        case = self.cases["genuinely-missing-course"]
         result = SimpleNamespace(
-            answer="Chưa có thông tin xác nhận học phần mã 71DGAP99999 trong tài liệu.",
+            answer="Mình chưa tìm thấy đủ thông tin trong tài liệu để trả lời câu hỏi này.",
             resolution=SimpleNamespace(outcome=SimpleNamespace(value="insufficient_evidence")),
             cited_source_indices=(), sources=[],
         )
-        self.assertEqual(grade(case, result, "vi", {}, lambda _: "vi")["failure_reasons"], [])
+        for case_id in ("genuinely-missing-course", "unverified-cohort", "previous-missing"):
+            target = self.cases[case_id]
+            self.assertEqual(grade(target, result, "vi", {}, lambda _: "vi")["failure_reasons"], [])
+            extra = SimpleNamespace(**{**vars(result), "answer": result.answer + " Hãy bật tìm kiếm web."})
+            self.assertIn("answer:no-guess", grade(target, extra, "vi", {}, lambda _: "vi")["failure_reasons"])
         result.answer += " Có thể học vào học kỳ 4."
-        self.assertIn("forbidden_claim", grade(case, result, "vi", {}, lambda _: "vi")["failure_reasons"])
+        graded = grade(self.cases["genuinely-missing-course"], result, "vi", {}, lambda _: "vi")
+        self.assertIn("forbidden_claim", graded["failure_reasons"])

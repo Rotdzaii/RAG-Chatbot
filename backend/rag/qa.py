@@ -11,7 +11,7 @@ from rag.answer_language import AnswerLanguageError, explicit_answer_language, l
 from rag.citations import cited_source_indices, strip_unverified_citation_locations
 from rag.embeddings import uses_ollama_embeddings, uses_openrouter_embeddings
 from rag.external_answers import (
-    WEB_DISABLED, WEB_INSUFFICIENT, WEB_UNAVAILABLE, GroundedResult, WebAnswer, general_answer, web_answer,
+    WEB_UNAVAILABLE, GroundedResult, WebAnswer, general_answer, web_answer,
 )
 from rag.langchain_pipeline import build_rag_pipeline, no_context_message
 from rag.course_tables import answer_courses, wants_course_facts
@@ -76,6 +76,16 @@ class QuestionAnswer:
     resolution: Resolution | None = None
     web_answer: WebAnswer | None = None
     pending_web_question: str | None = None
+
+
+def _no_information(resolution: Resolution | None) -> bool:
+    """Keep partial answers and real service errors distinct from a lack of evidence."""
+    if resolution is None:
+        return False
+    return (
+        resolution.outcome in (Outcome.INSUFFICIENT, Outcome.UNAVAILABLE)
+        or (resolution.outcome == Outcome.ERROR and "unverified_answer" in resolution.reasons)
+    )
 
 
 def _clarification(
@@ -299,7 +309,18 @@ def answer_question(
         elif query_result.action == "clarify":
             if query_result.clarification is None:
                 raise ValueError("Clarification result is missing clarification text")
-            result = _clarification(query_result, query_result.clarification)
+            # The planner can ask for a location directly instead of returning a web part.
+            if (not web_search_enabled and not query_result.major_queries
+                    and not _INTERNAL_REFERENCE.search(question) and not _course_codes(question)
+                    and (_PUBLIC_WEATHER.search(question)
+                         or any(p.route == "web" for p in query_result.external_parts))):
+                result = QuestionAnswer(
+                    no_context_message(query_result.answer_language), [], history_used=query_result.history_used,
+                    query_processing_elapsed_ms=query_result.elapsed_ms, cited_source_indices=(),
+                    resolution=Resolution(Outcome.UNAVAILABLE, ("search_disabled",)),
+                )
+            else:
+                result = _clarification(query_result, query_result.clarification)
         elif query_result.external_parts:
             result = _answer_routed(
                 session, question, query_result, top_k, history, filters, diagnostics, diverse_answers,
@@ -340,7 +361,8 @@ def _answer_routed(
     outcomes = []
     if plan.include_internal:
         internal = _answer_internal(session, question, plan, top_k, history, filters, diagnostics, diverse_answers)
-        sections.append(f"**Tài liệu nội bộ VLU**\n\n{internal.answer}")
+        if not _no_information(internal.resolution):
+            sections.append(f"**Tài liệu nội bộ VLU**\n\n{internal.answer}")
         if internal.resolution is not None:
             outcomes.append(internal.resolution)
     base = internal or QuestionAnswer("", [], history_used=plan.history_used,
@@ -349,6 +371,12 @@ def _answer_routed(
     pending_web_question = None
     for part in plan.external_parts:
         check_connected()
+        # Check permission before matching the excerpt or requesting a location.
+        if not web_search_enabled and (
+            part.route == "web" or (part.route == "clarify" and _PUBLIC_WEATHER.search(part.question))
+        ):
+            outcomes.append(Resolution(Outcome.UNAVAILABLE, ("search_disabled",)))
+            continue
         if draft := live_draft():
             draft.keep_sections(sections)
         match = re.search(re.escape(part.question), question, re.I)
@@ -381,10 +409,7 @@ def _answer_routed(
                 _INTERNAL_REFERENCE.search(search_question) or _course_codes(search_question) or len(search_question) > 2000
             ):
                 search_question = None
-            if not web_search_enabled:
-                answer = WEB_DISABLED
-                resolution = Resolution(Outcome.UNAVAILABLE, ("search_disabled",))
-            elif part.clarification or search_question is None:
+            if part.clarification or search_question is None:
                 answer = part.clarification if search_question is not None else _EXTERNAL_CLARIFICATION
                 try:
                     cited_source_indices(answer, 0)
@@ -404,9 +429,12 @@ def _answer_routed(
                         draft.update(answer="\n\n".join(sections), web_answer=public_answer.model_dump())
                     outcomes.append(resolution)
                     continue
-                answer = WEB_INSUFFICIENT if resolution.outcome == Outcome.INSUFFICIENT else WEB_UNAVAILABLE
-        sections.append(f"**{label}**\n\n{answer}")
+                answer = WEB_UNAVAILABLE
+        if not _no_information(resolution):
+            sections.append(f"**{label}**\n\n{answer}")
         outcomes.append(resolution)
+    if not sections and public_answer is None:
+        sections.append(no_context_message(plan.answer_language))
     merged = combine_resolutions(outcomes) if internal is None or internal.resolution is not None else None
     return replace(
         base, answer="\n\n".join(sections), resolution=merged,
@@ -537,6 +565,8 @@ def _answer_internal(
         answer = result["answer"]
         sources = _as_sources(result["documents"])
         resolution = result.get("resolution")
+    if _no_information(resolution):
+        answer = no_context_message(query_result.answer_language)
     answer = strip_unverified_citation_locations(answer)
     citations = cited_source_indices(answer, len(sources))
     if not citations and query_result.scope == "answer" and not parts:
