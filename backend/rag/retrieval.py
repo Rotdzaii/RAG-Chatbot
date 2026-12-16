@@ -23,7 +23,7 @@ _COURSE_NAME = re.compile(
     r"\s+(?=thuộc ngành\b|của ngành\b|có (?:mấy|bao nhiêu)\b|được (?:dạy|giảng dạy|xếp)\b)",
     re.I,
 )
-_COURSE_ID = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{2,}(?![\w-])", re.I)
+HYPHENATED_COURSE_ID = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{2,}(?![\w-])", re.I)
 _ROOM_ID = re.compile(r"\b(?:phòng(?:\s+(?:học|lab|thực hành))?|room)\s+([A-Z]{1,4}\d{2,5}[A-Z]?)(?![\w-])", re.I)
 _ROOM_COURSE_QUESTION = re.compile(r"\b(?:(?:học phần|môn(?: học)?)\s+(?:nào|gì)|(?:which|what) course)\b", re.I)
 _SEMESTER_QUESTION = re.compile(r"\b(?:học k[ỳì]|k[ỳì]\s+(?:mấy|nào)|semester)\b", re.I)
@@ -130,7 +130,7 @@ def _room_identifier_pattern(query: str) -> str | None:
 
 
 def _semester_identifier_patterns(query: str, top_k: int, *, include_single_course: bool) -> tuple[str, ...]:
-    codes = tuple(dict.fromkeys(match.upper() for match in _COURSE_ID.findall(query)))
+    codes = tuple(dict.fromkeys(match.upper() for match in HYPHENATED_COURSE_ID.findall(query)))
     minimum_courses = 1 if include_single_course else 2
     if not minimum_courses <= len(codes) <= top_k or not _SEMESTER_QUESTION.search(query):
         return ()
@@ -139,7 +139,7 @@ def _semester_identifier_patterns(query: str, top_k: int, *, include_single_cour
 
 
 def _prerequisite_identifier_pattern(query: str) -> str | None:
-    codes = {match.upper() for match in _COURSE_ID.findall(query)}
+    codes = {match.upper() for match in HYPHENATED_COURSE_ID.findall(query)}
     if len(codes) != 1 or not _PREREQUISITE_QUESTION.search(query):
         return None
     code = _exact_identifier_pattern(codes.pop())

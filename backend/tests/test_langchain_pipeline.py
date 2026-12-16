@@ -89,6 +89,29 @@ class LangChainPipelineTests(unittest.TestCase):
         self.assertIn("Second context.", rendered_prompt)
         self.assertIn("Question:\nWhat are the requirements?", rendered_prompt)
 
+    def test_wrapped_course_fact_must_pass_both_numeric_and_semantic_checks(self) -> None:
+        source = "Học phần NET-214 thuộc ngành Kỹ thuật phần\nmềm và được xếp vào học kỳ 4."
+        chunk = retrieved_chunk("course.pdf", 0, source)
+        correct = "Học phần NET-214 được xếp vào học kỳ 4 [1]."
+        for draft, verdict, expected, reviews in (
+            (correct, True, correct, 1),
+            (correct.replace("kỳ 4", "kỳ 7"), True, NO_CONTEXT_MESSAGE, 0),
+            (correct.replace(" [1]", " và được miễn học phí [1]"), False, NO_CONTEXT_MESSAGE, 1),
+        ):
+            with (
+                self.subTest(draft=draft),
+                patch("rag.langchain_retriever.retrieve_chunks", return_value=[chunk]),
+                patch("rag.langchain_pipeline._get_chat_model", return_value=GroundedModelStub(lambda _: draft)),
+                patch("rag.langchain_pipeline.review_claims", return_value=[verdict]) as review,
+            ):
+                result = build_rag_pipeline(Mock(spec=Session)).invoke({"question": "NET-214 học kỳ nào?"})
+                self.assertEqual(result["answer"], expected)
+                self.assertEqual(review.call_count, reviews)
+                if reviews:
+                    self.assertEqual(review.call_args.args[1], {1: source})
+                if expected == NO_CONTEXT_MESSAGE:
+                    self.assertIn("unverified_answer", result["resolution"].reasons)
+
     def test_no_context_does_not_construct_or_invoke_model(self) -> None:
         session = Mock(spec=Session)
 
