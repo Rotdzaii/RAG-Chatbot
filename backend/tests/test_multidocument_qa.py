@@ -433,6 +433,11 @@ class MultiDocumentTests(unittest.TestCase):
         self.seed("Ngành: Luật\nKhóa: K32\nHọc phần\nTC\nKế toán\n8", active=False)
         q = ("Học phần Nghiên cứu và phát triển và Kế toán của ngành Tài chính K31 "
              "và ngành Luật khóa 32 có bao nhiêu tín chỉ và được xếp vào học kỳ nào?")
+        def check_question(prompt):
+            self.assertIn(q, prompt.to_messages()[-1].content)
+            return render_fields(prompt)
+
+        self.db.model.return_value = GroundedModelStub(check_question)
         for majors in (["Luật K32"], ["Luật khóa 32", "Tài chính K31"], []):
             self.plan(majors)
             with patch("rag.retrieval.embed_query", return_value=[1.0] + [0.0]*767) as embed:
@@ -830,6 +835,25 @@ class MultiDocumentTests(unittest.TestCase):
             self.assertNotIn("7210402", answer["answer"])
         self.assertEqual(self.ask("Mã ngành Thiết kế công nghiệp K27 là gì?", top_k=1)["sources"], [])
         self.resolver.assert_not_called()
+
+    def test_program_code_and_distant_cohort_are_both_retrieved_with_weak_vector_matches(self):
+        # The declaration and cohort are separated by more than the entire
+        # retrieval budget. Neither is a semantic neighbor of the distractors.
+        with self.db.sessions.begin() as session:
+            contents = (["Ngành đào tạo: Kiến trúc   Mã số: 7580101"]
+                        + ["Kiến trúc công trình."] * 17
+                        + ["Chương trình đào tạo ngành Kiến trúc - K36"])
+            session.add(Document(
+                filename="architecture.pdf", mime_type="application/pdf", is_active=True,
+                chunks=[Chunk(chunk_index=i, page_start=i+1, page_end=i+1, content=content,
+                              embedding=([0., 1.] if i in (0, 18) else [1., 0.]) + [0.] * 766)
+                        for i, content in enumerate(contents)],
+            ))
+        result = self.ask("Mã ngành Kiến trúc K36 là gì?")
+        self.assertIn("7580101 [1][2]", result["answer"])
+        self.assertEqual([s["page_start"] for s in result["sources"]], [1, 19])
+        self.assertFalse(self.ask("Mã ngành Kiến trúc K37 là gì?")["sources"])
+        self.assertFalse(self.ask("Mã ngành Kiến trúc K36 là gì?", top_k=1)["sources"])
 
     def test_cross_page_lookup_rejects_other_documents_versions_and_unsupported_fields(self):
         self.seed_curriculum_pages("Tên ngành: Thiết kế công nghiệp\nMã ngành: 7210402", "Khóa: K27", changed=True)
@@ -1614,6 +1638,37 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertIn("Mã ngành là 7480999", result["answer"])
         self.assertIn("3,5 năm", result["answer"])
         self.assertEqual([source["page_start"] for source in result["sources"]], [1])
+
+    def test_facet_hints_use_retrieved_course_names_only_when_requested(self):
+        from rag.major_answers import _facet_guidance
+
+        blocks = {5: "2. Chuẩn đầu ra\nELO 1: Đọc bản vẽ", 6: "34 71ART22514 Kiến trúc cảnh quan 3TC"}
+        question = "Chuẩn đầu ra K36 của ngành Kiến trúc là gì?"
+        self.assertNotIn("Kiến trúc cảnh quan", _facet_guidance(question, blocks))
+        hints = _facet_guidance(question + " Nêu nội dung các học phần liên quan.", blocks)
+        self.assertIn("Chuẩn đầu ra — [5]", hints)
+        self.assertIn("Kiến trúc cảnh quan [6]", hints)
+
+    def test_revised_synthesis_must_pass_both_evidence_checks(self):
+        self.seed("Ngành: Kiến trúc\n2. Chuẩn đầu ra\nELO 1: Phác thảo\n3. Nghề nghiệp")
+        question = "Phân tích chuẩn đầu ra ngành Kiến trúc."
+        self.plan(["Kiến trúc"], topic="Chuẩn đầu ra")
+        supported = "Sinh viên có khả năng phác thảo [1]."
+        for second, verdict, expected in (
+            (supported, True, True), (supported, False, False), ("Có 9 chuẩn đầu ra [1].", True, False),
+        ):
+            with self.subTest(second=second, verdict=verdict):
+                drafts = iter(["Sinh viên có thể làm việc ở nước ngoài [1].", second])
+                self.db.model.return_value = GroundedModelStub(lambda _: next(drafts))
+                with patch("rag.major_answers.review_claims", side_effect=[[False], [verdict]]) as reviewer:
+                    result = self.ask(question)
+                self.assertEqual(reviewer.call_count, 2 if second == supported else 1)
+                if expected:
+                    self.assertIn(supported, result["answer"])
+                    self.assertNotIn("nước ngoài", result["answer"])
+                else:
+                    self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
+                    self.assertEqual(result["sources"], [])
 
     def test_requested_objective_keeps_its_own_excerpt_if_generation_only_cites_outcomes(self):
         name = "Thiết kế công nghiệp"

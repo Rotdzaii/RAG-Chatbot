@@ -620,11 +620,14 @@ def _answer_internal(
         sources = as_sources(result["documents"])
         resolution = result.get("resolution")
     if structured and sources and not _no_information(resolution):
+        # An LLM rewrite may cover just one of several explicitly requested
+        # subjects. Keep the full turn for the structured facts it selected.
+        fact_question = standalone if query_result.history_used or query_result.external_parts else question
         if curriculum is None:
-            sources = retrieve_facts(session, query_result.search_query or standalone, sources, filters,
+            sources = retrieve_facts(session, fact_question, sources, filters,
                                      top_k, diagnostics, field_pattern=PROGRAM_CODE_FIELD if codes else None)
         answer, resolution = generate_verified(
-            standalone, answer, sources, resolution, query_result.answer_language, diverse_answers, config,
+            fact_question, answer, sources, resolution, query_result.answer_language, diverse_answers, config,
         )
     if _no_information(resolution):
         answer = no_context_message(query_result.answer_language)
