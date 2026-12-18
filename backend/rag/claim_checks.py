@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from rag.citations import citation_clauses, monetary_claims_supported
+from rag.curriculum_sections import outcome_claims_supported
 from rag.course_requests import COURSE_ID, course_key
 from rag.course_tables import read_course_rows
 from rag.retrieval import HYPHENATED_COURSE_ID
@@ -71,8 +72,10 @@ def _wrapped_course_facts(source, subject, labels):
                 yield from _facts(match[0])
 
 
-def _supported_numbers(clause, excerpts):
+def _supported_numbers(clause, excerpts, chunks=None):
     """A term is not a credit count, and a different course's value is not evidence."""
+    if not outcome_claims_supported(clause, excerpts, chunks):
+        return False
     identifiers = _course_ids(clause)
     if not identifiers.issubset(set().union(*(_course_ids(source) for source in excerpts))):
         return False
@@ -113,13 +116,18 @@ def _supported_numbers(clause, excerpts):
     return requested <= evidence
 
 
-def claims_supported(answer: str, sources: dict[int, str]) -> bool:
+def claims_supported(answer: str, sources: dict[int, str], *, chunks=None) -> bool:
     """Run deterministic checks even for providers without a semantic reviewer."""
     if not monetary_claims_supported(answer, sources):
         return False
     for clause, refs in citation_clauses(_plain(answer)):
         excerpts = [_plain(sources[ref]) for ref in refs if ref in sources]
-        if len(excerpts) != len(refs) or not _supported_numbers(clause, excerpts):
+        pointers = None
+        if chunks is not None:
+            if any(i not in chunks or chunks[i].content != sources.get(i) for i in refs):
+                return False
+            pointers = [chunks[i] for i in dict.fromkeys(refs)]
+        if len(excerpts) != len(refs) or not _supported_numbers(clause, excerpts, pointers):
             return False
         for match in _QUOTE.finditer(clause):
             quote = " ".join(match[match.lastindex].strip(" …").split())

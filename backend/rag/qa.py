@@ -2,9 +2,7 @@ from dataclasses import dataclass, replace
 import re
 from time import perf_counter
 from typing import Literal, Sequence
-from uuid import UUID
 
-from langchain_core.documents import Document
 from sqlalchemy.orm import Session
 
 from rag.answer_language import AnswerLanguageError, explicit_answer_language, language_error_message
@@ -13,7 +11,11 @@ from rag.embeddings import uses_ollama_embeddings, uses_openrouter_embeddings
 from rag.external_answers import WEB_UNAVAILABLE, GroundedResult, WebAnswer, web_answer
 from rag.langchain_pipeline import build_rag_pipeline, no_context_message
 from rag.course_tables import answer_courses, wants_course_facts
+from rag.curriculum_lookup import curriculum_evidence, curriculum_request, needs_curriculum_catalog
+from rag.verified_generation import generate_verified, retrieve_facts
+from rag.langchain_retriever import as_sources
 from rag.major_answers import answer_by_major, answer_cohort_codes
+from rag.program_fields import PROGRAM_CODE_FIELD
 from rag.program_scope import bind_programs, followup_context, normalize_parts
 from rag.program_synthesis import answer_joint, wants_joint
 from rag.major_catalog import MajorCatalog, major_key, read_major_catalog
@@ -273,9 +275,8 @@ def answer_question(
             no_context_message("en" if recall["en"] else "vi"), [], cited_source_indices=(),
             resolution=Resolution(Outcome.INSUFFICIENT, ("missing_evidence",)),
         )
-    # A fully specified code lookup is deterministic even during a provider outage.
-    catalog = None
     started = perf_counter()
+    catalog = None
     if _PROGRAM_FACT_REQUEST.search(question) and re.search(r"\b(?:k?\d{2,3}|20\d{2})\b", question, re.I):
         catalog = read_major_catalog(session, filters)
     if language := source_language(question):
@@ -302,6 +303,19 @@ def answer_question(
                          and query_result.scope == "answer" and query_result.action == "search")
             query_result = replace(query_result, use_previous_sources=reuse,
                                    answer_language=language if reuse else query_result.answer_language)
+    # Parse scope only after normal question processing. A label found in
+    # a model rewrite is never authorization to read a different program.
+    request = None
+    if (not query_result.external_parts and not query_result.use_previous_sources
+            and query_result.answer_language in (None, "vi")
+            and needs_curriculum_catalog(question, history)):
+        catalog = catalog or read_major_catalog(session, filters)
+        request = curriculum_request(question, history, catalog)
+        if request:
+            query_result = replace(query_result, action="search", include_internal=True, scope="answer",
+                                   clarification=None, standalone_query=question if not request.followup else
+                                   f"{history[-2].content} — {request.name} {request.cohort}",
+                                   answer_language="vi", history_used=request.followup, major_queries=())
     targeted_local_question = _PROGRAM_FACT_REQUEST.search(question) or (
         _PROGRAM_CONTEXT.search(question) and (
             curriculum_course(question) or wants_course_facts(question) or wants_joint(question) or (
@@ -375,7 +389,7 @@ def answer_question(
         else:
             result = _answer_internal(
                 session, question, query_result, top_k, history, filters, diagnostics, diverse_answers,
-                catalog=catalog,
+                catalog=catalog, curriculum=request,
             )
     except AnswerLanguageError:
         result = QuestionAnswer(
@@ -471,7 +485,7 @@ def _answer_internal(
     session: Session, question: str, query_result: QueryProcessingResult, top_k: int,
     history: Sequence[HistoryMessage], filters: RetrievalFilters | None,
     diagnostics: QuestionDiagnostics | None,
-    diverse_answers: bool, *, catalog: MajorCatalog | None = None,
+    diverse_answers: bool, *, catalog: MajorCatalog | None = None, curriculum=None,
 ) -> QuestionAnswer:
     from config import settings
 
@@ -513,7 +527,19 @@ def _answer_internal(
             parts = normalize_parts(catalog, parts, question)
         if diagnostics is not None:
             diagnostics.plan["major_queries"] = [part.model_dump() for part in parts]
-    if query_result.scope == "inventory" or parts:
+    structured = False
+    if curriculum:
+        notify("retrieval")
+        mark_executed("internal")
+        if diagnostics is not None:
+            diagnostics.plan["curriculum_topic"] = curriculum.topic
+        answer, sources, resolution = curriculum_evidence(
+            session, curriculum, catalog, filters, top_k, query_result.search_query or standalone, diagnostics,
+        )
+        if resolution.outcome == Outcome.CLARIFY:
+            return _clarification(query_result, answer)
+        structured = True
+    elif query_result.scope == "inventory" or parts:
         if len(parts) > top_k:
             return _clarification(query_result, f"Bạn muốn ưu tiên tối đa {top_k} ngành nào trong lượt này?")
         if len(set(codes) if codes else {major_key(part.major) for part in parts}) != len(parts):
@@ -523,6 +549,7 @@ def _answer_internal(
         inventory = diagnostics.inventory if diagnostics is not None and query_result.scope == "inventory" else None
         catalog = catalog or read_major_catalog(session, filters, inventory=inventory)
         if query_result.scope == "inventory":
+            structured = True
             answer, sources = catalog.inventory_answer()
             if catalog.incomplete:
                 resolution = Resolution(Outcome.PARTIAL if catalog.majors else Outcome.INSUFFICIENT,
@@ -532,6 +559,7 @@ def _answer_internal(
             else:
                 resolution = Resolution(Outcome.ANSWERED)
         elif codes:
+            structured = True
             answer, sources, resolution = answer_cohort_codes(
                 session, catalog, codes, query_result.answer_language, filters, top_k,
             )
@@ -554,6 +582,7 @@ def _answer_internal(
             if diagnostics is not None:
                 diagnostics.plan["major_queries"] = [part.model_dump() for part in scope.parts]
             direct = answer_courses(scope, catalog, question, language, top_k)
+            structured = direct is not None
             if direct and direct[2].outcome == Outcome.CLARIFY:
                 return _clarification(query_result, direct[0])
             if joint and direct is None:
@@ -568,7 +597,7 @@ def _answer_internal(
                     top_k=top_k, filters=filters, config=config, diagnostics=diagnostics,
                     answer_language=language, diverse_answers=diverse_answers, original_question=question,
                 )
-                sources = _as_sources(documents)
+                sources = as_sources(documents)
     else:
         mark_executed("internal")
         pipeline = build_rag_pipeline(
@@ -588,8 +617,18 @@ def _answer_internal(
             if observation is not None:
                 observation.record_selection({doc.metadata["chunk_id"]: i for i, doc in enumerate(result["documents"], 1)})
         answer = result["answer"]
-        sources = _as_sources(result["documents"])
+        sources = as_sources(result["documents"])
         resolution = result.get("resolution")
+    if structured and sources and not _no_information(resolution):
+        # An LLM rewrite may cover just one of several explicitly requested
+        # subjects. Keep the full turn for the structured facts it selected.
+        fact_question = standalone if query_result.history_used or query_result.external_parts else question
+        if curriculum is None:
+            sources = retrieve_facts(session, fact_question, sources, filters,
+                                     top_k, diagnostics, field_pattern=PROGRAM_CODE_FIELD if codes else None)
+        answer, resolution = generate_verified(
+            fact_question, answer, sources, resolution, query_result.answer_language, diverse_answers, config,
+        )
     if _no_information(resolution):
         answer = no_context_message(query_result.answer_language)
     answer = strip_unverified_citation_locations(answer)
@@ -607,33 +646,3 @@ def _answer_internal(
         cited_source_indices=citations,
         resolution=resolution,
     )
-
-
-def _as_sources(documents: list[Document]) -> list[RetrievedChunk]:
-    return [
-        RetrievedChunk(
-            chunk_id=UUID(str(document.metadata["chunk_id"])),
-            document_id=UUID(str(document.metadata["document_id"])),
-            filename=str(document.metadata["filename"]),
-            mime_type=document.metadata.get("mime_type"),
-            source_url=document.metadata.get("source_url"),
-            source_file_version_id=(
-                UUID(str(document.metadata["source_file_version_id"]))
-                if document.metadata.get("source_file_version_id") is not None else None
-            ),
-            chunk_index=int(document.metadata["chunk_index"]),
-            page_start=(
-                int(document.metadata["page_start"])
-                if document.metadata.get("page_start") is not None
-                else None
-            ),
-            page_end=(
-                int(document.metadata["page_end"])
-                if document.metadata.get("page_end") is not None
-                else None
-            ),
-            content=document.page_content,
-            cosine_distance=float(document.metadata["cosine_distance"]),
-        )
-        for document in documents
-    ]

@@ -6,7 +6,7 @@ from langchain_core.retrievers import BaseRetriever
 from pydantic import ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from rag.retrieval import retrieve_chunks
+from rag.retrieval import RetrievedChunk, retrieve_chunks
 from rag.progress import notify
 from rag.question_drafts import live_draft
 from rag.source_metadata import RetrievalFilters
@@ -63,3 +63,39 @@ class SQLAlchemyVectorRetriever(BaseRetriever):
             )
             for chunk in chunks
         ]
+
+
+def as_sources(documents: list[Document]) -> list[RetrievedChunk]:
+    return [
+        RetrievedChunk(
+            chunk_id=UUID(str(document.metadata["chunk_id"])),
+            document_id=UUID(str(document.metadata["document_id"])),
+            filename=str(document.metadata["filename"]),
+            mime_type=document.metadata.get("mime_type"),
+            source_url=document.metadata.get("source_url"),
+            source_file_version_id=(
+                UUID(str(document.metadata["source_file_version_id"]))
+                if document.metadata.get("source_file_version_id") is not None else None
+            ),
+            chunk_index=int(document.metadata["chunk_index"]),
+            page_start=(
+                int(document.metadata["page_start"])
+                if document.metadata.get("page_start") is not None
+                else None
+            ),
+            page_end=(
+                int(document.metadata["page_end"])
+                if document.metadata.get("page_end") is not None
+                else None
+            ),
+            content=document.page_content,
+            cosine_distance=float(document.metadata["cosine_distance"]) if document.metadata.get("cosine_distance") is not None else None,
+        )
+        for document in documents
+    ]
+
+
+def evidence_pointers(documents: list[Document], first: int = 1):
+    if not all(doc.metadata.get("source_file_version_id") for doc in documents):
+        return None
+    return dict(enumerate(as_sources(documents), first))

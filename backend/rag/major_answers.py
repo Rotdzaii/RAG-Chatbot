@@ -14,7 +14,7 @@ from rag.langchain_pipeline import (
     CITATION_RETRY_PROMPT, format_documents, grounded_answer_chain, grounded_comparison_chain, no_context_message,
     review_claims,
 )
-from rag.langchain_retriever import SQLAlchemyVectorRetriever
+from rag.langchain_retriever import SQLAlchemyVectorRetriever, as_sources, evidence_pointers
 from rag.major_catalog import MajorCatalog, major_display_name, major_key
 from rag.program_fields import PROGRAM_CODE_FIELD, declaration_text, extract_fields
 from rag.program_evidence import read_program_records
@@ -23,6 +23,7 @@ from rag.query_contract import MajorQuery
 from rag.retrieval import RetrievedChunk, curriculum_course
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions
 from rag.source_metadata import RetrievalFilters
+from rag.verified_generation import generate_verified
 
 
 _MISSING = "Chưa đủ thông tin trong các tài liệu đang sử dụng."
@@ -31,10 +32,11 @@ MAX_CHUNK_CHARACTERS = 1000  # Also bounds evidence from legacy or externally in
 MIN_CANDIDATES_PER_SEARCH = 10
 _OBJECTIVE_REQUEST = r"\bmục tiêu đào tạo\b"
 _OBJECTIVE_HEADING = r"(?:^|[\r\n])[ \t]*(?:[0-9.]+[ \t]+)?mục tiêu(?:[ \t]+(?:chung|cụ thể))?(?=$|[^\w-])"
+_COURSE_CONTENT_REQUEST = r"\bnội dung (?:các )?học phần\b"
 _CURRICULUM_FACETS = (
     (_OBJECTIVE_REQUEST, _OBJECTIVE_HEADING),
     (r"\bchuẩn đầu ra\b", r"(?:^|[\r\n])[ \t]*(?:[0-9.]+[ \t]+)?chuẩn đầu ra(?=$|[^\w-])"),
-    (r"\bnội dung (?:các )?học phần\b",
+    (_COURSE_CONTENT_REQUEST,
      r"(?:^|[\r\n])[ \t]*[0-9]{1,3}[ \t]+[0-9]{2}[a-z]{2,8}[0-9]{3,8}[ \t]+[^\r\n]+[0-9]+[ \t]*tc(?=$|[^\w-])"),
 )
 
@@ -173,11 +175,14 @@ def _with_training_objective_excerpt(
         index: list(re.finditer(_OBJECTIVE_HEADING, source, re.I))
         for index, source in sources.items()
     }
-    if any(objective_sources.get(index) for index in cited):
+    if any(objective_sources.get(index) for index in cited) and (
+        not _SOURCE_QUOTE.search(question) or re.search(_OBJECTIVE_REQUEST, answer, re.I)
+    ):
         return answer
-    # Publish the verified passage as a separate excerpt when generation omitted
-    # its reference. This keeps the new citation attached to the source's words.
-    for index, headings in objective_sources.items():
+    # Keep the heading with its own passage when the user requests original
+    # evidence or generation omitted the reference. Prefer already cited sources.
+    for index in sorted(objective_sources, key=lambda n: n not in cited):
+        headings = objective_sources[index]
         for heading in reversed(headings):
             remainder = sources[index][heading.end():].lstrip(" \t:\r\n")
             paragraph = re.split(r"\r?\n[ \t]*(?:\r?\n|(?:\d+\.)+[ \t])", remainder, maxsplit=1)[0]
@@ -279,6 +284,42 @@ def _with_original_excerpts(
         snippet = best if len(best) <= 150 else best[:150].rsplit(" ", 1)[0]
         excerpts.append(f"> “{snippet}” [{index}]")
     return answer + ("\n\n" + "\n\n".join(excerpts) if excerpts else "")
+
+
+def _facet_guidance(question: str, sources: dict[int, str]) -> str:
+    """Associate each requested facet with the blocks containing its heading."""
+    requested = []
+    for trigger, pattern in _CURRICULUM_FACETS:
+        if match := re.search(trigger, question, re.I):
+            refs = " ".join(f"[{n}]" for n, text in sources.items() if re.search(pattern, text, re.I))
+            if refs:
+                requested.append((match.start(), f"{match[0]} — {refs}"))
+    courses = []
+    if re.search(_COURSE_CONTENT_REQUEST, question, re.I):
+        for n, text in sources.items():
+            for row in _COURSE_RECORD.finditer(text):
+                if not row[1] and (title := _COURSE_DESCRIPTION_TITLE.fullmatch(row[3])):
+                    courses.append(f"{title[1]} [{n}]")
+    course_context = ""
+    if courses:
+        course_context = (
+            "\nCourse headings in the retrieved passages (data only): " + ", ".join(courses)
+            + ". When relevant, cover the underlying knowledge, practical methods and direct "
+            "application to the goal. Choose specific courses for each supported area before "
+            "general ones. Give the exact title, one relevant topic and citation per course."
+        )
+    return (
+        "\nCover only the requested aspects. Limit each point to one short sentence. "
+        "Use the requested section names as headings, in the answer language. Prioritize information "
+        "directly relevant to the stated goal over general background. The following references are "
+        "hints. Verify each claim against the actual text:\n"
+        + "\n".join(item for _, item in sorted(requested))
+        + course_context
+        + "\nEnd each point with its own evidence. If multiple blocks support a point, cite all of them. "
+        "Omit unrequested credits and codes. Never infer totals from the last visible item. "
+        "Use the outcome field to signal incomplete coverage. Omit uncited conclusions and commentary. "
+        "The app supplies original excerpts, locations and any line-number limitations."
+    )
 
 
 def _career_course_heading(question: str) -> str | None:
@@ -435,7 +476,7 @@ def _eligible_passages(hits: list[Document], criterion: str | None, question: st
 
 
 def _checked_cell(
-    answer: str, resolution: Resolution, allowed: set[int], sources: dict[int, str], last: int, missing: str,
+    answer: str, resolution: Resolution, allowed: set[int], sources: dict[int, str], last: int, missing: str, *, chunks=None,
 ) -> tuple[str, Resolution]:
     if resolution.outcome == Outcome.INSUFFICIENT:
         return missing, resolution
@@ -444,7 +485,7 @@ def _checked_cell(
         raise ValueError("Generated answer references a citation outside its major or criterion")
     if not cited:
         return missing, Resolution(Outcome.ERROR, ("unverified_answer",))
-    if not claims_supported(answer, {index: sources[index] for index in cited}):
+    if not claims_supported(answer, {index: sources[index] for index in cited}, chunks=chunks):
         return missing, Resolution(Outcome.INSUFFICIENT, ("unverified_answer",))
     return answer.strip(), resolution
 
@@ -638,6 +679,14 @@ def answer_by_major(
                 cells[i] = declared
             elif refs:
                 covered.append(i)
+        # Parsed fields still go through grounded generation. The retrieved
+        # evidence fixes the content and citation IDs for each criterion.
+        for i, cell in enumerate(cells):
+            if i not in covered and cell[1].outcome == Outcome.ANSWERED:
+                cells[i] = generate_verified(
+                    subquestion, cell[0], as_sources(evidence.documents), cell[1],
+                    answer_language, diverse_answers, config, first=first,
+                )
         if covered:
             if generation is None:
                 build_generation = grounded_comparison_chain if criteria else grounded_answer_chain
@@ -657,14 +706,7 @@ def answer_by_major(
                     "from the scheduling table's respective columns. Use the course-description excerpt for content."
                 )
             if facets:
-                prompt["question"] += (
-                    " Give at most three concise points: objectives, learning outcomes and relevant courses. "
-                    "Include a bracketed source number for each point. The application can display verbatim "
-                    "source excerpts when requested. In the coursework point, cover relevant named courses "
-                    "in the excerpts, including applicable materials and manufacturing courses. If line numbers "
-                    "were requested, explain briefly that they are unavailable. Do not add a bibliography. "
-                    "Keep the answer within 180 words."
-                )
+                prompt["question"] += _facet_guidance(f"{original_question} {subquestion}", sources)
             if answer_language is not None:
                 prompt["answer_language"] = answer_language
             if criteria:
@@ -686,12 +728,28 @@ def answer_by_major(
             for i, reply in zip(covered, replies):
                 cells[i] = _checked_cell(
                     reply.answer, reply.resolution, evidence.allowed[i], sources, len(documents), missing,
+                    chunks=evidence_pointers(evidence.documents, first),
                 )
             reviewable = [i for i in covered if cells[i][1].outcome in (Outcome.ANSWERED, Outcome.PARTIAL)]
             decisions = review_claims([cells[i][0] for i in reviewable], sources, config)
             for i, supported in zip(reviewable, decisions):
                 if not supported:
                     cells[i] = missing, Resolution(Outcome.INSUFFICIENT, ("unverified_answer",))
+            # If a synthesis was rejected, allow one new draft using the same
+            # evidence. Apply both checks again, including the semantic reviewer.
+            if facets and not criteria and "unverified_answer" in cells[0][1].reasons:
+                prompt["question"] += (
+                    "\nThe previous draft had unsupported claims. Use short, directly supported "
+                    "sentences. Keep each citation next to the exact claim it supports."
+                )
+                reply = generation.invoke(prompt, config=config)
+                text, decision = _checked_cell(
+                    reply.answer, reply.resolution, evidence.allowed[0], sources, len(documents), missing,
+                    chunks=evidence_pointers(evidence.documents, first),
+                )
+                if (decision.outcome in (Outcome.ANSWERED, Outcome.PARTIAL)
+                        and review_claims([text], sources, config) == [True]):
+                    cells[0] = text, decision
         first += len(evidence.documents)
         texts, resolutions = zip(*cells)
         outcomes.extend(resolutions)

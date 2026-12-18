@@ -61,3 +61,17 @@ class GroundedModelStub(RunnableLambda):
             return GroundedAnswer(outcome="answered", answer=answer)
 
         return RunnableLambda(respond)
+
+
+def render_fields(prompt):
+    """Offline LLM double. Decode the actual prompt, never a test question or document ID."""
+    import json
+    fields = json.loads(prompt.to_messages()[-1].content.rsplit("Verified fields (JSON):\n", 1)[1].split("\n", 1)[0])
+    if isinstance(fields, str):
+        return fields
+    if isinstance(fields, dict):
+        kind, n = fields["kind"], fields["total"]
+        refs = "".join(f"[{i}]" for i in fields["references"])
+        span = f"từ {kind} 1 đến {kind} {n}" if n > 1 else f"{kind} 1"
+        return f"Có **{n} chuẩn đầu ra**, {span} {refs}."
+    return "\n".join(f'- “{v["value"]}” [{v["reference"]}]' for v in fields)
