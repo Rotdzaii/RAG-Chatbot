@@ -181,9 +181,17 @@ def process_query(
         # The planner can mistake translated search text or earlier turns for a
         # language request. Determine the default from this user's turn first.
         current_turn = re.sub(r"^(?:(?:\d+[.)]|[-*>])\s+)+", "", normalized).strip(' “…”"')
-        language = "en" if _ENGLISH_QUESTION.match(current_turn) else (
-            detect_language(current_turn) or decision.answer_language
-        )
+        detected = "en" if _ENGLISH_QUESTION.match(current_turn) else detect_language(current_turn)
+        # A statistical guess outside VI/EN must not become a language
+        # instruction. Preserve the existing literal kana-script path.
+        if detected == "ja" and decision.answer_language == "ja" and re.search(r"[\u3041-\u30fa]", current_turn):
+            language = detected
+        elif detected in ("vi", "en"):
+            language = detected
+        elif re.search(r"[ăđơư\u1ea0-\u1ef9]", current_turn, re.I):
+            language = "vi"
+        else:
+            language = decision.answer_language if decision.answer_language in ("vi", "en") else None
     return QueryProcessingResult(
         action=decision.action,
         standalone_query=decision.standalone_query,

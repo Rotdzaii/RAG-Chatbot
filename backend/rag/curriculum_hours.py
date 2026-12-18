@@ -25,6 +25,8 @@ class _Row:
     practice: int
     outside: int
     label: str = ""
+    unit: str = "tiết"
+    transcription: str = ""
 
 
 _HEADER = re.compile(
@@ -102,9 +104,81 @@ def _pipe_rows(text, page):
     return events
 
 
+# Transcribed tables declare the order separately from the individual
+# course rows. A missing breakdown can only be resolved when the reported
+# total equals the sum of the non-negative components already supplied.
+_ORDER = re.compile(r"thứ tự số (giờ|tiết)\s*:\s*([^\r\n.]+)", re.I)
+_TABLE = re.compile(r"mã học phần\s*\|\s*tên học phần\s*\|\s*tín chỉ\s*\|\s*học kỳ\s*\|\s*bb/tc\s*\|\s*số (giờ|tiết)", re.I)
+_TOP = re.compile(r"(i{1,2}|[12])\.\s*kiến thức (?:giáo dục )?(đại cương|chuyên nghiệp) (\d{1,3}) tín chỉ", re.I)
+_SUB = re.compile(r"(i{1,2}|[12])\.(\d{1,2})\.? .+? (\d{1,3}) tín chỉ", re.I)
+_COLUMN = {"tổng": "total", "tổng giờ": "total", "tổng tiết": "total",
+           "lý thuyết": "lt", "lt": "lt", "thực hành": "th", "th": "th",
+           "đồ án": "project", "đa": "project", "thực tập": "tt", "thực tế": "tt", "tt": "tt"}
+
+
+def _expanded_table(pages):
+    events, seen = [], set()
+    current = unit = subtotal = None
+    subgroup = earned = 0
+    for page, text in pages:
+        orders = _ORDER.findall(text)
+        tables = list(_TABLE.finditer(text))
+        _require(len(orders) == len(tables) == 1)
+        order_unit, header = orders[0]
+        _require(order_unit.lower() == tables[0][1].lower())
+        _require(unit in (None, order_unit.lower()))
+        unit = order_unit.lower()
+        columns = [_COLUMN.get(c.strip().lower()) for c in header.split("/")]
+        _require(len(columns) == len(set(columns)) and set(columns) in (
+            {"total", "lt", "th", "tt"}, {"total", "lt", "th", "project", "tt"}))
+        lines = text[tables[0].end():].splitlines()
+        for pos, line in enumerate(lines):
+            line = " ".join(line.split())
+            if not line or line.lower().startswith(("tiên quyết:", "học trước:", "tên tiếng anh:")):
+                continue
+            if m := _TOP.fullmatch(line):
+                _require(subtotal is None or earned == subtotal)
+                name = m[2].lower()
+                expected = "đại cương" if not events else "chuyên nghiệp"
+                _require(name == expected)
+                _require(m[1].upper() in (("1", "I") if not events else ("2", "II")))
+                current, subgroup, subtotal = m[1].upper(), 0, None
+                events.append((name, int(m[3])))
+                continue
+            if m := _SUB.fullmatch(line):
+                _require(current == m[1].upper() and int(m[2]) == subgroup + 1)
+                _require(subtotal is None or earned == subtotal)
+                subgroup, subtotal, earned = int(m[2]), int(m[3]), 0
+                continue
+            if re.match(r"^(?:[-•] )?LT: lý thuyết\b", line, re.I):
+                _require(page == pages[-1][0] and not any("|" in tail for tail in lines[pos:]))
+                break
+            fields = [field.strip() for field in line.split("|")]
+            _require(current and len(fields) == 6 and fields[1] and fields[4] == "BB")
+            code = fields[0]
+            _require(re.fullmatch(r"[A-Z0-9]{4,20}", code) and re.search("[A-Z]", code)
+                     and re.search("[0-9]", code) and code not in seen)
+            seen.add(code)
+            _require(re.fullmatch(r"\d{1,2}", fields[2]))
+            values = [item.strip() for item in fields[5].split("/")]
+            _require(len(values) == len(columns) and all(re.fullmatch(r"\d{1,4}|[-–—]", n) for n in values))
+            hours = {key: int(n) for key, n in zip(columns, values) if n.isdigit()}
+            total = hours.pop("total", None)
+            if total is None or not hours or total != sum(hours.values()):
+                raise ValueError("Unreconciled class time")
+            credits = int(fields[2])
+            earned += credits
+            row = _Row(page, credits, hours.get("lt", 0), hours.get("th", 0) + hours.get("project", 0),
+                       hours.get("tt", 0), code, unit, line)
+            events.append((None, row))
+    _require(subtotal is None or earned == subtotal)
+    return events
+
+
 def _read_table(content, first, last):
     events = []
     hierarchy = {}
+    expanded = []
     with _PDFIUM_LOCK, pdfium.PdfDocument(content) as pdf:
         _require(1 <= first <= last <= len(pdf) and last - first < 20)
         for p in range(first, last + 1):
@@ -112,12 +186,19 @@ def _read_table(content, first, last):
                 _require(not page.get_rotation() and 0 < tp.count_chars() <= MAX_CHARACTERS)
                 text = tp.get_text_range()
                 _require(len(text) == tp.count_chars())
+                order = _ORDER.search(text)
+                if expanded or (order and re.search(r"\btổng\b", order[2], re.I)):
+                    _require(not events)
+                    expanded.append((p, text))
+                    continue
                 for section in _SECTION.finditer(text):
                     name = section["group"].casefold()
                     _require(name not in hierarchy)
                     hierarchy[name] = section["number"].split(".")
                 header = _HEADER.search(text)
                 events.extend(_native_rows(tp, text, header, p) if header else _pipe_rows(text, p))
+    if expanded:
+        return _expanded_table(expanded)
     # A separate top-level block cannot be included merely because it
     # appears after the professional block. Only add its numbered children.
     _require({"đại cương", "chuyên nghiệp"} <= hierarchy.keys())
@@ -131,6 +212,7 @@ def _read_table(content, first, last):
 
 def _validated_groups(events, total):
     groups, credits = {}, {}
+    seen = set()
     for key, value in events:
         if isinstance(key, str):
             _require(key not in groups)
@@ -140,6 +222,18 @@ def _validated_groups(events, total):
             continue
         _require(groups)
         rows = groups[current]
+        code = re.search(r"\b\d{2}[a-z]{2,8}\d{3,8}\b", value.label, re.I)
+        if code:
+            # A native table may print the same code on two distinct
+            # numbered courses. Bind identity to the title before the
+            # aligned numeric columns, never to prerequisites after BB.
+            title = ""
+            if key is not None:
+                cells = " ".join(str(n) for n in (value.credits, value.lecture, value.practice, value.outside) if n)
+                title = value.label[code.end():].partition(f" {cells} bb")[0].strip().casefold()
+            identity = (code[0].upper(), title)
+            _require(identity not in seen)
+            seen.add(identity)
         if key is not None and current != "tốt nghiệp":
             _require(key == len(rows) + 1)
         if not value.credits:
@@ -163,29 +257,31 @@ def _format(number):
 
 
 def _describe(rows, general):
+    unit = rows[0].unit
     counted = [row for row in rows if row.credits]
     lecture, practice = _sum(counted, "lecture"), _sum(counted, "practice")
     name = "giáo dục đại cương" if general else "giáo dục chuyên nghiệp"
     text = (f"Khối kiến thức {name} ({_sum(counted, 'credits')} tín chỉ) có **{_format(lecture + practice)} "
-            f"tiết lên lớp**, gồm {_format(lecture)} tiết lý thuyết và {_format(practice)} tiết thực hành/đồ án.")
+            f"{unit} lên lớp**, gồm {_format(lecture)} {unit} lý thuyết và {_format(practice)} {unit} thực hành/đồ án.")
     if outside := _sum(counted, "outside"):
-        text += f" Không cộng {_format(outside)} tiết ở cột TT."
+        text += f" Không cộng {_format(outside)} {unit} ở cột TT."
     extra = [row for row in rows if not row.credits]
     additional = _sum(extra, "lecture") + _sum(extra, "practice")
     if additional:
         subjects = {"Giáo dục thể chất" if "thể chất" in r.label else "Giáo dục quốc phòng"
                     for r in extra if r.lecture or r.practice}
-        text += (f" Nếu tính thêm {additional} tiết {' và '.join(sorted(subjects))},"
-                 f" các ô có số cộng được {_format(lecture + practice + additional)} tiết.")
+        text += (f" Nếu tính thêm {additional} {unit} {' và '.join(sorted(subjects))},"
+                 f" các ô có số cộng được {_format(lecture + practice + additional)} {unit}.")
     missing = {"giáo dục thể chất" if "thể chất" in r.label else "giáo dục quốc phòng"
                for r in extra if not (r.lecture or r.practice or r.outside)}
     if missing:
-        text += f" Bảng chưa ghi số tiết của {' và '.join(sorted(missing))} nên chưa thể tính tổng đầy đủ."
+        text += f" Bảng chưa ghi số {unit} của {' và '.join(sorted(missing))} nên chưa thể tính tổng đầy đủ."
     return text
 
 
 def answer_hours(session: Session, record: ProgramRecord, topic: str,
-                 top_k: int, filters: RetrievalFilters | None) -> tuple[str, list[RetrievedChunk]] | None:
+                 top_k: int, filters: RetrievalFilters | None, *, unit: str = "tiết",
+                 ) -> tuple[str, list[RetrievedChunk]] | None:
     cover = record.cover
     if not cover or not record.passages or cover.mime_type != "application/pdf" or not cover.source_file_version_id:
         return None
@@ -195,10 +291,17 @@ def answer_hours(session: Session, record: ProgramRecord, topic: str,
             pages.setdefault(chunk.page_start, []).append(chunk)
     texts = {p: " ".join(" ".join(c.content.split()) for c in chunks) for p, chunks in pages.items()}
     starts = [p for p, t in texts.items() if re.search(r"cấu trúc theo khối kiến thức", t, re.I)]
-    ends = [p for p, t in texts.items() if re.search(r"LT: lý thuyết", t, re.I) and "TT: thực tế" in t]
+    # The legend may continue on the next page. Never stop early if that
+    # page contains additional rows or if either marker is ambiguous.
+    ends = [p for p, t in texts.items() if re.search(r"\bLT:\s*lý thuyết", t, re.I)]
+    tails = [p for p, t in texts.items() if re.search(r"\bTT:\s*thực tế", t, re.I)]
+    if len(ends) != 1 or len(tails) != 1 or tails[0] - ends[0] not in (0, 1):
+        return None
+    if tails != ends and ("|" in texts[tails[0]] or _HEADER.search(texts[tails[0]])):
+        return None
     totals = {int(m[1]) for t in texts.values() if (m := re.search(
         r"khối lượng kiến thức toàn khóa:\s*(\d{2,3}) tín chỉ", t, re.I))}
-    if len(starts) != 1 or len(ends) != 1 or len(totals) != 1:
+    if len(starts) != 1 or len(totals) != 1 or set(range(starts[0], tails[0] + 1)) - pages.keys():
         return None
     version = session.get(SourceFileVersion, cover.source_file_version_id)
     if not version or version.content_hash != record.digest or version.document_id != record.id:
@@ -211,6 +314,8 @@ def answer_hours(session: Session, record: ProgramRecord, topic: str,
         return None
     general = topic == "general"
     rows = [row for name, group in groups.items() if (name == "đại cương") == general for row in group]
+    if any(r.unit != unit for r in rows):
+        return None
     cited = sorted({r.page for r in rows})
     if not cited or len(cited) > top_k or any(p not in pages for p in cited):
         return None
@@ -230,6 +335,8 @@ def answer_hours(session: Session, record: ProgramRecord, topic: str,
                 # same page and version. Overlap must not double-count a row.
                 code = re.search(r"\b\d{2}[a-z]{2,8}\d{3,8}\b", row.label, re.I)
                 matches = [c for c in pages[p] if not code or code[0].casefold() in c.content.casefold()]
+                if row.transcription:
+                    matches = [c for c in matches if row.transcription in " ".join(c.content.split())]
                 if not matches:
                     return None
                 item = code[0] if code else f"row {index}"
