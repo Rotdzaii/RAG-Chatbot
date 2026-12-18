@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from rag.major_catalog import MajorCatalog, MajorEvidence, major_key
 from rag.program_evidence import ProgramRecord, read_program_records
-from rag.query_contract import MajorQuery
+from rag.query_contract import MAX_MAJOR_QUERIES, MajorQuery
 from rag.source_metadata import RetrievalFilters
 
 
@@ -22,6 +22,52 @@ def _qualifier(match: re.Match) -> str:
 
 def _scopes(text: str) -> set[str]:
     return {_qualifier(m) for m in _SCOPE.finditer(text)}
+
+
+def without_scopes(text: str) -> str:
+    return _SCOPE.sub(" ", text)
+
+
+def cohort_series(catalog: MajorCatalog, question: str) -> tuple[str, ...]:
+    """Resolve an ordered list of distinct cohorts for one explicitly named program."""
+    text = major_key(question)
+    mentions = catalog.mentions(text)
+    matches = list(_SCOPE.finditer(text))
+    if len({name for _, _, name in mentions}) != 1 or not 2 <= len(matches) <= MAX_MAJOR_QUERIES:
+        return ()
+    labels = tuple(map(_qualifier, matches))
+    if len(set(labels)) != len(labels) or len({x.startswith("k") for x in labels}) != 1:
+        return ()
+    # Do not infer that an intervening, unrecognised major refers to this one.
+    for a, b in zip(matches, matches[1:]):
+        between = text[a.end():b.start()]
+        for start, stop, _ in reversed(mentions):
+            if a.end() <= start and stop <= b.start():
+                between = between[:start-a.end()] + between[stop-a.end():]
+        if not re.fullmatch(r"[\s,;/()–-]*(?:(?:và|với|so với|and|vs\.?|versus)\s*)?(?:ngành\s*)?", between):
+            return ()
+    return labels
+
+
+def series_queries(catalog: MajorCatalog, parts: tuple[MajorQuery, ...], question: str) -> tuple[MajorQuery, ...]:
+    labels = cohort_series(catalog, question)
+    if not labels:
+        return ()
+    name, = catalog.named_in(question)
+    if any(major_key(_canonical(catalog, part.major)) != major_key(name) for part in parts):
+        return ()
+    # Prefer the user's order, even if the planner reordered or merged the cohorts.
+    by_label = {label: p for p in parts for label in labels if _scopes(p.question) == {label}}
+    result = []
+    for label in labels:
+        part = by_label.get(label)
+        if part:
+            # A search rewrite may have lost the qualifier or picked another version.
+            result.append(part.model_copy(update={"major": name, "search_question": None}))
+        else:
+            qualifier = label.upper() if label.startswith("k") else f"tuyển sinh năm {label}"
+            result.append(MajorQuery(major=name, question=f"{name} {qualifier}"))
+    return tuple(result)
 
 
 def _canonical(catalog: MajorCatalog, name: str) -> str:
@@ -89,7 +135,11 @@ def bind_programs(
         match = _SCOPE.match(after)
         if match:
             pairs.setdefault(major_key(name), set()).add(_qualifier(match))
-    if len(scopes) > 1 and (any(len(pairs.get(major_key(p.major), set())) != 1 for p in parts)
+    series = cohort_series(catalog, question) if len(parts) > 1 and len({p.major for p in parts}) == 1 else ()
+    if series and (len(series) != len(parts) or any(
+            _scopes(p.question) != {label} for p, label in zip(parts, series))):
+        return None
+    if not series and len(scopes) > 1 and (any(len(pairs.get(major_key(p.major), set())) != 1 for p in parts)
                             or set().union(*pairs.values()) != scopes):
         return None
     headers = {h for part in parts if (entry := catalog.majors.get(major_key(part.major)))
@@ -98,9 +148,9 @@ def bind_programs(
     view = MajorCatalog()
     groups = {}
     bound = []
-    for part in parts:
+    for i, part in enumerate(parts):
         key = major_key(part.major)
-        scope = next(iter(pairs.get(key, scopes)), None)
+        scope = series[i] if series else next(iter(pairs.get(key, scopes)), None)
         suffix = (scope.upper() if scope.startswith("k") else f"tuyển sinh năm {scope}") if scope else ""
         label = f"{part.major} {suffix}".strip()
         bound.append(part.model_copy(update={"major": label}))

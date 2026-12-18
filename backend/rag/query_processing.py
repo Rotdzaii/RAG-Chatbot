@@ -115,6 +115,24 @@ def _format_history(history: Sequence[HistoryMessage]) -> str:
     return formatted
 
 
+def _document_only_plan(error: Exception, question: str) -> QueryDecision | None:
+    """Recover only a standalone search with no route. Never trust a rewritten query here."""
+    for cause in exception_chain(error):
+        if not isinstance(cause, ValidationError) or cause.error_count() != 1:
+            continue
+        issue = cause.errors(include_url=False)[0]
+        data = issue.get("input")
+        if issue["type"] != "missing_search_route" or not isinstance(data, dict):
+            continue
+        if (data.get("scope", "answer") != "answer" or data.get("major_queries")
+                or data.get("comparison_criteria") or data.get("use_previous_sources")):
+            continue
+        standalone = " ".join((data.get("standalone_query") or "").split())
+        if standalone and unicodedata.normalize("NFC", standalone) == question:
+            return QueryDecision(action="search", standalone_query=question)
+    return None
+
+
 def process_query(
     question: str,
     history: Sequence[HistoryMessage] = (),
@@ -136,12 +154,14 @@ def process_query(
             {"history": _format_history(history), "question": question, "web_enabled": web_search_enabled}
         )
         config = {"callbacks": [LangChainTraceHandler("query")]} if getattr(settings, "rag_trace_enabled", False) else None
-        raw_decision = structured_model.invoke(prompt, **({"config": config} if config else {}))
-        decision = (
-            raw_decision
-            if isinstance(raw_decision, QueryDecision)
-            else QueryDecision.model_validate(raw_decision)
-        )
+        try:
+            raw_decision = structured_model.invoke(prompt, **({"config": config} if config else {}))
+            decision = QueryDecision.model_validate(raw_decision)
+        except (ValidationError, OutputParserException) as error:
+            decision = None if web_search_enabled or history else _document_only_plan(error, normalized)
+            if decision is None:
+                raise
+            LOGGER.info("[RAG] restored standalone document search after missing route")
     except (*MODEL_CALL_ERRORS, RuntimeError, ValueError) as error:
         elapsed_ms = (time.perf_counter() - started_at) * 1000
         category = _error_category(error)

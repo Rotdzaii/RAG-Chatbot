@@ -31,6 +31,26 @@ def query_model_returning(payload: object) -> tuple[Mock, Mock]:
 
 
 class QueryProcessingTests(unittest.TestCase):
+    def test_missing_search_route_only_recovers_original_document_query(self):
+        question = "Who invented the steam engine?"
+        payload = dict(action="search", standalone_query=question, include_internal=False, external_parts=[])
+        model, structured = query_model_returning(payload)
+        with patch("rag.query_processing._get_query_model", return_value=model):
+            result = process_query(question)
+            self.assertTrue(result.include_internal)
+            self.assertEqual(result.external_parts, ())
+            self.assertEqual(result.standalone_query, question)
+            self.assertEqual(result.answer_language, "en")
+            with self.assertRaises(QueryProcessingError):
+                process_query(question, web_search_enabled=True)
+            with self.assertRaises(QueryProcessingError):
+                process_query(question, [HistoryMessage(role="user", content="Prior topic")])
+            for change in (dict(standalone_query="Different question"), dict(standalone_query=None),
+                           dict(use_previous_sources=True), dict(action="invalid"), dict(scope="inventory")):
+                structured.invoke.return_value = {**payload, **change}
+                with self.subTest(change=change), self.assertRaises(QueryProcessingError):
+                    process_query(question)
+
     def test_follow_up_is_resolved_from_supplied_history(self) -> None:
         history = [
             HistoryMessage(
