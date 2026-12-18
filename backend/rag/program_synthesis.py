@@ -14,7 +14,7 @@ from rag.provider_errors import ProviderCallError
 from rag.qa_diagnostics import observe_search
 from rag.question_drafts import live_draft
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions
-from rag.retrieval import RetrievedChunk, retrieve_chunks
+from rag.retrieval import RetrievedChunk, adjacent_chunks, retrieve_chunks
 
 
 _JOINT = re.compile(
@@ -55,6 +55,9 @@ def _rank(records, group, question, neighbors):
     for record in records:
         previous_objective_page = None
         for source in record.passages or ():
+            if source.chunk_id not in neighbors:
+                previous_objective_page = None
+                continue
             text = source.content[:MAX_CHUNK_CHARACTERS]
             facets = set()
             if _OBJECTIVE.search(text) or (source.page_start and source.page_start == previous_objective_page):
@@ -104,7 +107,8 @@ def _validated_sections(cells, groups, texts, missing, wanted, selected, config)
             continue
         allowed = groups[i] if i < len(groups) else set(texts)
         try:
-            checked = _checked_cell(cell.answer, cell.resolution, allowed, texts, len(texts), missing)
+            checked = _checked_cell(cell.answer, cell.resolution, allowed, texts, len(texts), missing,
+                                    chunks={n: p.source for n, p in enumerate(selected, 1)})
             refs = set(cited_source_indices(checked[0], len(texts)))
         except ValueError:
             continue
@@ -161,6 +165,8 @@ def answer_joint(session, scope: ProgramScope, question, language, budget, filte
             hits = retrieve_chunks(session, query, 10, subject_headers=tuple(entry.header_ids), filters=filters)
             observations.append(observation)
         neighbors = {h.chunk_id: len(hits) - i for i, h in enumerate(hits)}
+        for passage in adjacent_chunks(session, hits, min(budget - 1, 4), filters):
+            neighbors.setdefault(passage.chunk_id, 0)
         pool.extend(_rank(scope.records[key], group, question, neighbors))
     selected = _select(pool, wanted, budget)
     groups = [{n for n, p in enumerate(selected, 1) if p.group == i} for i in range(len(scope.parts))]
@@ -170,7 +176,7 @@ def answer_joint(session, scope: ProgramScope, question, language, budget, filte
     numbers = {str(s.chunk_id): i for i, s in enumerate(sources, 1)}
     for obs in observations:
         if obs:
-            obs.record_selection(numbers)
+            obs.record_selection(numbers, expanded=True)
     if draft := live_draft():
         draft.found_chunks(sources)
     texts = {n: s.content[:MAX_CHUNK_CHARACTERS] for n, s in enumerate(sources, 1)}

@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from rag.answer_language import AnswerLanguageError, detect_language, wrong_language
 from rag.citations import citation_clauses, citation_safe_draft, cited_source_indices
 from rag.claim_checks import claims_supported
-from rag.langchain_retriever import SQLAlchemyVectorRetriever
+from rag.langchain_retriever import SQLAlchemyVectorRetriever, evidence_pointers
 from rag.chat_models import chat_model, generation_temperature
 from rag.ollama_models import DEFAULT_LLM_MODEL
 from rag.provider_errors import MODEL_CALL_ERRORS, log_provider_failure, wrap_provider_error
@@ -402,7 +402,8 @@ def build_rag_pipeline(
         )
         cited = cited_source_indices(answer, len(documents))
         evidence = {index: documents[index - 1].page_content for index in cited}
-        if not claims_supported(answer, evidence) or (cited and not review_claims([answer], evidence, config)[0]):
+        if (not claims_supported(answer, evidence, chunks=evidence_pointers(documents))
+                or (cited and not review_claims([answer], evidence, config)[0])):
             answer = no_context_message(state.get("answer_language"))
             resolution = Resolution(Outcome.INSUFFICIENT, ("unverified_answer",))
         return {"question": state["question"], "documents": documents, "answer": answer, "resolution": resolution}

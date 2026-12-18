@@ -14,7 +14,7 @@ from rag.langchain_pipeline import (
     CITATION_RETRY_PROMPT, format_documents, grounded_answer_chain, grounded_comparison_chain, no_context_message,
     review_claims,
 )
-from rag.langchain_retriever import SQLAlchemyVectorRetriever
+from rag.langchain_retriever import SQLAlchemyVectorRetriever, as_sources, evidence_pointers
 from rag.major_catalog import MajorCatalog, major_display_name, major_key
 from rag.program_fields import PROGRAM_CODE_FIELD, declaration_text, extract_fields
 from rag.program_evidence import read_program_records
@@ -23,6 +23,7 @@ from rag.query_contract import MajorQuery
 from rag.retrieval import RetrievedChunk, curriculum_course
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions
 from rag.source_metadata import RetrievalFilters
+from rag.verified_generation import generate_verified
 
 
 _MISSING = "Chưa đủ thông tin trong các tài liệu đang sử dụng."
@@ -435,7 +436,7 @@ def _eligible_passages(hits: list[Document], criterion: str | None, question: st
 
 
 def _checked_cell(
-    answer: str, resolution: Resolution, allowed: set[int], sources: dict[int, str], last: int, missing: str,
+    answer: str, resolution: Resolution, allowed: set[int], sources: dict[int, str], last: int, missing: str, *, chunks=None,
 ) -> tuple[str, Resolution]:
     if resolution.outcome == Outcome.INSUFFICIENT:
         return missing, resolution
@@ -444,7 +445,7 @@ def _checked_cell(
         raise ValueError("Generated answer references a citation outside its major or criterion")
     if not cited:
         return missing, Resolution(Outcome.ERROR, ("unverified_answer",))
-    if not claims_supported(answer, {index: sources[index] for index in cited}):
+    if not claims_supported(answer, {index: sources[index] for index in cited}, chunks=chunks):
         return missing, Resolution(Outcome.INSUFFICIENT, ("unverified_answer",))
     return answer.strip(), resolution
 
@@ -638,6 +639,14 @@ def answer_by_major(
                 cells[i] = declared
             elif refs:
                 covered.append(i)
+        # Parsed fields still go through grounded generation. The retrieved
+        # evidence fixes the content and citation IDs for each criterion.
+        for i, cell in enumerate(cells):
+            if i not in covered and cell[1].outcome == Outcome.ANSWERED:
+                cells[i] = generate_verified(
+                    subquestion, cell[0], as_sources(evidence.documents), cell[1],
+                    answer_language, diverse_answers, config, first=first,
+                )
         if covered:
             if generation is None:
                 build_generation = grounded_comparison_chain if criteria else grounded_answer_chain
@@ -658,12 +667,9 @@ def answer_by_major(
                 )
             if facets:
                 prompt["question"] += (
-                    " Give at most three concise points: objectives, learning outcomes and relevant courses. "
-                    "Include a bracketed source number for each point. The application can display verbatim "
-                    "source excerpts when requested. In the coursework point, cover relevant named courses "
-                    "in the excerpts, including applicable materials and manufacturing courses. If line numbers "
-                    "were requested, explain briefly that they are unavailable. Do not add a bibliography. "
-                    "Keep the answer within 180 words."
+                    " Answer only the requested aspects, in the user's order. Omit unrelated fields "
+                    "and courses. Give a citation for each claim. Never infer a list total from the "
+                    "last visible item. Explain briefly if requested line numbers are unavailable."
                 )
             if answer_language is not None:
                 prompt["answer_language"] = answer_language
@@ -686,6 +692,7 @@ def answer_by_major(
             for i, reply in zip(covered, replies):
                 cells[i] = _checked_cell(
                     reply.answer, reply.resolution, evidence.allowed[i], sources, len(documents), missing,
+                    chunks=evidence_pointers(evidence.documents, first),
                 )
             reviewable = [i for i in covered if cells[i][1].outcome in (Outcome.ANSWERED, Outcome.PARTIAL)]
             decisions = review_claims([cells[i][0] for i in reviewable], sources, config)

@@ -45,10 +45,14 @@ class SearchObservation:
             })
         self.status = "searched"
 
-    def record_selection(self, citation_numbers: dict[str, int], eligible: set[str] | None = None) -> None:
+    def record_selection(self, citation_numbers: dict[str, int], eligible: set[str] | None = None,
+                         *, expanded: bool = False) -> None:
         for candidate in self.candidates:
-            if candidate["retrieved_rank"] is not None:
-                chunk_id = candidate["chunk_id"]
+            chunk_id = candidate["chunk_id"]
+            if expanded and candidate["retrieved_rank"] is None and chunk_id in citation_numbers:
+                candidate["decision"] = "selected_neighbor"
+                candidate["citation"] = citation_numbers[chunk_id]
+            elif candidate["retrieved_rank"] is not None:
                 if eligible is not None and chunk_id not in eligible:
                     candidate["decision"] = "criterion_not_supported"
                     continue

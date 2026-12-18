@@ -66,6 +66,8 @@ class RetrievedChunk:
     source_file_version_id: UUID | None = None
     mime_type: str | None = None
     title: str | None = None
+    # Verified rows on the cited PDF page, for generation only. Never persisted as source text.
+    table_rows: tuple[str, ...] = ()
 
 
 def retrieve_chunks(
@@ -213,6 +215,56 @@ def _rank_with_identifiers(
     ).limit(top_k)
 
 
+def compatible_embedding(profile: str):
+    compatible_profile = Document.embedding_profile == profile
+    if profile == BASELINE_EMBEDDING_PROFILE:
+        # Pre-migration documents have unknown provenance. Keep the existing
+        # baseline usable, but stop including them if the embedding config changes.
+        compatible_profile = or_(
+            compatible_profile, Document.embedding_profile.is_(None)
+        )
+    return compatible_profile
+
+
+def adjacent_chunks(session: Session, hits: list[RetrievedChunk], radius: int,
+                    filters: RetrievalFilters | None = None) -> list[RetrievedChunk]:
+    """Expand only real search hits. Never bridge gaps, versions or inactive files."""
+    if not hits:
+        return []
+    if not 0 <= radius <= 20:
+        raise ValueError("Invalid evidence radius")
+    keys = {(h.document_id, h.source_file_version_id, h.chunk_index): h for h in hits
+            if h.source_file_version_id}
+    if not keys:
+        return []
+    windows = [and_(Chunk.document_id == doc, Chunk.source_file_version_id == version,
+                    Chunk.chunk_index.between(i - radius, i + radius)) for doc, version, i in keys]
+    statement = (select(Chunk.id, Chunk.document_id, Chunk.source_file_version_id, Chunk.chunk_index,
+                        Chunk.content, Chunk.page_start, Chunk.page_end, Document.filename, Document.mime_type)
+                 .join(Document, Document.id == Chunk.document_id)
+                 .where(*active_document_scope(filters), compatible_embedding(current_embedding_profile()),
+                        Chunk.embedding.is_not(None), or_(*windows)))
+    with cancellable_search(session):
+        rows = {(r.document_id, r.source_file_version_id, r.chunk_index): r for r in session.execute(statement)}
+    result = {}
+    for (doc, version, index), hit in keys.items():
+        center = rows.get((doc, version, index))
+        if not center or center.id != hit.chunk_id:
+            continue
+        for step in (-1, 1):
+            for offset in range(radius + 1):
+                key = (doc, version, index + step * offset)
+                row = rows.get(key)
+                if row is None:
+                    break
+                result[key] = RetrievedChunk(
+                    row.id, doc, row.filename, row.chunk_index, row.content,
+                    keys[key].cosine_distance if key in keys else None, row.page_start, row.page_end,
+                    source_file_version_id=version, mime_type=row.mime_type,
+                )
+    return [result[key] for key in sorted(result)]
+
+
 def _retrieve(
     session: Session, query: str, *, top_k: int, max_distance: float | None,
     filters: RetrievalFilters | None = None,
@@ -227,13 +279,7 @@ def _retrieve(
 
     query_vector = embed_query(query)
     profile = current_embedding_profile()
-    compatible_profile = Document.embedding_profile == profile
-    if profile == BASELINE_EMBEDDING_PROFILE:
-        # Pre-migration documents have unknown provenance. Keep the existing
-        # baseline usable, but stop including them if the embedding config changes.
-        compatible_profile = or_(
-            compatible_profile, Document.embedding_profile.is_(None)
-        )
+    compatible_profile = compatible_embedding(profile)
     cosine_distance = Chunk.embedding.cosine_distance(query_vector)
     statement = (
         select(

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from answer_fixture import GroundedModelStub
+from answer_fixture import GroundedModelStub, render_fields
 from answer_fixture import comparison_column
 from sqlalchemy import delete, select
 
@@ -27,6 +27,7 @@ class MultiDocumentTests(unittest.TestCase):
         self.db.setUp()
         self.addCleanup(self.db.doCleanups)
         self.db.as_user(uuid4())
+        self.db.model.return_value = GroundedModelStub(lambda p: render_fields(p) if "Verified fields (JSON)" in p.to_messages()[-1].content else "Answer [1].")
         self.resolver = Mock()
         for target, value in (("rag.qa.process_query", process_query),
                               ("rag.query_processing._get_query_model", self.resolver)):
@@ -227,14 +228,14 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertNotRegex(result["answer"], "old.pdf|90|nghiệp \\| 6")
         self.assertIn("page 39", result["answer"])
 
-    def test_inventory_all_scoped_documents_with_real_history_and_no_model(self):
+    def test_inventory_all_scoped_documents_with_real_history_and_vectors(self):
         a = self.seed("Tổng quan\nKiến trúc là ngành học về thiết kế.\nChuyên ngành: Nội thất")
         duplicate = self.seed("Ngành: KIẾN TRÚC\nCó nhắc đến ngành Y khoa.")
         b = self.seed("Ngành: Ngôn ngữ Nhật\nHọc phần: Ngữ âm")
         self.seed("Ngành: Y khoa", active=False)
         self.seed("Ngành: Du lịch", audience="GV")
         self.seed("Ngành: Âm nhạc", category="khác")
-        with patch("rag.retrieval.embed_query") as embed:
+        with patch("rag.retrieval.embed_query", return_value=[1.0] + [0.0]*767) as embed:
             result = self.ask("VLU hiện có bao nhiêu ngành?", top_k=1,
                               filters={"category": "đào tạo", "audience": "SV"})
         self.assertTrue(result["answer"].startswith("Kho tài liệu hiện có thông tin về **2 ngành**.\n\n- "))
@@ -252,8 +253,8 @@ class MultiDocumentTests(unittest.TestCase):
             saved = session.scalar(select(Message).where(Message.role == "assistant"))
             self.assertEqual(saved.citations, result["sources"])
         self.resolver.assert_not_called()
-        self.db.model.assert_not_called()
-        embed.assert_not_called()
+        self.db.model.assert_called()
+        embed.assert_called()
         # Two authenticated users see the same active corpus.
         self.db.as_user(uuid4())
         other = self.ask("VLU có những ngành nào?", filters={"category": "đào tạo", "audience": "SV"})
@@ -289,7 +290,7 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertEqual(by_doc[str(unknown)]["recognition"], "unrecognized_declaration")
         self.assertEqual(by_doc[str(no_chunk)]["recognition"], "missing_opening_chunk")
         self.assertIsNone(by_doc[str(no_chunk)]["chunk_id"])
-        self.assertEqual(trace.searches, [])
+        self.assertTrue(trace.searches)
         self.assertIn("Chưa đủ bằng chứng", answer.answer)
 
     def test_major_code_at_rank_five_can_claim_a_context_slot_without_filler(self):
@@ -413,7 +414,8 @@ class MultiDocumentTests(unittest.TestCase):
                     version = SourceFileVersion(content_hash="b"*64, mime_type=doc.mime_type, byte_size=100)
                     doc.file_versions.append(version)
                 doc.chunks.append(Chunk(content=text, page_start=page, page_end=page,
-                                        chunk_index=i, source_file_version=version))
+                                        chunk_index=i, source_file_version=version,
+                                        embedding=[1.0] + [0.0] * 767))
             session.add(doc)
             return str(doc.id)
 
@@ -433,15 +435,15 @@ class MultiDocumentTests(unittest.TestCase):
              "và ngành Luật khóa 32 có bao nhiêu tín chỉ và được xếp vào học kỳ nào?")
         for majors in (["Luật K32"], ["Luật khóa 32", "Tài chính K31"], []):
             self.plan(majors)
-            with patch("rag.retrieval.embed_query") as embed:
+            with patch("rag.retrieval.embed_query", return_value=[1.0] + [0.0]*767) as embed:
                 result = self.ask(q)
-                embed.assert_not_called()
+                embed.assert_called()
             self.assertEqual([x["document_id"] for x in result["sources"]], [first, first, second, second])
             self.assertIn("Nghiên cứu và phát triển — 5 tín chỉ [1], học kỳ 5 [2]", result["answer"])
             self.assertIn("Kế toán — 3 tín chỉ [1], học kỳ 2 [2]", result["answer"])
             self.assertIn("Nghiên cứu và phát triển — 2 tín chỉ [3], học kỳ 6 [4]", result["answer"])
             self.assertIn("Kế toán — 4 tín chỉ [3], học kỳ 3 [4]", result["answer"])
-        self.db.model.assert_not_called()
+        self.db.model.assert_called()
 
         limited = self.ask(q, top_k=2)
         self.assertEqual([x["document_id"] for x in limited["sources"]], [first, second])
@@ -490,7 +492,7 @@ class MultiDocumentTests(unittest.TestCase):
                 self.assertIn("4 tín chỉ [2], học kỳ 7 [2]", b)
                 self.assertNotIn("Kế toán", b)
                 self.assertEqual([x["document_id"] for x in result["sources"]], [str(first), str(second)])
-        self.db.model.assert_not_called()
+        self.db.model.assert_called()
 
     def test_separate_credit_and_term_requests_keep_their_own_attributes(self):
         header = "\nTên học phần | Số tín chỉ | Học kỳ\n"
@@ -525,7 +527,7 @@ class MultiDocumentTests(unittest.TestCase):
             result = ask(wrong)
             self.assertEqual(result["answer"], NO_CONTEXT_MESSAGE)
             self.assertFalse(result["sources"])
-        self.db.model.assert_not_called()
+        self.db.model.assert_called()
 
     def test_unknown_paired_course_does_not_borrow_shared_title(self):
         self.seed("Ngành: Luật\nKhóa: K31\nHọc phần\nTC\nKế toán\n3")
@@ -573,7 +575,7 @@ class MultiDocumentTests(unittest.TestCase):
         result = self.ask(question)
         self.assertIn("tín chỉ chưa xác minh, học kỳ 6 [1]", result["answer"])
         self.assertNotRegex(result["answer"], r"\d tín chỉ")
-        self.db.model.assert_not_called()
+        self.db.model.assert_called()
 
     def test_table_scope_respects_filters_missing_cohort_and_longest_title(self):
         eligible = self.seed("Ngành: Luật\nKhóa: K31\nHọc phần\nTC\nKế toán\n2\nKế toán nâng cao\n4")
@@ -762,7 +764,7 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertIn("Phân tích rủi ro — 5 tín chỉ [1], học kỳ 3 [1]", result["answer"])
         self.assertIn("Điều kiện thương mại — 4 tín chỉ [1], học kỳ 2 [1]", result["answer"])
         self.assertEqual(len(result["sources"]), 1)
-        self.db.model.assert_not_called()
+        self.db.model.assert_called()
 
     def test_citation_request_keeps_the_selected_cohort_and_both_source_pages(self):
         selected = self.seed_curriculum_pages(
@@ -806,7 +808,7 @@ class MultiDocumentTests(unittest.TestCase):
                             "Hãy trích dẫn nguyên văn và ghi số dòng.", "Hãy so sánh với K32."):
             self.assertEqual(catalog.code_requests(lookup + " " + instruction), [])
 
-    def test_cross_page_code_is_scoped_and_works_without_the_provider(self):
+    def test_cross_page_code_is_scoped_and_works_without_query_rewriting(self):
         document = self.seed_curriculum_pages(
             "1\nTrường Đại học Văn Lang\nChương trình đào tạo\nNgành đào tạo: Thiết kế công nghiệp   Mã số: 7210402",
             "Theo Quy chế tuyển sinh năm 2021\nLƯU ĐỒ CHƯƠNG TRÌNH MÔN HỌC NGÀNH TKCN - K27",
@@ -1002,7 +1004,7 @@ class MultiDocumentTests(unittest.TestCase):
         self.seed("Ngành: Quản trị kinh doanh\nKhóa: K26\nMã ngành: 7777777", audience="GV")
         self.plan(["Kỹ thuật phần mềm K26", "Quản trị kinh doanh K26"], topic="Mã ngành")
         question = "Mã ngành đào tạo của ngành Quản trị kinh doanh K26 và ngành Kỹ thuật phần mềm K26 lần lượt là gì?"
-        provider = patch("rag.retrieval.embed_query", side_effect=TimeoutError)
+        provider = patch("rag.retrieval.embed_query", return_value=[1.0] + [0.0]*767)
         embedding = provider.start()
         self.addCleanup(provider.stop)
         for channel in ("direct", "stream"):
@@ -1018,8 +1020,8 @@ class MultiDocumentTests(unittest.TestCase):
             self.assertIn("7480103 [2]", result["answer"])
             self.assertEqual([s["document_id"] for s in result["sources"]], ids)
             self.assertEqual([s["page_start"] for s in result["sources"]], [1, 1])
-        embedding.assert_not_called()
-        self.db.model.assert_not_called()
+        embedding.assert_called()
+        self.db.model.assert_called()
 
     def test_code_lookup_missing_or_conflicting_cohort_never_borrows_another_code(self):
         ids = self.seed_compiled_programs()
@@ -1053,7 +1055,7 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertIn("7480103 [1]", result["answer"])
         self.assertIn("4 years [1]", result["answer"])
         self.assertEqual([s["document_id"] for s in result["sources"]], ids[1:])
-        self.db.model.assert_not_called()
+        self.db.model.assert_called()
 
     def test_compiled_cover_requires_delimited_subject_and_school(self):
         for header in ("Chương trình đào tạo\nngành Kiến trúc",
@@ -1392,13 +1394,13 @@ class MultiDocumentTests(unittest.TestCase):
                       "Tài liệu trích dẫn không công bố tổng số tín chỉ [2]. |", first["answer"])
         streamed = self.db.client.post("/questions/stream", json={"question": question, "request_id": str(uuid4())})
         frames = [json.loads(line[6:]) for line in streamed.text.splitlines() if line.startswith("data: ")]
-        self.assertEqual([f["stage"] for f in frames if "stage" in f], ["query", "retrieval", "validation"])
+        self.assertEqual([f["stage"] for f in frames if "stage" in f], ["query", "retrieval", "generation", "validation"])
         result = frames[-1]["response"]
         self.assertEqual((result["answer"], result["sources"]), (first["answer"], first["sources"]))
         self.assertNotIn("| 5 năm", first["answer"])
         self.assertNotIn("| 6 năm", first["answer"])
         self.assertEqual([row["document_id"] for row in first["sources"]], list(map(str, sheets)))
-        self.db.model.assert_not_called()
+        self.db.model.assert_called()
 
     def test_switch_followup_and_ambiguous_referent_use_owned_history(self):
         self.seed("Ngành: Kiến trúc")
@@ -1456,7 +1458,7 @@ class MultiDocumentTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 200)
         frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
-        self.assertEqual([f["stage"] for f in frames if "stage" in f], ["query", "retrieval", "validation"])
+        self.assertEqual([f["stage"] for f in frames if "stage" in f], ["query", "retrieval", "generation", "validation"])
         result = frames[-1]["response"]
         self.assertTrue(result["answer"].startswith("Đã xác minh 2 ngành"))
         self.assertIn("- Kiến trúc [1]\n- Marketing [2]", result["answer"])
@@ -1595,7 +1597,7 @@ class MultiDocumentTests(unittest.TestCase):
             "requested_answer_language": "vi",
             "major_queries": [{"major": "Software Engineering", "question": question}],
         }
-        self.db.model.side_effect = AssertionError("Labeled fields should not require answer generation")
+        self.db.model.reset_mock()
         direct = self.ask(question)
         self.assertIn("The major code is 7480999", direct["answer"])
         self.assertIn("3.5 years", direct["answer"])
