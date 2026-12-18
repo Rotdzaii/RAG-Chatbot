@@ -22,6 +22,7 @@ from rag.qa_diagnostics import QuestionDiagnostics, observe_search
 from rag.query_contract import MajorQuery
 from rag.retrieval import RetrievedChunk, curriculum_course
 from rag.question_outcomes import Outcome, Resolution, combine_resolutions
+from rag.curriculum_sections import outcome_definition_patterns
 from rag.source_metadata import RetrievalFilters
 from rag.verified_generation import generate_verified
 
@@ -620,6 +621,7 @@ def answer_by_major(
             pattern for trigger, pattern in _PROGRAM_FACTS
             if not criteria and not course and re.search(trigger, question_scope, re.I)
         )
+        definitions = () if course else outcome_definition_patterns(original_question)[:top_k]
         related_heading = _career_course_heading(original_question) if facets else None
         if related_heading:
             facets = (related_heading, *facets)
@@ -630,7 +632,7 @@ def answer_by_major(
                 session=session, filters=filters, top_k=candidate_limit,
                 subject_headers=tuple(entry.header_ids),
                 declared_field_pattern=field.search_pattern if field else None,
-                course=course, evidence_patterns=(*facets, *fact_patterns), related_heading=related_heading,
+                course=course, evidence_patterns=(*definitions, *facets, *fact_patterns), related_heading=related_heading,
             ) if entry else None
             query = _search_query(name, search_question, criterion)
             with observe_search(diagnostics, name, criterion, part.question, query,

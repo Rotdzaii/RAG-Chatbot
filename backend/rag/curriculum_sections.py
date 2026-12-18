@@ -83,6 +83,19 @@ def _continues(text, end):
     return bool(_IDENTIFIER.search(tail))
 
 
+def outcome_definition_patterns(question: str) -> tuple[str, ...]:
+    """Reserve retrieval slots for definitions, not numbers in a mapping matrix."""
+    codes = dict.fromkeys((label.lower(), int(number)) for label, number in
+                          re.findall(r"\b([ep]lo)[ \t-]*([0-9]{1,3})\b(?!\.[0-9])", question, re.I))
+    # Shared PostgreSQL/Python syntax. Match an entire identifier followed by
+    # definition text, including a label and definition on consecutive lines.
+    return tuple(
+        rf"(?:^|[\r\n])[ \t]*{label}[ \t-]*0*{number}(?=[ \t:\r\n])"
+        r"[ \t]*:?[ \t]*(?:\r?\n[ \t]*)?(?![ep]lo[ \t-]*[0-9])[a-zà-ỹ]"
+        for label, number in codes if number
+    )
+
+
 def outcome_total(text: str) -> tuple[str, int] | None:
     """Count a single series of defined outcomes, never a prefix, PI or matrix."""
     headings = list(OUTCOMES.finditer(text))
@@ -112,7 +125,10 @@ def outcome_claims_supported(clause: str, excerpts: list[str], chunks=None) -> b
     # Never join excerpts without verified document, version and order metadata.
     totals = {int(a or b) for a, b in _COUNT.findall(clause)}
     if not totals:
-        return True
+        # An identifier in a mapping matrix, or a different numbered row, does
+        # not establish the definition. Keep the semantic claim check as well.
+        return all(any(re.search(pattern, source.lower()) for source in excerpts)
+                   for pattern in outcome_definition_patterns(clause))
     if chunks:
         ordered = sorted(chunks, key=lambda c: c.chunk_index)
         if len({(c.document_id, c.source_file_version_id) for c in ordered}) != 1:

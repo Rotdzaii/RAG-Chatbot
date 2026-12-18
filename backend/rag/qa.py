@@ -16,7 +16,8 @@ from rag.verified_generation import generate_verified, retrieve_facts
 from rag.langchain_retriever import as_sources
 from rag.major_answers import answer_by_major, answer_cohort_codes
 from rag.program_fields import PROGRAM_CODE_FIELD
-from rag.program_scope import bind_programs, followup_context, normalize_parts
+from rag.program_scope import bind_programs, followup_context, normalize_parts, series_queries
+from rag.program_totals import TOTAL_FIELD, compare_program_totals, wants_program_totals
 from rag.program_synthesis import answer_joint, wants_joint
 from rag.major_catalog import MajorCatalog, major_key, read_major_catalog
 from rag.qa_diagnostics import QuestionDiagnostics, observe_search
@@ -496,6 +497,18 @@ def _answer_internal(
     config = {"callbacks": [LangChainTraceHandler()]} if getattr(settings, "rag_trace_enabled", False) else None
     parts = query_result.major_queries
     codes = []
+    series = ()
+    totals = False
+    field_pattern = None
+    if (len(question) <= 2000 and not curriculum and not query_result.external_parts and catalog and
+            query_result.scope in ("answer", "compare")):
+        totals = (query_result.answer_language in (None, "vi") and wants_program_totals(question, catalog))
+        if totals or (query_result.scope == "compare" and len(parts) >= 2):
+            series = series_queries(catalog, parts, question)
+        if series:
+            parts = series
+        elif totals and len(names := catalog.named_in(question)) >= 2:
+            parts = tuple(MajorQuery(major=name, question=question) for name in names)
     if query_result.scope in ("answer", "compare") and (
         parts or (_PROGRAM_CONTEXT.search(question) and (
             curriculum_course(question) or curriculum_course(standalone)
@@ -542,7 +555,7 @@ def _answer_internal(
     elif query_result.scope == "inventory" or parts:
         if len(parts) > top_k:
             return _clarification(query_result, f"Bạn muốn ưu tiên tối đa {top_k} ngành nào trong lượt này?")
-        if len(set(codes) if codes else {major_key(part.major) for part in parts}) != len(parts):
+        if not series and len(set(codes) if codes else {major_key(part.major) for part in parts}) != len(parts):
             return _clarification(query_result, "Bạn muốn hỏi về những ngành nào?")
         notify("retrieval")
         mark_executed("internal")
@@ -560,6 +573,7 @@ def _answer_internal(
                 resolution = Resolution(Outcome.ANSWERED)
         elif codes:
             structured = True
+            field_pattern = PROGRAM_CODE_FIELD
             answer, sources, resolution = answer_cohort_codes(
                 session, catalog, codes, query_result.answer_language, filters, top_k,
             )
@@ -574,14 +588,19 @@ def _answer_internal(
             joint = len(parts) > 1 and wants_joint(question)
             language = query_result.answer_language
             scope_question = followup_context(catalog, parts, question, history)
+            compare_totals = totals and len(parts) > 1
             scope = bind_programs(session, catalog, parts, scope_question, filters,
-                                  collect=joint or wants_course_facts(question))
+                                  collect=compare_totals or joint or wants_course_facts(question))
             if scope is None:
                 return _clarification(query_result, "Which cohort belongs to each major?" if language == "en"
                                       else "Bạn muốn tra khóa nào cho từng ngành?")
             if diagnostics is not None:
                 diagnostics.plan["major_queries"] = [part.model_dump() for part in scope.parts]
-            direct = answer_courses(scope, catalog, question, language, top_k)
+            if compare_totals:
+                direct = compare_program_totals(scope, top_k)
+                field_pattern = TOTAL_FIELD
+            else:
+                direct = answer_courses(scope, catalog, question, language, top_k)
             structured = direct is not None
             if direct and direct[2].outcome == Outcome.CLARIFY:
                 return _clarification(query_result, direct[0])
@@ -625,7 +644,7 @@ def _answer_internal(
         fact_question = standalone if query_result.history_used or query_result.external_parts else question
         if curriculum is None:
             sources = retrieve_facts(session, fact_question, sources, filters,
-                                     top_k, diagnostics, field_pattern=PROGRAM_CODE_FIELD if codes else None)
+                                     top_k, diagnostics, field_pattern=field_pattern)
         answer, resolution = generate_verified(
             fact_question, answer, sources, resolution, query_result.answer_language, diverse_answers, config,
         )

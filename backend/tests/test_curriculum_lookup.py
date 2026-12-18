@@ -1,13 +1,15 @@
 """Document-only curriculum lookups, using real routing, storage, citations and SSE."""
 import json
+import re
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
 import test_source_activation as fixture
 from answer_fixture import GroundedModelStub, render_fields
-from rag.query_contract import QueryProcessingResult
+from rag.curriculum_sections import outcome_definition_patterns
 from rag.langchain_pipeline import NO_CONTEXT_MESSAGE
+from rag.query_contract import MajorQuery, QueryProcessingResult
 
 
 QUESTION = "CÁC MÔN CƠ SỞ THUỘC KHỐI NGÀNH thiết kế phần mềm k27 là những môn gì ?"
@@ -53,6 +55,70 @@ class CurriculumLookupTests(unittest.TestCase):
     def missing(self, response):
         self.assertEqual(response["answer"], NO_CONTEXT_MESSAGE)
         self.assertEqual(response["sources"], [])
+
+    def test_numbered_outcomes_prefer_definitions_over_matrices_and_other_codes(self):
+        from rag.claim_checks import claims_supported
+
+        first, second = outcome_definition_patterns("So sánh ELO2 và PLO 013 với ELO02")
+        self.assertRegex("nội dung\nelo 02: Xây dựng giải pháp".lower(), first)
+        self.assertRegex("plo13\nĐánh giá năng lực".lower(), second)
+        for other in ("elo20: học", "elo 2.1: học", "plo 2: học", "elo 2 elo 3", "ví dụ elo2: học"):
+            self.assertIsNone(re.search(first, other))
+        self.assertFalse(outcome_definition_patterns("PLO 2.1"))
+        claim = "PLO 3 đề cập đến tự học [1]."
+        self.assertTrue(claims_supported(claim, {1: "PLO03\nTự học"}))
+        for wrong in ("PLO 30: Tự học", "ELO3: Tự học", "PLO3 PLO4 PLO5", "PLO2: Tự học"):
+            self.assertFalse(claims_supported(claim, {1: wrong}))
+
+    def test_cross_cohort_totals_rebind_in_user_order_and_reject_wrong_derived_amount(self):
+        for key, value in (("K33", 121), ("K34", 129)):
+            self.db.seed(filename=f"{key}.txt", content=(
+                f"Ngành: Tài chính\nKhóa: {key}\nKhối lượng: {value} tín chỉ tích lũy "
+                "và 9 tín chỉ thể chất không tích lũy.").encode())
+        question = "Tổng tín chỉ tích lũy của ngành Tài chính K34 và K33 chênh lệch bao nhiêu?"
+        self.query.side_effect = None
+        self.query.return_value = QueryProcessingResult(
+            "search", question, None, False, 1, scope="compare", answer_language="vi",
+            major_queries=tuple(MajorQuery(major="Tài chính", question=f"Tổng tín chỉ {key}?")
+                                for key in ("K33", "K34")),
+            comparison_criteria=("Tổng tín chỉ",),
+        )
+        result = self.ask(question)
+        self.assertIn("Tài chính K34 có 129 tín chỉ [1]", result["answer"])
+        self.assertIn("Tài chính K33 có 121 tín chỉ [2]", result["answer"])
+        self.assertIn("Tài chính K34 nhiều hơn 8 tín chỉ [1][2]", result["answer"])
+        self.assertEqual([s["filename"] for s in result["sources"]], ["K34.txt", "K33.txt"])
+        self.db.model.return_value = GroundedModelStub(lambda p: render_fields(p).replace("hơn 8", "hơn 9"))
+        self.missing(self.ask(question))
+
+    def test_program_totals_require_two_verified_declarations_and_vector_results(self):
+        self.db.seed(content="Ngành: Mỹ thuật\nKhóa: K31\nTổng khối lượng: 120 tín chỉ".encode())
+        self.db.seed(filename="b.txt", content=(
+            "Ngành: Kinh tế\nKhóa: K31\n1. Khối lượng kiến thức toàn khóa:\n120 tín chỉ").encode())
+        q = "So sánh tổng số tín chỉ toàn khóa của Mỹ thuật K31 và Kinh tế K31."
+        result = self.ask(q)
+        self.assertIn("bằng nhau", result["answer"])
+        self.assertEqual(len(result["sources"]), 2)
+        limited = self.ask(q, top_k=1)
+        self.assertIn("tối đa 1", limited["answer"])
+        self.assertFalse(limited["sources"])
+        self.missing(self.ask(q.replace("Kinh tế K31", "Kinh tế K32")))
+        with patch("rag.verified_generation.retrieve_chunks", return_value=[]):
+            self.missing(self.ask(q))
+        self.db.seed(filename="conflict.txt", content=(
+            "Ngành: Kinh tế\nKhóa: K31\nTổng số tín chỉ: 150 tín chỉ").encode())
+        self.missing(self.ask(q))
+
+    def test_no_totals_from_examples_subtotals_or_contradictory_sources(self):
+        self.db.seed(content="Ngành: Mỹ thuật\nKhóa: K31\nTổng khối lượng: 120 tín chỉ".encode())
+        for idx, text in enumerate((
+                "Ví dụ\nTổng số tín chỉ: 110 tín chỉ",
+                "Học kỳ 1\nTổng số tín chỉ: 12 tín chỉ",
+                "Tổng tích lũy: 122 tín chỉ\nTổng khối lượng: 140 tín chỉ",
+                "Khối lượng: 35 tín chỉ", "Không có tổng số tín chỉ: 120 tín chỉ"), 32):
+            with self.subTest(text=text):
+                self.db.seed(filename=f"{idx}.txt", content=f"Ngành: Mỹ thuật\nKhóa: K{idx}\n{text}".encode())
+                self.missing(self.ask(f"So sánh tổng số tín chỉ ngành Mỹ thuật K31 và K{idx}."))
 
     def test_ambiguous_major_needs_choice_before_listing(self):
         self.db.seed(content=(ART + "CÁC MÔN CƠ SỞ THUỘC KHỐI NGÀNH\n71MATH20012: Toán, 2TC\n"

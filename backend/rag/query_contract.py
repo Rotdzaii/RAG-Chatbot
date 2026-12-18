@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic_core import PydanticCustomError
 
 from rag.ollama_models import DEFAULT_LLM_MODEL, DEFAULT_OLLAMA_TIMEOUT
 
@@ -187,7 +188,7 @@ class QueryDecision(BaseModel):
             if self.include_internal and (self.standalone_query is None or not self.standalone_query.strip()):
                 raise ValueError("search requires standalone_query")
             if not self.include_internal and not self.external_parts:
-                raise ValueError("search requires at least one question part")
+                raise PydanticCustomError("missing_search_route", "search requires at least one question part")
             self.standalone_query = self.standalone_query.strip() if self.standalone_query else None
             self.clarification = None
             if self.scope == "inventory" and self.major_queries:
