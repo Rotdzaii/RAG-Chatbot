@@ -4,6 +4,7 @@ import re
 from typing import Sequence
 
 from rag.claim_checks import claims_supported
+from rag.curriculum_credits import CreditRequest, answer_credits, credit_request
 from rag.curriculum_hours import answer_hours
 from rag.curriculum_sections import NEXT_SECTION, OUTCOMES, outcome_total, read_section
 from rag.langchain_pipeline import no_context_message
@@ -33,6 +34,8 @@ class CurriculumRequest:
     cohort: str
     followup: bool = False
     label: str | None = None
+    credits: CreditRequest | None = None
+    unit: str = "tiết"
 
 
 def _topic(text: str) -> str | None:
@@ -42,7 +45,7 @@ def _topic(text: str) -> str | None:
         if re.search(r"\b(?:(?:chuẩn đầu ra|cđr|[ep]lo)\s*(?:(?:số|thứ)\s*)?\d+|kiến thức|kỹ năng|tự chủ|trách nhiệm|liệt kê|nội dung|gồm những)\b", text):
             return None
         return "outcome_count"
-    if "tiết lên lớp" in text and _NUMBER.search(text):
+    if re.search(r"\b(?:tiết|giờ) lên lớp\b", text) and _NUMBER.search(text):
         for key, label in (("general", "đại cương"), ("professional", "chuyên nghiệp")):
             if label in text:
                 return key
@@ -91,6 +94,10 @@ def curriculum_request(question: str, history: Sequence[HistoryMessage],
         start, stop, display = mentions[0]
         name = major_key(display)
         intent = text[:start] + " " + text[stop:]
+        # Bind arithmetic to the exact catalog mention, never to a rewritten major.
+        scope_free = _COHORT.sub(" ", text[:start].removesuffix("ngành ") + " " + text[stop:])
+        if credits := credit_request(scope_free):
+            return CurriculumRequest("credits", name, "k" + cohorts[0], credits=credits)
     else:
         # An unknown name may suggest an ambiguity, never select a similar major.
         intent = text
@@ -101,7 +108,8 @@ def curriculum_request(question: str, history: Sequence[HistoryMessage],
     labels = re.findall(r"\b([ep]lo)s?\b", intent)
     if len(set(labels)) > 1:
         return None
-    return CurriculumRequest(topic, name, "k" + cohorts[0], label=labels[0].upper() if labels else None)
+    return CurriculumRequest(topic, name, "k" + cohorts[0], label=labels[0].upper() if labels else None,
+                             unit="giờ" if "giờ lên lớp" in intent else "tiết")
 
 
 def _foundation(content: str, group: bool) -> list[str]:
@@ -239,6 +247,7 @@ _HINTS = {
     "programs": r"chương trình khác trong khóa học",
     "foundation": r"cơ sở[ \r\n]+(thuộc[ \r\n]+)?khối",
     "major_foundation": r"cơ sở ngành",
+    "credits": r"cấu trúc chương trình|cơ cấu tín chỉ|bắt buộc */ *(lựa chọn|tự chọn)|chuyên nghiệp gồm",
 }
 _HOURS_HINTS = (r"cấu trúc theo khối kiến thức", r"khối lượng kiến thức toàn khóa", r"lt: lý thuyết")
 
@@ -248,7 +257,7 @@ def curriculum_evidence(session, request, catalog, filters, top_k, query, diagno
     if not candidates and request.topic == "foundation" and " và " not in request.name:
         candidates = {name for name in catalog.majors if _pairs(name) & _pairs(request.name)}
     headers = {header for name in candidates for header in catalog.majors[name].header_ids}
-    records = [r for r in read_program_records(session, filters, headers=headers)
+    records = [r for r in read_program_records(session, filters, headers=headers, collect=bool(request.credits))
                if r.name and r.cover and not (r.mixed_versions or r.ambiguous or r.gaps)
                and set(r.cohorts) == {request.cohort}]
     exact = [r for r in records if major_key(r.name) == request.name]
@@ -270,13 +279,16 @@ def curriculum_evidence(session, request, catalog, filters, top_k, query, diagno
                             candidate_limit=max(10, top_k), context_budget=top_k) as obs:
             hits = retrieve_chunks(session, query, top_k=max(10, top_k), filters=filters,
                                    subject_headers=(record.cover.chunk_id,), evidence_patterns=hints)
+            inventory = record.passages or ()
             record.passages = adjacent_chunks(session, hits, 20 if hours else top_k - 1, filters)
             result = None
             if record.passages:
                 if request.topic == "outcome_count":
                     result = _count_outcomes(record, top_k, request.label)
+                elif request.credits:
+                    result = answer_credits(record, request.credits, top_k, inventory=inventory)
                 elif hours:
-                    result = answer_hours(session, record, request.topic, top_k, filters)
+                    result = answer_hours(session, record, request.topic, top_k, filters, unit=request.unit)
                 else:
                     result = _list(record, request.topic, top_k)
             if result and any(c.cosine_distance is not None for c in result[1]):

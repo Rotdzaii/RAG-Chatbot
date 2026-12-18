@@ -147,6 +147,22 @@ class QueryProcessingTests(unittest.TestCase):
                     self.assertEqual(result.answer_language, expected)
                     self.assertEqual(result.search_query, vietnamese)
 
+    def test_parallel_first_questions_use_complete_profiles_and_ignore_unsupported_guess(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from rag.answer_language import detect_language
+
+        vi = ("Ngành Quản trị kinh doanh K27, nếu cộng cả phần bắt buộc và phần lựa chọn "
+              "của riêng khối cơ sở ngành thì được tổng cộng bao nhiêu tín chỉ? Ghi rõ phép cộng.")
+        en = "How many credits must I earn to complete the compulsory foundation courses?"
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            self.assertEqual(list(pool.map(detect_language, [vi, en] * 10)), ["vi", "en"] * 10)
+        model, _ = query_model_returning(QueryDecision(action="search", standalone_query=vi, answer_language="cy"))
+        with patch("rag.query_processing._get_query_model", return_value=model):
+            self.assertEqual(process_query(vi, []).answer_language, "vi")
+            with patch("rag.query_processing.detect_language", return_value="cy"):
+                self.assertEqual(process_query(vi, []).answer_language, "vi")
+                self.assertEqual(process_query(en, []).answer_language, "en")
+
     def test_provider_failure_is_distinct_and_logs_no_content(self) -> None:
         model, structured = query_model_returning({})
         provider_error = ResponseError(

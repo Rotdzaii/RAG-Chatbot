@@ -99,6 +99,54 @@ class CurriculumLookupTests(unittest.TestCase):
             SECTIONS.replace("sản phẩm", "sản phẩm [99]")).encode())
         self.missing(self.ask(JOBS.replace("k28", "k29")))
 
+    def test_sibling_credit_sum_is_scoped_and_bound_to_the_verified_operands(self):
+        self.db.seed(content=("Ngành: Tài chính\nKhóa: K31\nCấu trúc chương trình\n"
+                              "Khối chuyên nghiệp gồm cơ sở ngành (18 tín chỉ), kiến thức ngành (21 tín chỉ) "
+                              "và chuyên sâu (6 tín chỉ).").encode())
+        self.db.seed(filename="other.txt", content=("Ngành: Tài chính\nKhóa: K30\n"
+                     "Cơ sở ngành: 25 tín chỉ\nKiến thức ngành: 20 tín chỉ").encode())
+        q = ("Ngành Tài chính K31, nếu chỉ cộng số tín chỉ của khối cơ sở ngành và "
+             "khối kiến thức ngành thì được tổng cộng bao nhiêu tín chỉ? Ghi rõ phép cộng.")
+        result = self.ask(q)
+        self.assertIn("18 + 21 = 39 tín chỉ", result["answer"])
+        self.assertEqual(len(result["sources"]), 1)
+        for wrong in ("39 tín chỉ", "18 + 21", "Cơ sở ngành 18", "[1]"):
+            with self.subTest(wrong=wrong):
+                self.db.model.return_value = GroundedModelStub(lambda p: render_fields(p).replace(wrong, "40"))
+                self.missing(self.ask(q))
+
+    def test_paired_fields_keep_the_column_order_and_require_one_version(self):
+        self.db.seed(content=("Ngành: Kế toán\nKhóa: K32\nCấu trúc chương trình\n"
+                              "Cơ sở ngành lựa chọn / bắt buộc: 6 / 23 tín chỉ\n"
+                              "Chuyên ngành bắt buộc / lựa chọn: 17 / 9 tín chỉ").encode())
+        q = ("Ngành Kế toán K32, nếu cộng cả phần bắt buộc và phần lựa chọn của riêng "
+             "khối cơ sở ngành thì được tổng cộng bao nhiêu tín chỉ? Ghi rõ phép cộng.")
+        result = self.ask(q)
+        self.assertIn("Cơ sở ngành bắt buộc 23 tín chỉ", result["answer"])
+        self.assertIn("23 + 6 = 29 tín chỉ", result["answer"])
+        self.db.seed(filename="other.txt", content=("Ngành: Kế toán\nKhóa: K32\n"
+                     "Cơ sở ngành bắt buộc / lựa chọn: 21 / 8 tín chỉ").encode())
+        self.missing(self.ask(q))
+
+    def test_split_legend_with_complete_hour_columns_and_exact_units(self):
+        from rag.ingestion import ingest_document
+        from rag.curriculum_hours import _expanded_table
+        pages = [
+            "Ngành: Toán học\nKhóa: K30\nKhối lượng kiến thức toàn khóa: 15 tín chỉ\n"
+            "Cấu trúc theo khối kiến thức\n" + EXPANDED + "\nLT: lý thuyết",
+            "TH: thực hành\nTT: thực tế",
+        ]
+        with patch("rag.extraction._read_pdf_pages", return_value=pages), self.db.sessions() as session:
+            ingest_document(session, "hours.pdf", "application/pdf", b"original")
+        q = "Tổng số giờ lên lớp của kiến thức giáo dục đại cương ngành Toán học K30 là bao nhiêu?"
+        with patch("rag.curriculum_hours._read_table", return_value=_expanded_table([(1, pages[0])])) as parse:
+            result = self.ask(q)
+            parse.assert_called_once_with(b"original", 1, 1)
+            self.assertIn("75 giờ lên lớp", result["answer"])
+            self.assertIn("15 giờ lý thuyết", result["answer"])
+            self.assertEqual([s["page_start"] for s in result["sources"]], [1])
+            self.missing(self.ask(q.replace("giờ", "tiết")))
+
     def test_credits_are_not_class_hours(self):
         self.db.seed(content=(ART + "1. Kiến thức giáo dục đại cương 41\n"
                               "2. Kiến thức giáo dục chuyên nghiệp 27").encode())
@@ -309,6 +357,90 @@ class CurriculumLookupTests(unittest.TestCase):
         self.db.seed(content=(ART.replace("27", "28") + SECTIONS.replace("2. Chương", "3. Chương")).encode())
         self.missing(self.ask(EXTRAS))
         self.missing(self.ask(QUESTION))
+
+
+
+EXPANDED = """Thứ tự số giờ: tổng / lý thuyết / thực hành / đồ án / thực tập.
+Mã học phần | Tên học phần | Tín chỉ | Học kỳ | BB/TC | Số giờ
+I. Kiến thức giáo dục đại cương 3 tín chỉ
+I.1 Nền tảng 3 tín chỉ
+71TEST10013 | Môn A | 3 | 1 | BB | 75 / 15 / 30 / 30 / –
+II. Kiến thức giáo dục chuyên nghiệp 12 tín chỉ
+71DEMO10012 | Môn B | 12 | 3 | BB | 180 / 180 / – / – / –"""
+
+
+class DerivedEvidenceTests(unittest.TestCase):
+    def test_explicit_columns_can_move_but_totals_and_subtotals_must_reconcile(self):
+        from rag.curriculum_hours import _expanded_table, _validated_groups
+        def parse(text):
+            return _validated_groups(_expanded_table([(1, text)]), 15)
+        moved = EXPANDED.replace("tổng / lý thuyết", "LT / tổng").replace("75 / 15", "15 / 75")
+        row = parse(moved)["đại cương"][0]
+        self.assertEqual((row.unit, row.lecture, row.practice, row.outside), ("giờ", 15, 60, 0))
+        for original, bad in (
+            ("75 / 15", "90 / 15"), ("75 / 15 / 30 / 30", "75 / – / – / –"),
+            ("Nền tảng 3", "Nền tảng 2"), ("71DEMO10012", "71TEST10013"),
+            ("thực tập.", "đồ án."), ("Số giờ", "Số tiết"), ("BB | 75", "TC | 75"),
+            ("180 / 180 / – / – / –", "180 / 180 / – / –"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(EXPANDED.replace(original, bad))
+
+    def test_counts_require_the_complete_section_and_distinct_rows(self):
+        from rag.curriculum_credits import credit_request, answer_credits
+        from rag.program_evidence import ProgramRecord
+        from rag.retrieval import RetrievedChunk
+        from dataclasses import replace
+        doc, version = uuid4(), uuid4()
+        content = ("Cơ sở ngành / 8 tín chỉ\nMã học phần | Tên học phần | Tín chỉ | Học kỳ\n"
+                   "BIO101 | Sinh học | 3 | 1\nBIO102 | Di truyền | 3 | 1\nBIO103 | Sinh thái | 2 | 2\n"
+                   "Kiến thức ngành / 9 tín chỉ\n")
+        chunk = RetrievedChunk(uuid4(), doc, "program.pdf", 0, content, .1, 1, 1, source_file_version_id=version)
+        record = ProgramRecord(doc, "program.pdf", None, "digest", cover=chunk, passages=[chunk])
+        plan = credit_request("Trong khối cơ sở ngành có bao nhiêu học phần 3 tín chỉ?")
+        self.assertIn("2 học phần 3 tín chỉ", answer_credits(record, plan, 1)[0])
+        for broken in (content.replace("BIO102", "BIO101"), content.split("Kiến thức ngành")[0],
+                       content.replace("8 tín chỉ", "9 tín chỉ"), content.replace(" | 2 | 2", " | — | 2")):
+            record.passages = [replace(chunk, content=broken)]
+            self.assertIsNone(answer_credits(record, plan, 1))
+        record.passages = [replace(chunk, content="1. Cơ sở ngành (6 tín chỉ)\nHọc phần\nTín chỉ\n"
+                                   "Học phần A\n3\nHọc phần B\n3\n2. Chuyên ngành")]
+        self.assertIn("2 học phần 3 tín chỉ", answer_credits(record, plan, 1)[0])
+
+    def test_derived_credit_operations_require_typed_non_overlapping_operands(self):
+        from rag.curriculum_credits import credit_request, answer_credits
+        from rag.program_evidence import ProgramRecord
+        from rag.retrieval import RetrievedChunk
+        doc, version = uuid4(), uuid4()
+        content = "Đại cương: 30 tín chỉ\nChuyên nghiệp: 90 tín chỉ"
+        chunk = RetrievedChunk(uuid4(), doc, "program.pdf", 0, content, .1, 1, 1, source_file_version_id=version)
+        record = ProgramRecord(doc, "program.pdf", None, "digest", cover=chunk, passages=[chunk])
+        for query, result in (
+            ("tổng tín chỉ của đại cương và chuyên nghiệp", "30 + 90 = 120"),
+            ("đại cương chênh lệch bao nhiêu tín chỉ với chuyên nghiệp", "90 − 30 = 60"),
+            ("số tín chỉ chuyên nghiệp trừ đại cương", "90 − 30 = 60"),
+            ("so sánh số tín chỉ đại cương và chuyên nghiệp", "30 < 90"),
+            ("tín chỉ đại cương chiếm bao nhiêu phần trăm so với chuyên nghiệp", "33,33%"),
+        ):
+            with self.subTest(query=query):
+                plan = credit_request(query)
+                self.assertIsNotNone(plan)
+                self.assertIn(result, answer_credits(record, plan, 1)[0])
+        for invalid in ("đại cương và đại cương", "cơ sở ngành và chuyên nghiệp",
+                        "đại cương và 5 tiết", "cơ sở ngành và học phí", "đại cương và chuyên nghiệp trừ 1",
+                        "đại cương và chuyên nghiệp và điểm rèn luyện", "cơ sở ngành và kiến thức ngành của K99"):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(credit_request("tổng tín chỉ " + invalid))
+        from dataclasses import replace
+        plan = credit_request("tổng tín chỉ đại cương và chuyên nghiệp")
+        for bad in [replace(chunk, content="Đại cương: 29 tín chỉ"), replace(chunk, document_id=uuid4()),
+                    replace(chunk, source_file_version_id=uuid4())]:
+            record.passages = [chunk, bad]
+            self.assertIsNone(answer_credits(record, plan, 2))
+        for unsupported in ("Đại cương: 30 tín chỉ\nHọc kỳ 9: 90 tín chỉ", "Đại cương: 30 tín chỉ\n"
+                            "Chuyên nghiệp: 90 giờ", "Ví dụ đại cương: 30 tín chỉ\nChuyên nghiệp: 90 tín chỉ"):
+            record.passages = [replace(chunk, content=unsupported)]
+            self.assertIsNone(answer_credits(record, plan, 1))
 
 
 class ClassHoursTests(unittest.TestCase):

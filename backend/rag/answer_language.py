@@ -4,10 +4,21 @@ import re
 from locale import locale_alias
 from unicodedata import normalize
 
-from langdetect import DetectorFactory, LangDetectException, detect_langs
+from langdetect import DetectorFactory, LangDetectException
+from langdetect.detector_factory import PROFILES_DIRECTORY
 
 
-DetectorFactory.seed = 0
+# The library's global factory is visible to other threads before profile
+# loading completes. Build our own under the import lock. Each request gets
+# a fresh detector, sharing only the fully populated language profiles.
+def _load_profiles() -> DetectorFactory:
+    factory = DetectorFactory()
+    factory.set_seed(0)
+    factory.load_profile(PROFILES_DIRECTORY)
+    return factory
+
+
+_PROFILES = _load_profiles()
 _QUOTED_OR_NON_PROSE = re.compile(
     r"""(?s:\x60{3}.*?\x60{3})|\x60[^\x60\n]*\x60|“[^”\n]*”|「[^」\n]*」|«[^»\n]*»|"[^"\n]*"|(?m:^[ \t]*>[^\n]*)"""
     r"|https?://\S+|\[[0-9]+\]"
@@ -62,7 +73,12 @@ def detect_language(text: str) -> str | None:
     if len(words) < 4 or sum(map(len, words)) < 18:
         return None
     try:
-        best = detect_langs(prose)[0]
+        detector = _PROFILES.create()
+        detector.append(prose)
+        results = detector.get_probabilities()
+        if not results:
+            return None
+        best = results[0]
     except LangDetectException:
         return None
     return best.lang if best.prob >= 0.98 else None
