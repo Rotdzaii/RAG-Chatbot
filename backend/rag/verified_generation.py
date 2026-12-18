@@ -48,6 +48,11 @@ def _fields(verified):
                 for line in lines], (
             "Write a Markdown list. Use exactly one line per field in input order: "
             "- “value” [reference]. Preserve quotes, omit the final period outside each quote.")
+    if len(lines) == 1:
+        return verified, (
+            "Write only the one verified answer below, word for word, in the specified language. "
+            "Use only its listed fields and units. Do not expand them with additional numbers, "
+            "parentheses, translations or other details from the source. Keep every inline citation.")
     return verified, (
         "The JSON string contains the complete Markdown layout. Decode it into the answer field "
         "verbatim. Include every heading and row from all programs, including caveats. "
@@ -67,6 +72,8 @@ def generate_verified(question: str, verified: str, sources: list[RetrievedChunk
     fields, contract = _fields(verified)
     blocks = []
     for i, chunk in evidence.items():
+        if i not in refs:
+            continue
         block = f"[{i}] {chunk.filename}, page {chunk.page_start}\n{chunk.content}"
         if chunk.table_rows:
             block += ("\nVerified rows on this page (credits, LT, TH, TT). "

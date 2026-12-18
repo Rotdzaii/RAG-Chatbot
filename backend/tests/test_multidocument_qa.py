@@ -1639,6 +1639,34 @@ class MultiDocumentTests(unittest.TestCase):
         self.assertIn("3,5 năm", result["answer"])
         self.assertEqual([source["page_start"] for source in result["sources"]], [1])
 
+    def test_verified_generation_scopes_single_line_evidence_and_rejects_extra_figures(self):
+        from rag.question_outcomes import Outcome, Resolution
+        from rag.retrieval import RetrievedChunk
+        from rag.verified_generation import generate_verified
+
+        doc, version = uuid4(), uuid4()
+        sources = [RetrievedChunk(uuid4(), doc, "program.pdf", i, text, .12, i+1, i+1,
+                                  source_file_version_id=version)
+                   for i, text in enumerate(["Unrelated details", "Thời gian đào tạo: 4 năm (8 học kỳ)"])]
+        target = "The program lasts 4 years [2]."
+
+        def generator(prompt):
+            messages = prompt.to_messages()
+            self.assertIn("English", messages[0].content)
+            self.assertNotIn("Unrelated details", messages[-1].content)
+            self.assertIn("[2] program.pdf", messages[-1].content)
+            self.assertIn("4 năm (8 học kỳ)", messages[-1].content)
+            return render_fields(prompt) if valid else "The program lasts 4 years (9 semesters) [2]."
+
+        self.db.model.return_value = GroundedModelStub(generator)
+        for valid in (False, True):
+            answer, resolution = generate_verified(
+                "Thời gian đào tạo là bao lâu? Trả lời bằng tiếng Anh.", target, sources,
+                Resolution(Outcome.ANSWERED), "en", False, None,
+            )
+            self.assertEqual(answer, target if valid else no_context_message("en"))
+            self.assertEqual(resolution.outcome, Outcome.ANSWERED if valid else Outcome.INSUFFICIENT)
+
     def test_facet_hints_use_retrieved_course_names_only_when_requested(self):
         from rag.major_answers import _facet_guidance
 
