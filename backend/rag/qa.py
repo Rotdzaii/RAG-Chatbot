@@ -307,6 +307,11 @@ def answer_question(
     # Parse scope only after normal question processing. A label found in
     # a model rewrite is never authorization to read a different program.
     request = None
+    if (not history and not web_search_enabled and not query_result.external_parts
+            and not query_result.use_previous_sources and query_result.scope in ("answer", "compare")
+            and query_result.answer_language in (None, "vi", "en")
+            and needs_curriculum_catalog(question, ())):
+        catalog = catalog or read_major_catalog(session, filters)
     if (not query_result.external_parts and not query_result.use_previous_sources
             and query_result.answer_language in (None, "vi")
             and needs_curriculum_catalog(question, history)):
@@ -354,7 +359,25 @@ def answer_question(
             "external_parts": [part.model_dump() for part in query_result.external_parts],
         }
     try:
-        if query_result.use_previous_sources:
+        scoped = None
+        if (catalog and not history and not web_search_enabled and not request
+                and not query_result.external_parts and not query_result.use_previous_sources
+                and query_result.scope in ("answer", "compare") and len(question) <= 2000):
+            from rag.curriculum_review import scoped_answer
+            scoped = scoped_answer(session, question, query_result, catalog, filters,
+                                   top_k, diagnostics, diverse_answers)
+        if scoped is not None:
+            if execution is not None:
+                execution.planned.add("internal")
+            answer, sources, resolution = scoped
+            citations = cited_source_indices(answer, len(sources))
+            if draft := live_draft():
+                draft.checked_answer(answer, sources, citations)
+            result = QuestionAnswer(
+                answer, sources, cited_source_indices=citations, resolution=resolution,
+                rewritten_query=query_result.standalone_query, query_processing_elapsed_ms=query_result.elapsed_ms,
+            )
+        elif query_result.use_previous_sources:
             notify("retrieval")
             mark_executed("internal")
             answer, sources, resolution = answer_sources(
@@ -399,6 +422,21 @@ def answer_question(
             rewritten_query=query_result.standalone_query, cited_source_indices=(),
             resolution=Resolution(Outcome.ERROR, ("answer_language_mismatch",)),
         )
+    if (not web_search_enabled and catalog and result.resolution
+            and result.resolution.outcome == Outcome.INSUFFICIENT and not result.cited_source_indices
+            and query_result.answer_language in ("vi", "en")
+            and result.answer == no_context_message(query_result.answer_language)):
+        from rag.curriculum_review import _limit
+        result = replace(result, answer=_limit(question, query_result.answer_language))
+    if (scoped is None and not web_search_enabled and not history and catalog and result.resolution
+            and result.resolution.outcome == Outcome.PARTIAL and len(catalog.named_in(question)) > 1
+            and query_result.answer_language in ("vi", "en")
+            and re.search(r"điểm trung bình tích lũy|graduation gpa", question, re.I)
+            and re.search(r"tốt nghiệp|graduat", question, re.I)):
+        from rag.curriculum_review import _limit
+        caution = _limit(question, query_result.answer_language)
+        if caution not in result.answer:
+            result = replace(result, answer=result.answer + "\n\n" + caution)
     notify("validation")
     return result
 
@@ -556,7 +594,8 @@ def _answer_internal(
         if len(parts) > top_k:
             return _clarification(query_result, f"Bạn muốn ưu tiên tối đa {top_k} ngành nào trong lượt này?")
         if not series and len(set(codes) if codes else {major_key(part.major) for part in parts}) != len(parts):
-            return _clarification(query_result, "Bạn muốn hỏi về những ngành nào?")
+            return _clarification(query_result, "Which programs do you mean?" if query_result.answer_language == "en"
+                                  else "Bạn muốn hỏi về những ngành nào?")
         notify("retrieval")
         mark_executed("internal")
         inventory = diagnostics.inventory if diagnostics is not None and query_result.scope == "inventory" else None

@@ -430,8 +430,8 @@ test('completed stop response wins a race while another conversation continues s
 test('both newly sent conversations appear before either reply and survive out-of-order completion', async ({ page }) => {
   await fixture(page)
   const searches = [
-    { id: conversationId, title: 'NET-241 học ở học kỳ nào?', answer: 'Trả lời về học kỳ.' },
-    { id: historyId, title: 'NET-241 có môn tiên quyết nào?', answer: 'Trả lời về môn tiên quyết.' },
+    { id: conversationId, title: 'CTDT_K28 có bao nhiêu học kỳ?', answer: 'Trả lời về học kỳ.' },
+    { id: historyId, title: 'CTDT_K28 quy định học phần tiên quyết nào?', answer: 'Trả lời về môn tiên quyết.' },
   ]
   const saved = new Set<string>()
   const pending = new Map<string, { requestId: string; finish: () => void }>()
