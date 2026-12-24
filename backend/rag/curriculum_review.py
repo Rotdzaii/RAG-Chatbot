@@ -214,27 +214,7 @@ def _synthesize(question, sources, labels, language, diverse, config):
     return partial or (_limit(question, language), Resolution(Outcome.INSUFFICIENT, ("unverified_answer",)))
 
 
-def scoped_answer(session, question, plan, catalog, filters, top_k, diagnostics, diverse):
-    """Use original scope only. Leave single-field and specialized workflows intact."""
-    lang = plan.answer_language or "vi"
-    names = catalog.named_in(question)
-    scopes = _scopes(major_key(question))
-    if not scopes or not names or lang not in ("vi", "en") or catalog.code_requests(question):
-        return None
-    if _PERSONAL.search(question):
-        record("personal_record")
-        return _limit(question, lang), [], Resolution(Outcome.INSUFFICIENT, ("missing_evidence",))
-    if len(names) != 1:
-        return None
-    if any(major_key(p.major) in catalog.majors and major_key(p.major) != major_key(names[0])
-           for p in plan.major_queries):
-        return None
-    if len(scopes) == 1 and _SIMPLE.search(question) and not _COMPOUND.search(question):
-        return None
-    labels = cohort_series(catalog, question) if len(scopes) > 1 else tuple(scopes)
-    if not labels or len(labels) > top_k:
-        return None
-    parts = tuple(MajorQuery(major=names[0], question=f"{names[0]} {s.upper()}") for s in labels)
+def _bound_records(session, catalog, parts, question, filters):
     scope = bind_programs(session, catalog, parts, question, filters, collect=True)
     if scope is None:
         return None
@@ -250,6 +230,52 @@ def scoped_answer(session, question, plan, catalog, filters, top_k, diagnostics,
             return None
         records.append(item)
         titles[item.id] = part.major
+    return scope, records, titles
+
+
+def scoped_answer(session, question, plan, catalog, filters, top_k, diagnostics, diverse):
+    """Use original scope only. Leave single-field and specialized workflows intact."""
+    lang = plan.answer_language or "vi"
+    names = catalog.named_in(question)
+    scopes = _scopes(major_key(question))
+    if not scopes or not names or lang not in ("vi", "en") or catalog.code_requests(question):
+        return None
+    if _PERSONAL.search(question):
+        record("personal_record")
+        return _limit(question, lang), [], Resolution(Outcome.INSUFFICIENT, ("missing_evidence",))
+    if len(names) != 1:
+        if (len(names) != 2 or len(scopes) != 2 or top_k < 2
+                or not re.search(r"điểm trung bình tích lũy|\bgpa\b", question, re.I)
+                or not re.search(r"tốt nghiệp|graduat", question, re.I)):
+            return None
+        parts = tuple(MajorQuery(major=n, question=question) for n in names)
+        bound = _bound_records(session, catalog, parts, question, filters)
+        if not bound:
+            return None
+        scope, records, titles = bound
+        from rag.graduation_evidence import graduation_comparison
+        result = graduation_comparison(question, [(titles[r.id], r) for r in records], lang, top_k)
+        if result:
+            notify("retrieval")
+            mark_executed("internal")
+            record("graduation_comparison")
+            if diagnostics is not None:
+                diagnostics.plan["major_queries"] = [p.model_dump() for p in scope.parts]
+                diagnostics.plan["retrieval"] = "graduation_clauses"
+        return result
+    if any(major_key(p.major) in catalog.majors and major_key(p.major) != major_key(names[0])
+           for p in plan.major_queries):
+        return None
+    if len(scopes) == 1 and _SIMPLE.search(question) and not _COMPOUND.search(question):
+        return None
+    labels = cohort_series(catalog, question) if len(scopes) > 1 else tuple(scopes)
+    if not labels or len(labels) > top_k:
+        return None
+    parts = tuple(MajorQuery(major=names[0], question=f"{names[0]} {s.upper()}") for s in labels)
+    bound = _bound_records(session, catalog, parts, question, filters)
+    if not bound:
+        return None
+    scope, records, titles = bound
     if len(records) == 1 and _SIMPLE.search(question):
         from rag.course_tables import course_table
         # Do not interpret terms inside a full course title as a second task.
@@ -268,6 +294,7 @@ def scoped_answer(session, question, plan, catalog, filters, top_k, diagnostics,
                                       flowchart_schedule, specialization)
     if len(records) == 1:
         from rag.catalog_comparison import compare_entries
+        from rag.graduation_evidence import thesis_weight
         passages = records[0].passages
         if lang == "vi" and re.search(r"quyết định ban hành", question, re.I):
             blanks = [p for p in passages if re.search(
@@ -276,7 +303,8 @@ def scoped_answer(session, question, plan, catalog, filters, top_k, diagnostics,
                 return ("Bản tra cứu để trống số và ngày quyết định ban hành [1]. "
                         "Bạn cần đối chiếu văn bản ban hành gốc.", [blanks[0]],
                         Resolution(Outcome.INSUFFICIENT, ("missing_evidence",)))
-        comparison = (compare_entries(question, passages, lang, top_k)
+        comparison = (thesis_weight(question, records[0], lang)
+                      or compare_entries(question, passages, lang, top_k)
                       or explicit_policy(question, passages, lang)
                       or numbered_sequence(question, records, lang, top_k)
                       or course_notes(question, passages, lang, top_k)

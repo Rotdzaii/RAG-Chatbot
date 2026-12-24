@@ -428,7 +428,7 @@ def answer_question(
             and result.answer == no_context_message(query_result.answer_language)):
         from rag.curriculum_review import _limit
         result = replace(result, answer=_limit(question, query_result.answer_language))
-    if (not web_search_enabled and not history and catalog and result.resolution
+    if (scoped is None and not web_search_enabled and not history and catalog and result.resolution
             and result.resolution.outcome == Outcome.PARTIAL and len(catalog.named_in(question)) > 1
             and query_result.answer_language in ("vi", "en")
             and re.search(r"điểm trung bình tích lũy|graduation gpa", question, re.I)

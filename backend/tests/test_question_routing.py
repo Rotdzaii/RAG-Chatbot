@@ -430,10 +430,10 @@ class QuestionRoutingTests(unittest.TestCase):
             read.assert_not_called()
 
     def test_mixed_course_and_weather_survives_a_clarify_plan_with_web_disabled(self):
-        internal = "Theo đề cương của VLU, học phần Mạng ứng dụng NET-248 học ở học kỳ nào?"
+        internal = "Theo CTDT_K28, học phần CS-271 học ở học kỳ nào?"
         public = "hãy tra cứu thời tiết hiện tại ở Hà Nội và dẫn nguồn công khai."
         question = f"{internal} Ngoài ra, {public}"
-        self.seed("Theo đề cương của VLU, sinh viên học NET-248 vào học kỳ 4.")
+        self.seed("Theo CTDT_K28, sinh viên học CS-271 vào học kỳ 4.")
         self.db.model.return_value = GroundedModelStub(lambda _: "Học kỳ 4 [1].")
         self.plan.return_value = {"action": "clarify", "clarification": "Bạn muốn tôi trả lời câu nào trước?"}
         calls = self.web_transport(status=503)
@@ -453,14 +453,14 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_english_course_question_keeps_language_across_vietnamese_search_rewrite(self):
-        self.seed("Học phần NET-248 được bố trí ở học kỳ 4.")
+        self.seed("Theo CTDT_K28, học phần Vẽ kỹ thuật được bố trí ở học kỳ 4.")
         received = []
-        en = "Which semester is NET-248 taught in?"
-        vi = "Học phần NET-248 được dạy ở học kỳ nào?"
+        en = "Which semester is Technical Drawing taught in according to CTDT_K28?"
+        vi = "Trong CTDT_K28, học phần Vẽ kỹ thuật được dạy ở học kỳ nào?"
         self.db.model.return_value = GroundedModelStub(
             lambda prompt: received.append(prompt.to_messages()[0].content)
-            or ("NET-248 is taught in semester 4 [1]." if "entire answer in en." in received[-1]
-                else "NET-248 học ở học kỳ 4 [1].")
+            or ("In CTDT_K28, Technical Drawing is taught in semester 4 [1]." if "entire answer in en." in received[-1]
+                else "Theo CTDT_K28, Vẽ kỹ thuật học ở học kỳ 4 [1].")
         )
         self.choose(internal=vi)
         self.plan.return_value.update(search_query=vi, answer_language="vi")
@@ -813,19 +813,19 @@ class QuestionRoutingTests(unittest.TestCase):
             session.commit()
 
     def test_multi_course_semester_lookup_keeps_one_match_per_course(self):
-        self.seed_ranked_pdf("a-v2.pdf", "Sinh viên học NET-248 vào học kỳ 6.", 0.54)
+        self.seed_ranked_pdf("CTDT_K28.pdf", "Sinh viên học CS-271 vào học kỳ 6.", 0.54)
         self.seed_ranked_pdf("c-v1.pdf", "NET-214 được bố trí vào học kỳ 3.", 0.53306)
-        self.seed_ranked_pdf("a-v1.pdf", "NET-248 học kỳ 4.", 0.01, active=False)
+        self.seed_ranked_pdf("CTDT_K28-v1.pdf", "CS-271 học kỳ 4.", 0.01, active=False)
         self.seed_ranked_pdf("legacy.pdf", "NET-214 học kỳ 7.", 0.01, profile=BASELINE_EMBEDDING_PROFILE)
         self.seed_ranked_pdf("other.pdf", "NET-214 học kỳ 9.", 0.01, category="other")
         for index in range(5):
-            self.seed_ranked_pdf(f"near-{index}.pdf", "NET-214 và NET-248 có phòng lab.", 0.1 + 0.01 * index)
+            self.seed_ranked_pdf(f"near-{index}.pdf", "NET-214 và CS-271 có phòng lab.", 0.1 + 0.01 * index)
 
-        question = "Sau đợt cập nhật đề cương, NET-248 và NET-214 lần lượt học vào kỳ mấy?"
+        question = "Sau đợt cập nhật CTDT_K28, CS-271 và NET-214 lần lượt học vào kỳ mấy?"
         self.choose(internal=question)
         prompts = []
         self.db.model.return_value = GroundedModelStub(
-            lambda prompt: prompts.append(prompt.to_string()) or "NET-248 học kỳ 6 [1]. NET-214 học kỳ 3 [2]."
+            lambda prompt: prompts.append(prompt.to_string()) or "CS-271 học kỳ 6 [1]. NET-214 học kỳ 3 [2]."
         )
         with (
             patch("rag.retrieval.current_embedding_profile", return_value=OLLAMA_EMBEDDING_PROFILE),
@@ -835,40 +835,40 @@ class QuestionRoutingTests(unittest.TestCase):
                 "question": question, "request_id": str(uuid4()), "filters": {"category": "planning"},
             })[-1]["response"]
         self.assertEqual([(row["filename"], row["page_start"]) for row in result["sources"]],
-                         [("a-v2.pdf", 1), ("c-v1.pdf", 1)])
+                         [("CTDT_K28.pdf", 1), ("c-v1.pdf", 1)])
         self.assertEqual(prompts[0].count("Filename:"), 5)
-        for filename in ("a-v1.pdf", "legacy.pdf", "other.pdf"):
+        for filename in ("CTDT_K28-v1.pdf", "legacy.pdf", "other.pdf"):
             self.assertNotIn(filename, prompts[0])
 
     def test_room_lookup_uses_the_exact_code_above_the_vector_cutoff(self):
-        self.seed_ranked_pdf("correct.pdf", "NET-248 thực hành tại phòng K302.", 0.55)
+        self.seed_ranked_pdf("CTDT_K28.pdf", "Vẽ kỹ thuật thực hành tại phòng K302.", 0.55)
         self.seed_ranked_pdf("different-room.pdf", "NET-214 thực hành tại phòng K3020.", 0.20)
         question = "Phòng K302 thuộc học phần nào?"
         self.choose(internal=question)
-        self.db.model.return_value = GroundedModelStub(lambda _: "NET-248 [1].")
+        self.db.model.return_value = GroundedModelStub(lambda _: "Vẽ kỹ thuật [1].")
         with (
             patch("rag.retrieval.current_embedding_profile", return_value=OLLAMA_EMBEDDING_PROFILE),
             patch("rag.retrieval.configured_max_cosine_distance", return_value=0.48),
         ):
             result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
-            self.assertEqual(result["answer"], "NET-248 [1].")
+            self.assertEqual(result["answer"], "Vẽ kỹ thuật [1].")
             self.assertEqual([(row["filename"], row["page_start"]) for row in result["sources"]],
-                             [("correct.pdf", 1)])
+                             [("CTDT_K28.pdf", 1)])
             missing = "Phòng K30 thuộc học phần nào?"
             self.choose(internal=missing)
             result = self.stream({"question": missing, "request_id": str(uuid4())})[-1]["response"]
             self.assertEqual(result["sources"], [])
-            self.assertNotIn("NET-248", result["answer"])
+            self.assertNotIn("Vẽ kỹ thuật", result["answer"])
 
     def test_openrouter_single_course_semester_survives_the_retrieval_cutoff(self):
         profile = OPENROUTER_EMBEDDING_PROFILE
-        self.seed_ranked_pdf("current.pdf", "NET-248 học vào học kỳ 6.", 0.59, profile=profile)
-        self.seed_ranked_pdf("retired.pdf", "NET-248 học vào học kỳ 4.", 0.01, profile=profile, active=False)
+        self.seed_ranked_pdf("CTDT_K28.pdf", "CS-271 học vào học kỳ 6.", 0.59, profile=profile)
+        self.seed_ranked_pdf("retired.pdf", "CS-271 học vào học kỳ 4.", 0.01, profile=profile, active=False)
         self.seed_ranked_pdf("other.pdf", "NET-214 học vào học kỳ 3.", 0.10, profile=profile)
         for index in range(5):
-            self.seed_ranked_pdf(f"near-{index}.pdf", "NET-248 có lịch lab.", 0.20, profile=profile)
+            self.seed_ranked_pdf(f"near-{index}.pdf", "CS-271 có lịch lab.", 0.20, profile=profile)
 
-        question = "NET-248 học kỳ mấy, nhóm thực hành giới hạn bao nhiêu người?"
+        question = "Theo CTDT_K28, CS-271 học kỳ mấy, nhóm thực hành giới hạn bao nhiêu người?"
         self.choose(internal=question)
         self.db.model.return_value = GroundedModelStub(lambda _: GroundedAnswer(
             outcome="partial", answer="Học kỳ 6 [1]. Không có đủ thông tin về giới hạn nhóm.",
@@ -878,7 +878,7 @@ class QuestionRoutingTests(unittest.TestCase):
             patch("rag.retrieval.configured_max_cosine_distance", return_value=0.48),
         ):
             result = self.stream({"question": question, "request_id": str(uuid4())})[-1]["response"]
-        self.assertEqual([(row["filename"], row["page_start"]) for row in result["sources"]], [("current.pdf", 1)])
+        self.assertEqual([(row["filename"], row["page_start"]) for row in result["sources"]], [("CTDT_K28.pdf", 1)])
         self.assertIn("giới hạn nhóm", result["answer"])
 
     def test_prerequisite_keeps_one_matching_course_source_inside_vector_cutoff(self):
@@ -906,9 +906,9 @@ class QuestionRoutingTests(unittest.TestCase):
         self.assertNotIn("distant.pdf", prompts[0])
 
     def test_course_followup_uses_latest_user_subject_instead_of_requesting_it_again(self):
-        previous = "Thế môn NET-248 thì sao?"
+        previous = "Thế môn CS-271 trong CTDT_K28 thì sao?"
         followup = "Còn phòng lab của môn vừa hỏi?"
-        self.seed("Buổi thực hành NET-248 diễn ra tại phòng K302 vào sáng thứ Ba.")
+        self.seed("Buổi thực hành CS-271 diễn ra tại phòng K302 vào sáng thứ Ba.")
         prompts = []
 
         def answer(prompt):
@@ -919,11 +919,11 @@ class QuestionRoutingTests(unittest.TestCase):
         with patch("rag.qa.uses_ollama_embeddings", return_value=True):
             self.choose(internal="Điều kiện học NET-214 là gì?")
             first = self.ask("Môn NET-214 học gì trước?")
-            self.choose(internal="Điều kiện học NET-248 là gì?")
+            self.choose(internal="Điều kiện học CS-271 là gì?")
             self.ask(previous, conversation_id=first["conversation_id"])
             self.plan.return_value = {"action": "clarify", "clarification": "Bạn hỏi môn nào?"}
             result = self.ask(followup, conversation_id=first["conversation_id"])
-        self.assertIn("Còn phòng lab của học phần NET-248?", prompts[-1])
+        self.assertIn("Còn phòng lab của học phần CS-271?", prompts[-1])
         self.assertEqual(result["answer"], "Phòng K302 [1].")
 
     def test_lab_equipment_followup_keeps_the_prior_course_and_clarifies_two_candidates(self):
@@ -944,12 +944,12 @@ class QuestionRoutingTests(unittest.TestCase):
             self.assertIn("Trong buổi thực hành của NET-214", prompts[-1])
             self.assertEqual(result["answer"], "Ghi vào sổ Trạm đo [1].")
 
-            both = "So sánh phòng thực hành của NET-248 và NET-214."
+            both = "Theo CTDT_K28, so sánh phòng thực hành của CS-271 và NET-214."
             self.choose(internal=both)
             compared = self.ask(both)
             self.choose(internal="Môn NET-214 cần học gì trước?")
             ambiguous = self.ask("Môn đó cần học gì trước?", conversation_id=compared["conversation_id"])
-        self.assertIn("NET-248, NET-214", ambiguous["answer"])
+        self.assertIn("CS-271, NET-214", ambiguous["answer"])
         self.assertEqual(ambiguous["sources"], [])
 
     def test_missing_citation_retries_once_on_the_same_numbered_evidence(self):
