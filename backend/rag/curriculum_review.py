@@ -266,8 +266,6 @@ def scoped_answer(session, question, plan, catalog, filters, top_k, diagnostics,
     if any(major_key(p.major) in catalog.majors and major_key(p.major) != major_key(names[0])
            for p in plan.major_queries):
         return None
-    if len(scopes) == 1 and _SIMPLE.search(question) and not _COMPOUND.search(question):
-        return None
     labels = cohort_series(catalog, question) if len(scopes) > 1 else tuple(scopes)
     if not labels or len(labels) > top_k:
         return None
@@ -276,20 +274,33 @@ def scoped_answer(session, question, plan, catalog, filters, top_k, diagnostics,
     if not bound:
         return None
     scope, records, titles = bound
+    direct = None
     if len(records) == 1 and _SIMPLE.search(question):
-        from rag.course_tables import course_table
+        from rag.course_tables import answer_courses, course_table
         # Do not interpret terms inside a full course title as a second task.
         residue = normal(question)
         for course in sorted(course_table(records[0]), key=lambda c: len(c.title), reverse=True):
             residue = residue.replace(normal(course.title), " ")
         if not _COMPOUND.search(residue):
-            return None
+            # Resolve the original names before a rewrite can drop a member.
+            # Keep normal verification for a planned, single-passage lookup.
+            # Multiple passages must stay together even on the same PDF page.
+            direct = answer_courses(scope, catalog, question, lang, top_k)
+            if not direct or not direct[1]:
+                return None
+            _, evidence, resolution = direct
+            if (plan.major_queries and len(evidence) == 1
+                    and "context_budget" not in resolution.reasons):
+                return None
     notify("retrieval")
     mark_executed("internal")
     if diagnostics is not None:
         diagnostics.plan["major_queries"] = [p.model_dump() for p in scope.parts]
-        diagnostics.plan["retrieval"] = "hybrid"
+        diagnostics.plan["retrieval"] = "course_table" if direct else "hybrid"
     record("bound", count=len(records))
+    if direct is not None:
+        record("course_table")
+        return direct
     from rag.curriculum_facts import (explicit_policy, numbered_sequence, course_notes, paired_plan,
                                       flowchart_schedule, specialization)
     if len(records) == 1:
@@ -311,7 +322,9 @@ def scoped_answer(session, question, plan, catalog, filters, top_k, diagnostics,
                       or specialization(question, passages, lang, top_k)
                       or flowchart_schedule(question, passages, lang, top_k))
     else:
-        comparison = paired_plan(question, records, labels, lang, top_k)
+        from rag.outcome_pairs import compare_outcome_pairs
+        comparison = (compare_outcome_pairs(question, records, labels, lang, top_k)
+                      or paired_plan(question, records, labels, lang, top_k))
     if comparison:
         record("catalog_comparison")
         return comparison
