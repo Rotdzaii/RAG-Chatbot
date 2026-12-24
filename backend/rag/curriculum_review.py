@@ -77,10 +77,33 @@ _COMPOUND = re.compile(
     r"trợ cấp|học phí|tiên quyết|trước môn|điều kiện|lưu đồ|danh mục|đối chiếu|mô tả|"
     r"học trước|tổng|đủ|gộp|cộng|năm|bắt buộc|tự chọn|số tiết|tỷ lệ|phần trăm|"
     r"tín chỉ từ|tín chỉ.{0,28}(?:công nhận|học phí)|học bổng|điều kiện tốt nghiệp|đánh giá|học kỳ này|thực hành|chuyên sâu|"
-    r"together|hours?|elective|group|combined|allowance|tuition|workload|prerequisite|"
+    r"tuần|weeks?|together|hours?|elective|group|combined|allowance|tuition|workload|prerequisite|"
     r"\?\s+(?!(?:hãy |vui lòng |please )?(?:trích dẫn|trả lời|cite|answer|kiểm tra))\w", re.I,
 )
 _SIMPLE = re.compile(r"tín chỉ|học k[ỳì]|credits?|semesters?", re.I)
+
+
+
+# Fallback labels describe the requested information only. They are used after a
+# failed verification and never imply that a policy does or does not exist.
+_LIMIT_FIELDS = (
+    (r"học phí|tuition|course fees?", "đơn giá hoặc mức thu học phí", "the applicable tuition fees"),
+    (r"trợ cấp|stipend|allowance", "mức trợ cấp", "the stipend amount"),
+    (r"phúc khảo|grade appeal", "thời hạn và thủ tục phúc khảo", "the grade appeal deadline and procedure"),
+    (r"quyết định ban hành|issuance decision", "số và ngày quyết định ban hành", "the decision number and date"),
+    (r"(?:defen[cs]e|bảo vệ).*(?:%|phần trăm|weight|tỷ trọng)|(?:weight|percentage|tỷ trọng|phần trăm).*"
+     r"(?:defen[cs]e|bảo vệ)", "tỷ trọng điểm bảo vệ", "the grading weight of the oral defense"),
+    (r"(?:maximum number of students|number of .*student.*class|class size|sĩ số|sinh viên tối đa)",
+     "giới hạn sĩ số lớp", "the class size limit"),
+    (r"điểm tối thiểu|tối thiểu mấy điểm|minimum grade", "ngưỡng điểm yêu cầu", "the required minimum grade"),
+    (r"(?:nghỉ|vắng).{0,32}buổi|absence limit", "số buổi vắng được phép", "the permitted number of absences"),
+    (r"học bổng|scholarship", "hạn nộp và mức hỗ trợ học bổng", "the scholarship deadline and award amount"),
+    (r"phòng thi|exam room", "thông báo phòng thi mới nhất", "the current exam room assignment"),
+    (r"thư viện|library hours", "giờ mở cửa của thư viện tại cơ sở cần tra", "current library hours for this campus"),
+    (r"đặt máy|khung giờ|book.*equipment", "lịch đặt thiết bị còn trống", "live equipment availability"),
+    (r"internship (?:openings|applications)|tuyển thực tập", "đơn vị đang tuyển thực tập và hạn nộp",
+     "current internship vacancies and their application deadlines"),
+)
 
 
 def _limit(question, language, missing=""):
@@ -110,6 +133,10 @@ def _limit(question, language, missing=""):
             return (f"The available curriculum does not establish {missing}. Please check the relevant official notice."
                     if en else f"Tài liệu hiện có chưa đủ căn cứ để xác định {missing}. "
                     "Bạn nên kiểm tra thông báo chính thức của đơn vị phụ trách.")
+    for pattern, vi, english in _LIMIT_FIELDS:
+        if re.search(pattern, question, re.I):
+            return (f"I cannot verify {english} from the available documents. Please check the relevant official notice."
+                    if en else f"Chưa đủ thông tin để xác nhận {vi}. Hãy xem thông báo của đơn vị phụ trách.")
     return no_context_message(language)
 
 
@@ -168,7 +195,12 @@ def _synthesize(question, sources, labels, language, diverse, config):
                 if verdict.complete and not draft.missing and problem == "none":
                     return answer, Resolution(Outcome.ANSWERED)
                 if draft.missing:
-                    partial = (answer + "\n\n" + _limit(question, language, draft.missing),
+                    caveat = _limit(question, language, draft.missing)
+                    if caveat == no_context_message(language):
+                        caveat = ("Only part of the request could be verified from the cited passages."
+                                  if language == "en" else
+                                  "Các trích dẫn chỉ đủ để xác nhận một phần câu hỏi.")
+                    partial = (answer + "\n\n" + caveat,
                                Resolution(Outcome.PARTIAL, ("missing_evidence",)))
                     if attempt:
                         break
@@ -179,7 +211,7 @@ def _synthesize(question, sources, labels, language, diverse, config):
         request["revision"] = ("Previous check failed: " + problem +
                                ". Check every part. Split each quantity into a separate fact with its own evidence. "
                                "Preserve the original units and interval notation. Do not change a value to pass.")
-    return partial or (no_context_message(language), Resolution(Outcome.INSUFFICIENT, ("unverified_answer",)))
+    return partial or (_limit(question, language), Resolution(Outcome.INSUFFICIENT, ("unverified_answer",)))
 
 
 def scoped_answer(session, question, plan, catalog, filters, top_k, diagnostics, diverse):
@@ -232,12 +264,29 @@ def scoped_answer(session, question, plan, catalog, filters, top_k, diagnostics,
         diagnostics.plan["major_queries"] = [p.model_dump() for p in scope.parts]
         diagnostics.plan["retrieval"] = "hybrid"
     record("bound", count=len(records))
+    from rag.curriculum_facts import (explicit_policy, numbered_sequence, course_notes, paired_plan,
+                                      flowchart_schedule, specialization)
     if len(records) == 1:
         from rag.catalog_comparison import compare_entries
-        comparison = compare_entries(question, records[0].passages, lang, top_k)
-        if comparison:
-            record("catalog_comparison")
-            return comparison
+        passages = records[0].passages
+        if lang == "vi" and re.search(r"quyết định ban hành", question, re.I):
+            blanks = [p for p in passages if re.search(
+                r"số và ngày (?:của )?quyết định ban hành (?:được )?để trống", " ".join(p.content.split()), re.I)]
+            if blanks and not any(re.search(r"quyết định ban hành (?:số )?\d+", p.content, re.I) for p in passages):
+                return ("Bản tra cứu để trống số và ngày quyết định ban hành [1]. "
+                        "Bạn cần đối chiếu văn bản ban hành gốc.", [blanks[0]],
+                        Resolution(Outcome.INSUFFICIENT, ("missing_evidence",)))
+        comparison = (compare_entries(question, passages, lang, top_k)
+                      or explicit_policy(question, passages, lang)
+                      or numbered_sequence(question, records, lang, top_k)
+                      or course_notes(question, passages, lang, top_k)
+                      or specialization(question, passages, lang, top_k)
+                      or flowchart_schedule(question, passages, lang, top_k))
+    else:
+        comparison = paired_plan(question, records, labels, lang, top_k)
+    if comparison:
+        record("catalog_comparison")
+        return comparison
     sources = hybrid_search(session, records, question, plan.search_query or question, top_k, filters, diagnostics)
     if not sources:
         return _limit(question, lang), [], Resolution(Outcome.INSUFFICIENT, ("no_retrieved_evidence",))

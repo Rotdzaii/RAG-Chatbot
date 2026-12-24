@@ -428,6 +428,15 @@ def answer_question(
             and result.answer == no_context_message(query_result.answer_language)):
         from rag.curriculum_review import _limit
         result = replace(result, answer=_limit(question, query_result.answer_language))
+    if (not web_search_enabled and not history and catalog and result.resolution
+            and result.resolution.outcome == Outcome.PARTIAL and len(catalog.named_in(question)) > 1
+            and query_result.answer_language in ("vi", "en")
+            and re.search(r"điểm trung bình tích lũy|graduation gpa", question, re.I)
+            and re.search(r"tốt nghiệp|graduat", question, re.I)):
+        from rag.curriculum_review import _limit
+        caution = _limit(question, query_result.answer_language)
+        if caution not in result.answer:
+            result = replace(result, answer=result.answer + "\n\n" + caution)
     notify("validation")
     return result
 

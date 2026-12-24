@@ -16,29 +16,34 @@ class Entry:
     source: RetrievedChunk
 
 
-def _entries(passages):
-    previous = role = columns = None
+def named_entries(passages, text):
+    """Read a row only under its own header. Never join a note across a page break."""
+    columns = previous = section = None
     for source, lines in _table_lines(passages):
         if not _same_table_page(previous, source):
-            role = columns = None
+            columns = section = None
         previous = source
-        for line in lines:
-            if re.match(r"^(?:\d+[. ]+)?danh mục học phần\b", line, re.I):
-                role, columns = "catalog", None
-            elif re.match(r"^(?:\d+[. ]+)?kế hoạch giảng dạy\b", line, re.I):
-                role, columns = "plan", None
-            if not role or "|" not in line:
+        for pos, line in enumerate(lines):
+            if re.match(r"^(?:\d+[. ]+)?(danh mục học phần|kế hoạch giảng dạy)\b", line, re.I):
+                section = "plan" if "kế hoạch" in line.casefold() else "catalog"
+                columns = None
+            if not section or "|" not in line:
                 continue
-            cells = [" ".join(c.split()) for c in line.strip("|").split("|")]
-            headings = [c.casefold() for c in cells]
-            keys = ("mã học phần", "tên học phần", "tín chỉ", "học kỳ")
-            if all(k in headings for k in keys):
-                columns = [headings.index(k) for k in keys]
+            cells = [" ".join(s.split()) for s in line.strip("|").split("|")]
+            headings = [s.casefold() for s in cells]
+            fields = ("mã học phần", "tên học phần", "tín chỉ", "học kỳ")
+            if all(f in headings for f in fields):
+                columns = [headings.index(f) for f in fields]
             elif columns and len(cells) > max(columns):
-                code, title, credits, semester = [cells[i] for i in columns]
-                if (re.fullmatch(r"[\w-]{5,18}", code) and title and
-                        re.fullmatch(r"\d{1,2}\*{0,2}", credits) and re.fullmatch(r"[1-9]\d?", semester)):
-                    yield role, Entry(code.upper(), title, credits, semester, source)
+                code, title, credits, term = (cells[k] for k in columns)
+                if not (re.fullmatch(r"[\w-]{5,18}", code) and title
+                        and re.fullmatch(r"\d{1,2}\*{0,2}", credits) and re.fullmatch(r"[1-9]\d?", term)):
+                    continue
+                if not any(re.search(r"(?<!\w)" + re.escape(k.casefold()) + r"(?!\w)", text)
+                           for k in (title, code)):
+                    continue
+                note = lines[pos+1] if pos+1 < len(lines) else ""
+                yield section, Entry(code.upper(), title, credits, term, source), note
 
 
 def compare_entries(question, passages, language, budget):
@@ -48,10 +53,8 @@ def compare_entries(question, passages, language, budget):
     if re.search(r"tiên quyết|trợ cấp|học phí|học trước|số giờ|mô tả", text):
         return None
     matches = {"catalog": {}, "plan": {}}
-    for role, item in _entries(passages):
-        if any(re.search(r"(?<!\w)" + re.escape(term.casefold()) + r"(?!\w)", text)
-               for term in (item.code, item.title)):
-            matches[role][item.code, item.title.casefold(), item.credits, item.semester] = item
+    for role, item, _ in named_entries(passages, text):
+        matches[role][item.code, item.title.casefold(), item.credits, item.semester] = item
     if any(len(items) != 1 for items in matches.values()):
         return None
     a, b = [next(iter(items.values())) for items in matches.values()]
