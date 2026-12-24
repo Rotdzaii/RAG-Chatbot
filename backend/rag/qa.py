@@ -422,6 +422,12 @@ def answer_question(
             rewritten_query=query_result.standalone_query, cited_source_indices=(),
             resolution=Resolution(Outcome.ERROR, ("answer_language_mismatch",)),
         )
+    if (not web_search_enabled and catalog and result.resolution
+            and result.resolution.outcome == Outcome.INSUFFICIENT and not result.cited_source_indices
+            and query_result.answer_language in ("vi", "en")
+            and result.answer == no_context_message(query_result.answer_language)):
+        from rag.curriculum_review import _limit
+        result = replace(result, answer=_limit(question, query_result.answer_language))
     notify("validation")
     return result
 

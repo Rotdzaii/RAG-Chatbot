@@ -104,3 +104,8 @@ class CurriculumReviewTests(unittest.TestCase):
         self.assertIn("[1]", text)
         self.assertIn("nơi thực tập", text)
         self.assertEqual(outcome.outcome, Outcome.PARTIAL)
+
+    def test_personal_limit_identifies_the_missing_record(self):
+        self.assertIn("điểm thi cá nhân", _limit("Điểm thi của tôi?", "vi"))
+        self.assertIn("xếp lớp", _limit("Em đã đăng ký thành công lớp nào?", "vi"))
+        self.assertIn("quy chế", _limit("Điểm trung bình tích lũy tối thiểu để tốt nghiệp?", "vi"))

@@ -86,10 +86,24 @@ _SIMPLE = re.compile(r"tín chỉ|học k[ỳì]|credits?|semesters?", re.I)
 def _limit(question, language, missing=""):
     en = language == "en"
     if _PERSONAL.search(question):
-        return ("I cannot verify your personal application, enrolment or grades from a curriculum. "
-                "Please check your student record or ask the office handling your request." if en else
-                "Chương trình đào tạo không cho biết kết quả xử lý hồ sơ, đăng ký hay điểm của cá nhân. "
-                "Bạn cần kiểm tra hồ sơ trên cổng sinh viên hoặc liên hệ đơn vị xử lý yêu cầu.")
+        records = (
+            (r"điểm|grade|transcript", "điểm thi cá nhân", "your individual grades"),
+            (r"đăng ký|xếp|enrol", "kết quả đăng ký hoặc xếp lớp", "your enrolment or class placement"),
+            (r"công nhận|transfer", "số tín chỉ đã được công nhận cho bạn", "your recognised transfer credits"),
+            (r"miễn|exempt", "kết quả xét miễn học phần của bạn", "your exemption decision"),
+            (r"thesis|submission|supervisor", "trạng thái duyệt khóa luận của bạn", "your supervisor’s approval of your thesis"),
+        )
+        field = next((pair[2 if en else 1] for pair in records if re.search(pair[0], question, re.I)),
+                     "your application status" if en else "trạng thái hồ sơ cá nhân")
+        return (f"I cannot verify {field} from a curriculum. Please check your student record or ask the "
+                "office handling your request." if en else
+                f"Chương trình đào tạo không có hồ sơ cá nhân để xác nhận {field}. "
+                "Bạn cần kiểm tra cổng sinh viên hoặc liên hệ đơn vị xử lý yêu cầu.")
+    if re.search(r"điểm trung bình tích lũy|graduation gpa", question, re.I):
+        return ("The available evidence does not confirm the minimum graduation GPA for each requested program. "
+                "Check the graduation regulations for the applicable intake." if en else
+                "Chưa đủ căn cứ xác nhận mức điểm trung bình tích lũy tối thiểu để tốt nghiệp cho từng chương trình. "
+                "Cần đối chiếu quy chế tốt nghiệp và sổ tay của đúng ngành, khóa trước khi áp dụng.")
     if missing and len(missing) <= 145 and not re.search(r"[\d\[\]<>@:/\n]", missing) and not wrong_language(missing, language):
         missing = missing.strip(" .?!")
         if missing:
