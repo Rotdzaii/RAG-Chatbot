@@ -44,7 +44,11 @@ def cohort_series(catalog: MajorCatalog, question: str) -> tuple[str, ...]:
         for start, stop, _ in reversed(mentions):
             if a.end() <= start and stop <= b.start():
                 between = between[:start-a.end()] + between[stop-a.end():]
-        if not re.fullmatch(r"[\s,;/()–-]*(?:(?:và|với|so với|and|vs\.?|versus)\s*)?(?:ngành\s*)?", between):
+        # Allow ordering and outcome qualifiers, never an unknown program name.
+        if not re.fullmatch(
+            r"[\s,;/()–-]*(?:(?:elo|plo|pi)\s+)?"
+            r"(?:(?:và|với|so với|sang|tới|đến|and|to|vs\.?|versus|"
+            r"(?:được )?xếp (?:sớm|muộn)(?: hay (?:sớm|muộn))? hơn)\s*)?(?:ngành\s*)?", between):
             return ()
     return labels
 

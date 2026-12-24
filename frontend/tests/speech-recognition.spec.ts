@@ -115,10 +115,10 @@ test('blank typing stays disabled and empty speech explains why nothing was sent
     await expect(page.locator('.chat-turn')).toHaveCount(0)
   }
   expect(questions).toEqual([])
-  await question.fill('NET-241 học kỳ nào?')
+  await question.fill('NET-248 học kỳ nào?')
   await expect(send).toBeEnabled()
   await send.click()
-  await expect.poll(() => questions).toEqual(['NET-241 học kỳ nào?'])
+  await expect.poll(() => questions).toEqual(['NET-248 học kỳ nào?'])
 })
 
 test('adds only final Vietnamese speech to the draft and submits it as ordinary chat text', async ({ page }) => {

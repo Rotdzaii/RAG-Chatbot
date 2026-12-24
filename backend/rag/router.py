@@ -27,6 +27,7 @@ from rag.ingestion import ingest_document, ingestion_error_detail
 from rag.ocr import OCRFailed, OCRUnavailable
 from rag.models import Conversation, Message, QuestionDraft
 from rag.qa import answer_question
+from rag.qa_audit import audit_request, record
 from rag.provider_errors import ProviderCallError, question_error_detail
 from rag.query_processing import QueryProcessingError
 from rag.question_outcomes import Outcome, QuestionExecution, current_execution
@@ -125,7 +126,8 @@ def answer_question_request(
     if current.get() is None and request.request_id is not None:
         token = current.set(ProgressContext(request.request_id, question_fingerprint(request), Event(), lambda _: None))
     try:
-        return _answer_question_request(request, authenticated_user, http_response)
+        with audit_request():
+            return _answer_question_request(request, authenticated_user, http_response)
     except HTTPException as error:
         # A slow provider can fail after a different worker has already saved
         # the stop. The terminal event must agree with the committed history.
@@ -206,6 +208,8 @@ def _answer_question_request(
             **({"diverse_answers": True} if diverse_answers else {}),
             **({"web_search_enabled": True} if web_search_enabled else {}),
         )
+        if result.resolution:
+            record("decision", outcome=result.resolution.outcome.value, reasons=result.resolution.reasons)
         notify("validation")
         sources = [
             QuestionSource(

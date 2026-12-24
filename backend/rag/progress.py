@@ -39,7 +39,9 @@ def check_connected() -> None:
 
 
 def notify(stage: Stage) -> None:
+    from rag.qa_audit import record
     check_connected()
+    record(stage)
     context = current.get()
     if context is not None:
         if context.draft is not None:

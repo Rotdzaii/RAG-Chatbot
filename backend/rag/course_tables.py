@@ -14,7 +14,8 @@ _CREDITS = re.compile(r"\b(?:tín chỉ|credits?)\b", re.I)
 _TERM = re.compile(r"\b(?:học k[ỳì]|k[ỳì] (?:mấy|nào)|semesters?)\b", re.I)
 _OTHER = re.compile(
     r"\b(?:nội dung|mô tả|tiên quyết|điều kiện|tổng số|tổng cộng|phân tích|học phí|mục tiêu|"
-    r"prerequisites?|description|content|requirements?|tuition|total|objectives?)\b", re.I,
+    r"trợ cấp|mức hỗ trợ|dùng|ứng dụng vào|làm gì|tác dụng|trực tuyến|số tiết|học trước|"
+    r"prerequisites?|description|content|requirements?|tuition|total|objectives?|allowance|stipend)\b", re.I,
 )
 _TERM_HEADING = re.compile(r"^(?:học k[ỳì]|semester)\s*(\d{1,2})\s*[:：]?$", re.I)
 _ROW = re.compile(r"^(?:(?:[A-Z]?\d+[.]?\d*)[ |]+)?([A-Z]{2,10}\d{3,10})[ |]+([^|]+)", re.I)

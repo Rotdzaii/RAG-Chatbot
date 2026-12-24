@@ -30,7 +30,15 @@ def _plain(text):
 
 
 def _facts(text):
-    return {(kind, m[1].replace(",", ".")) for kind, pattern in _LABELS.items() for m in pattern.finditer(text)}
+    facts = {(kind, m[1].replace(",", ".")) for kind, pattern in _LABELS.items() for m in pattern.finditer(text)}
+    # A range does not imply that unrelated numbers in the row are semesters.
+    for match in re.finditer(r"\b(?:học k[ỳì]|semesters?)\s+(\d{1,2}(?:(?:\s*[,–-]\s*|\s+(?:và|đến|to|and)\s+)\d{1,2})+)\b", text, re.I):
+        facts.update(("terms", n) for n in re.findall(r"\d+", match[1]))
+    # Only inherit the unit from an explicit total above the percentage rows.
+    if re.search(r"khối lượng kiến thức toàn khóa\s*:\s*\d+\s*tín chỉ", text, re.I):
+        for value in re.findall(r"kiến thức [^:\n]{2,70}:\s*\((\d+),\s*chiếm tỷ lệ", text, re.I):
+            facts.add(("credits", value))
+    return facts
 
 
 def _contains(text, term):

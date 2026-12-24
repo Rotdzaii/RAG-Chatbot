@@ -277,7 +277,10 @@ def _retrieve(
     if not 1 <= top_k <= 20:
         raise ValueError("top_k must be between 1 and 20")
 
+    from rag.qa_audit import record
+    record("embedding")
     query_vector = embed_query(query)
+    record("vector_query")
     profile = current_embedding_profile()
     compatible_profile = compatible_embedding(profile)
     cosine_distance = Chunk.embedding.cosine_distance(query_vector)

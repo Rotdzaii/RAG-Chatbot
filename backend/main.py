@@ -1,4 +1,6 @@
 import logging
+import os
+import re
 from typing import Annotated
 from urllib.parse import unquote
 
@@ -31,7 +33,11 @@ def session_access(
 
 
 @service_router.get("/health")
-def health() -> dict[str, str]:
+def health(response: Response = None) -> dict[str, str]:
+    revision = os.getenv("RENDER_GIT_COMMIT", "")
+    if response is not None and re.fullmatch(r"[0-9a-f]{40}", revision):
+        response.headers["X-App-Revision"] = revision[:12]
+        response.headers["Cache-Control"] = "no-store"
     return {"status": "ok"}
 
 
