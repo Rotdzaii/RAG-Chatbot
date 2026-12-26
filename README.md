@@ -71,26 +71,7 @@ Nhóm hướng đến ba mục tiêu chính là tự vận hành AI, phục vụ
 
 ## Kiểm thử trước khi merge
 
-**Chỉ merge vào `develop` khi cả hai kiểm tra dưới đây đều đạt trên phiên bản mới nhất của pull request (PR), kể cả khi PR chỉ sửa tài liệu.**
-
-| Kiểm tra bắt buộc | Cách chạy | Nội dung kiểm tra |
-|---|---|---|
-| `RAG regression tests` | [GitHub Actions](.github/workflows/rag-regression.yml) tự chạy khi mở hoặc cập nhật PR vào `develop` | Chạy bộ kiểm thử backend, không cần khóa mô hình hay dữ liệu thật |
-| `RAG live staging` | Nhóm chạy [script kiểm thử](scripts/run_rag_regression_gate.py) trên môi trường staging riêng và công bố kết quả lên PR | Đối chiếu câu trả lời, trích dẫn và cách xử lý câu hỏi tiếp nối với [bộ ca chuẩn](evals/smoke/rag-regression.json) |
-
-### Chạy `RAG live staging`
-
-1. Làm theo [hướng dẫn chuẩn bị staging](docs/rag-multidocument-smoke.md#chạy-bộ-kiểm-thử-staging). Dùng cơ sở dữ liệu thử riêng, đúng bộ PDF và cấu hình embedding. Chỉ dùng dữ liệu được phép xử lý với nhà cung cấp AI đã chọn.
-2. Đăng nhập GitHub CLI bằng `gh auth login` nếu cần. Mở đúng commit mới nhất của PR trong một thư mục làm việc riêng. Xác nhận `git status --porcelain` trả về kết quả trống.
-3. Từ thư mục `backend`, chạy PowerShell và nhập số PR khi được hỏi.
-
-```powershell
-$pr = Read-Host 'Nhập số PR'
-$report = Join-Path $env:TEMP ('rag-gate-' + [guid]::NewGuid() + '.json')
-uv run --locked python ../scripts/run_rag_regression_gate.py --output $report --publish-pr $pr
-```
-
-Bỏ `--publish-pr $pr` nếu chỉ muốn chạy thử và lưu báo cáo trên máy. Lượt này vẫn gọi mô hình nhưng không cập nhật trạng thái trên GitHub. Nếu có ca thất bại, xem báo cáo tại `$report` và kiểm tra lại nguồn trước khi chạy lại. Khi PR hoặc nhánh đích thay đổi, cập nhật mã và kiểm thử lại.
+Hãy chạy [`RAG live staging`](docs/rag-multidocument-smoke.md#chạy-bộ-kiểm-thử-staging) trên commit mới nhất của PR. Chỉ merge vào `develop` khi bước này và [`RAG regression tests`](.github/workflows/rag-regression.yml) đều đạt.
 
 **Khi thay đổi luồng hỏi đáp**, hãy thử cả câu có và thiếu dữ liệu, câu hỏi tiếp nối, phép cộng giờ học và câu so sánh hai ngành. Đối chiếu từng con số với đúng trang PDF. Ghi riêng trường hợp chatbot tìm đúng tài liệu nhưng trả lời sai, từ chối nhầm hoặc gặp lỗi kỹ thuật.
 
