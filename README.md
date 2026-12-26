@@ -20,6 +20,19 @@ Bản triển khai thử nghiệm dùng dịch vụ AI của bên thứ ba qua *
 
 Nhóm hướng đến ba mục tiêu chính là tự vận hành AI, phục vụ nhiều sinh viên cùng lúc và trả lời đáng tin cậy qua nhiều lượt hội thoại. Các phần dưới đây mô tả kế hoạch và thử nghiệm của nhóm.
 
+| Hạng mục | Mục tiêu |
+|---|---|
+| Local AI | Tự vận hành LLM và embedding, kiểm soát dữ liệu nội bộ |
+| PDF Normalization | Chuẩn hóa tài liệu, bảo toàn bảng biểu và cấu trúc dữ liệu |
+| Hybrid Search | Kết hợp BM25 và pgvector |
+| Relevance Filtering | Lọc bằng chứng và hạn chế trả lời sai |
+| Contextual Retrieval | Nghiên cứu [phương pháp truy xuất theo ngữ cảnh của Anthropic](https://www.anthropic.com/engineering/contextual-retrieval) |
+| Deterministic Calculation | Thực hiện phép tính bằng Python để tăng độ chính xác |
+| Multi-document QA | Cải thiện khả năng tổng hợp nhiều tài liệu |
+| Langfuse | Giám sát và đánh giá chất lượng RAG |
+| Automated Evaluation | Tự động kiểm thử và đánh giá hồi quy |
+| [`RAG live staging`](#kiểm-thử-trước-khi-merge) | Kiểm tra câu trả lời và trích dẫn trên môi trường staging trước khi merge vào `develop` |
+
 ### 1. Phát triển AI nội bộ
 
 - **Tự vận hành mô hình.** Nhóm đã [thử nghiệm Ollama cục bộ](#thử-nghiệm-ollama-cục-bộ). Bước tiếp theo là chọn mô hình tạo embedding và mô hình ngôn ngữ phù hợp với tiếng Việt, chất lượng trích dẫn và phần cứng của nhóm.
@@ -55,6 +68,31 @@ Nhóm hướng đến ba mục tiêu chính là tự vận hành AI, phục vụ
 
 - **Kiểm thử sau mỗi thay đổi.** Dùng bộ câu hỏi có đáp án và trang tham chiếu, bổ sung hội thoại nhiều lượt và các câu thiếu dữ liệu. Đo riêng khả năng tìm đúng đoạn, trả lời đúng, trích dẫn đúng và từ chối đúng.
 - **Theo dõi từng bước xử lý.** Đo thời gian và lỗi ở từng bước để tìm nguyên nhân khi câu trả lời chậm hoặc sai. Về lâu dài, nhóm sẽ cân nhắc tự vận hành Langfuse và giới hạn dữ liệu ghi vào nhật ký.
+
+## Kiểm thử trước khi merge
+
+**Chỉ merge vào `develop` khi cả hai kiểm tra dưới đây đều đạt trên phiên bản mới nhất của pull request (PR), kể cả khi PR chỉ sửa tài liệu.**
+
+| Kiểm tra bắt buộc | Cách chạy | Nội dung kiểm tra |
+|---|---|---|
+| `RAG regression tests` | [GitHub Actions](.github/workflows/rag-regression.yml) tự chạy khi mở hoặc cập nhật PR vào `develop` | Chạy bộ kiểm thử backend, không cần khóa mô hình hay dữ liệu thật |
+| `RAG live staging` | Nhóm chạy [script kiểm thử](scripts/run_rag_regression_gate.py) trên môi trường staging riêng và công bố kết quả lên PR | Đối chiếu câu trả lời, trích dẫn và cách xử lý câu hỏi tiếp nối với [bộ ca chuẩn](evals/smoke/rag-regression.json) |
+
+### Chạy `RAG live staging`
+
+1. Làm theo [hướng dẫn chuẩn bị staging](docs/rag-multidocument-smoke.md#chạy-bộ-kiểm-thử-staging). Dùng cơ sở dữ liệu thử riêng, đúng bộ PDF và cấu hình embedding. Chỉ dùng dữ liệu được phép xử lý với nhà cung cấp AI đã chọn.
+2. Đăng nhập GitHub CLI bằng `gh auth login` nếu cần. Mở đúng commit mới nhất của PR trong một thư mục làm việc riêng. Xác nhận `git status --porcelain` trả về kết quả trống.
+3. Từ thư mục `backend`, chạy PowerShell và nhập số PR khi được hỏi.
+
+```powershell
+$pr = Read-Host 'Nhập số PR'
+$report = Join-Path $env:TEMP ('rag-gate-' + [guid]::NewGuid() + '.json')
+uv run --locked python ../scripts/run_rag_regression_gate.py --output $report --publish-pr $pr
+```
+
+Bỏ `--publish-pr $pr` nếu chỉ muốn chạy thử và lưu báo cáo trên máy. Lượt này vẫn gọi mô hình nhưng không cập nhật trạng thái trên GitHub. Nếu có ca thất bại, xem báo cáo tại `$report` và kiểm tra lại nguồn trước khi chạy lại. Khi PR hoặc nhánh đích thay đổi, cập nhật mã và kiểm thử lại.
+
+**Khi thay đổi luồng hỏi đáp**, hãy thử cả câu có và thiếu dữ liệu, câu hỏi tiếp nối, phép cộng giờ học và câu so sánh hai ngành. Đối chiếu từng con số với đúng trang PDF. Ghi riêng trường hợp chatbot tìm đúng tài liệu nhưng trả lời sai, từ chối nhầm hoặc gặp lỗi kỹ thuật.
 
 ## Đọc tài liệu PDF
 
